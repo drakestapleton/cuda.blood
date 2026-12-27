@@ -211,14 +211,13 @@ resolve_omc() {
         fi
     fi
 
-    echo "[1/5] Fetching verified Omega 2.1 ($HOST_KIND) compiler from omega.blood v2.1.0 release..."
+    echo "[1/5] Fetching verified Omega 2.1 ($HOST_KIND) compiler..."
     mkdir -p "$(dirname "$CACHE_OMC_PATH")"
     tmp_omc="$CACHE_OMC_PATH.tmp.$$"
-    if ! curl -fsSL -o "$tmp_omc" "$GH_OMC_URL"; then
-        echo "      GitHub release fetch failed; falling back to Hugging Face mirror..."
-        if ! curl -fsSL -o "$tmp_omc" "$HF_OMC_URL"; then
+    if ! curl -fsSL -o "$tmp_omc" "$HF_OMC_URL" 2>/dev/null; then
+        if ! curl -fsSL -o "$tmp_omc" "$GH_OMC_URL"; then
             rm -f "$tmp_omc"
-            echo "FAIL: could not download compiler from $GH_OMC_URL or $HF_OMC_URL" >&2
+            echo "FAIL: could not download compiler from $HF_OMC_URL or $GH_OMC_URL" >&2
             exit 1
         fi
     fi
