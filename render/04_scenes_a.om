@@ -359,7 +359,7 @@ fn scene_beat4 t f64 to void
     sb_str view tx_arrow
     sb_mslot 1
     sb_str view tx_kb
-    sb_str view tx_mac_noclang
+    sb_str view tx_mac_dylib
     set_pen 6 8 11 ta
     draw_sbuf F_MONO_HDR 960 754 1
   end

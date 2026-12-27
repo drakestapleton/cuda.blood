@@ -74,7 +74,7 @@ On a 2-token prompt (`generate -n 1 --ignore-eos` on `"Hello there"`, 5 alternat
 
 ## High-Resolution Stills (`1920x1080`)
 
-[01 Hero](media/photos/01-hero-slam.jpg) | [02 Binary Size](media/photos/02-binary-size.jpg) | [03 Shared-Prefix Attn](media/photos/03-shared-prefix-attn.jpg) | [04 Cold Compile](media/photos/04-cold-compile-dials.jpg) | [05 16-Agent Race](media/photos/05-agents-16-race.jpg) | [06 Zero Network](media/photos/06-zero-network.jpg) | [07 Live 8-Pane Demo](media/photos/07-live-8pane-demo.jpg) | [08 Finale](media/photos/08-finale-omega-blood.jpg)
+[01 Hero](media/photos/01-hero-slam.jpg) | [02 Binary Size](media/photos/02-binary-size.jpg) | [03 Shared-Prefix Attn](media/photos/03-shared-prefix-attn.jpg) | [04 Cold Compile](media/photos/04-cold-compile-dials.jpg) | [05 16-Agent Race](media/photos/05-agents-16-race.jpg) | [06 Offline Seal](media/photos/06-zero-network.jpg) | [07 Live 8-Pane Demo](media/photos/07-live-8pane-demo.jpg) | [08 Finale](media/photos/08-finale-omega-blood.jpg)
 
 ## Repository Layout
 

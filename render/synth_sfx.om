@@ -645,7 +645,7 @@ fn event_sfx s ulong t f64 to f64
   tl_t = div f64 get ist 2 48000.0
   v = add v fifth_chime sub t tl_t 783.99 0.22
 
-  note 00:23.08: Clean chime on ZERO NETWORK globe reveal
+  note 00:23.08: Clean chime on OFFLINE SEAL globe reveal
   v = add v fifth_chime sub t 23.08 440.0 0.16
 
   note 00:25.05..00:26.25: Crisp warm tactile pure-sine keycap clicks + Enter thock

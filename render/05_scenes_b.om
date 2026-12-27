@@ -3,7 +3,7 @@ note Beat 7:  00:13-00:15 WARM STARTUP (TTFT) dual circular segmented progress d
 note Beat 8:  00:15-00:17 <ratio>x FASTER cyan banner slam
 note Beat 9:  00:17-00:21 16 CONCURRENT AGENTS 16-lane real-time token block race
 note Beat 10: 00:21-00:23 <ratio>x FASTER cyan banner slam
-note Beat 11: 00:23-00:25 ZERO NETWORK + 3D rotating cyan wireframe globe
+note Beat 11: 00:23-00:25 OFFLINE SEAL + 3D rotating cyan wireframe globe
 note Beat 12: 00:25-00:31 Live terminal typing -> 8-pane ANSI live stream
 note Beat 13: 00:31-00:38 Finale logo card (Omega omega.blood)
 
@@ -342,7 +342,7 @@ fn scene_beat10 t f64 to void
   end
 end
 
-note Beat 11 (00:23-00:25): Rotating 3D Cyan Wireframe Globe + ZERO NETWORK slam
+note Beat 11 (00:23-00:25): Rotating 3D Cyan Wireframe Globe + OFFLINE SEAL slam
 fn scene_beat11 t f64 to void
   clear_fb BG_R BG_G BG_B
   dt = sub t 23.0
@@ -366,21 +366,21 @@ fn scene_beat11 t f64 to void
 
   note Subtle dark drop shadow behind headline so it pops cleanly off wireframe rings
   set_pen 6 8 11 220
-  draw_text F_SLAM_XL view tx_zero_net add 966 shx 604 1
-  draw_text F_SLAM_XL view tx_zero_net add 954 shx 598 1
+  draw_text F_SLAM_XL view tx_seal_hdr add 966 shx 604 1
+  draw_text F_SLAM_XL view tx_seal_hdr add 954 shx 598 1
 
-  note Hero Electric Cyan distressed slam ZERO NETWORK
+  note Hero Electric Cyan distressed slam OFFLINE SEAL
   set_pen 0 229 255 255
-  draw_text F_SLAM_XL view tx_zero_net add 960 shx 600 1
+  draw_text F_SLAM_XL view tx_seal_hdr add 960 shx 600 1
 
   note Crisp white subtitle below with subtle dark drop-shadow (lets globe rings flow cleanly behind!)
   sa = long mul clamp01 div sub dt 0.12 0.25 255.0
   if gt sa 0
     set_pen 6 8 11 div mul sa 85 100
-    draw_text F_MONO_HDR view tx_zero_sub 963 739 1
-    draw_text F_MONO_HDR view tx_zero_sub 957 735 1
+    draw_text F_MONO_HDR view tx_seal_sub 963 739 1
+    draw_text F_MONO_HDR view tx_seal_sub 957 735 1
     set_pen 244 248 251 sa
-    draw_text F_MONO_HDR view tx_zero_sub 960 737 1
+    draw_text F_MONO_HDR view tx_seal_sub 960 737 1
   end
 end
 
@@ -675,7 +675,7 @@ fn scene_beat13 t f64 to void
     draw_text F_SLAM_XL view tx_dot_blood add add tx_x w_om slide 506 0
   end
 
-  note Tagline reveals at 0.92..1.45s: "Same .blood source. Zero Blood compiler." + cyan badge "Zero clang."
+  note Tagline reveals at 0.92..1.45s: "Same .blood source. Single seeded binary." + cyan badge "Pure Omega."
   if ge dt 0.92
     tu = clamp01 div sub dt 0.92 0.35
     ta = long mul tu 255.0
@@ -692,7 +692,7 @@ fn scene_beat13 t f64 to void
     set_pen 230 238 245 ta
     draw_text F_MONO_HDR view tx_fin_tag1 rx 702 0
 
-    note Cyan highlight badge for "Zero clang." (mirrors heman10x "once." highlight!)
+    note Cyan highlight badge for "Pure Omega."
     if ge dt 1.15
       bu = clamp01 div sub dt 1.15 0.25
       ba = long mul bu 255.0
