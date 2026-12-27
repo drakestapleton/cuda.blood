@@ -2,7 +2,7 @@
 
 ![omega.blood vs blood.cpp Apple Silicon M2 highlight montage](media/omega-blood-hero.gif)
 
-Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`, **0 lines changed**) directly into a self-signed Apple Silicon ARM64 Mach-O binary (`omega_blood`) using **Omega 2.1** (`omc --mode blood`) with **zero Blood compiler, zero `clang`, zero Objective-C source compilation, and zero network symbols**.
+Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`, **0 lines changed**) directly into a self-signed 330,432 B Apple Silicon ARM64 Mach-O binary (`omega_blood`) using **Omega 2.1** (`omc --mode blood`): a standalone seeded compiler binary with an embedded pure-Omega Metal bridge linked directly to `/usr/lib/libSystem.B.dylib` (`1` dylib, `0` undefined symbols).
 
 - **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](render/)):** [media/omega_vs_blood.mp4](media/omega_vs_blood.mp4) (`6.5 MiB`)
 - **Full verified receipts (physical Apple M2, 8 GB RAM, macOS 26.6.2):** [receipts/run.txt](receipts/run.txt), [receipts/results.json](receipts/results.json), [receipts/metrics.tsv](receipts/metrics.tsv), [receipts/baseline.json](receipts/baseline.json), [receipts/demo_capture.txt](receipts/demo_capture.txt)
@@ -10,9 +10,9 @@ Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`
 
 ---
 
-## Reproduce on Your Own Machine (One Command, Zero `bash` Required)
+## Reproduce on Your Own Machine (One POSIX Shell Command)
 
-Runs directly under macOS default `zsh` or `/bin/sh` (and Linux `aarch64` for cross-compile verification). Zero Xcode, zero `clang`, zero `blood` compiler required.
+Runs directly under macOS default `zsh` or `/bin/sh` (and Linux `aarch64` for cross-compile verification) using the standalone Omega 2.1 compiler binary (`omc`) and standard OS tools.
 
 ```sh
 git clone https://github.com/drakestapleton/omega.blood && cd omega.blood
@@ -27,7 +27,7 @@ git clone https://github.com/drakestapleton/omega.blood && cd omega.blood
 
 *Already have `Llama-3.2-3B-Instruct-Q4_0.gguf` locally? Pass `--model /path/to/l32-3b-q4_0.gguf`. If `blood` (`0.0.22`) is also installed on your Mac, `./repro.sh --bench` automatically builds `blood_cpp` and verifies bit-exact token-for-token parity side by side.*
 
-### Zero-Trust Cold Bootstrap From the 408-Byte Seed (Optional)
+### Cold Bootstrap From the 408-Byte Seed (Optional)
 
 Every line of the Omega 2.1 compiler, including the Blood `0.0.22` frontend ([seed/omc/uni/uni_blood.om](seed/omc/uni/uni_blood.om)) and pure-Omega macOS Metal bridge ([seed/uncol/blood_metal_macos.om](seed/uncol/blood_metal_macos.om)), is included as plain text under [seed/](seed/). On Linux `aarch64` or `x86_64` (or a Linux container on Mac), you can ignore the GitHub Release binary and cold-bootstrap `omc-macos` from the 408-byte / 328-byte hex seed yourself:
 
@@ -63,7 +63,7 @@ On a 2-token prompt (`generate -n 1 --ignore-eos` on `"Hello there"`, 5 alternat
 
 ---
 
-## Frozen Digests and Zero-Network Seal
+## Frozen Digests and Binary Linkage Receipts
 
 - **Upstream `Heman10x-NGU/blood.cpp`:** commit `b725c792a00561ce2406c39f865bef27572a77e1` (`0` edits; all 22 file hashes locked in [UPSTREAM_SHA256.txt](UPSTREAM_SHA256.txt))
 - **Emitted `omega_blood` (`a64macos` Mach-O, self-signed, cross-OS identical Spark == M2):**
@@ -81,7 +81,7 @@ On a 2-token prompt (`generate -n 1 --ignore-eos` on `"Hello there"`, 5 alternat
 - [repro.sh](repro.sh): Strictly POSIX `/bin/sh` one-command reproducer & benchmark runner (works under `zsh` and `/bin/sh`)
 - [UPSTREAM_SHA256.txt](UPSTREAM_SHA256.txt) & [upstream_gguf/](upstream_gguf/): Frozen 22-file upstream checksums and `pkg/gguf` `v0.0.22` sources
 - [kernels/](kernels/): 6 optimized Apple Silicon Metal shaders embedded by Omega 2.1's pure-Omega Metal bridge
-- [seed/](seed/): Full zero-binary Omega 2.1 compiler source chain (408 B ARM64 / 328 B x86-64 seed through `uni_blood.om` and `blood_metal_macos.om`)
+- [seed/](seed/): Full plain-text Omega 2.1 compiler source chain (408 B ARM64 / 328 B x86-64 seed through `uni_blood.om` and `blood_metal_macos.om`)
 - [receipts/](receipts/): Complete physical Apple M2 raw JSON runs, TSV metrics, and `run.txt`
 - [render/](render/) & [media/](media/): Pure-Omega 1080p60 video renderer, 38s MP4, hero GIF, and 8 photographs
 

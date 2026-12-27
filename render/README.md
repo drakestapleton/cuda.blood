@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega_vs_blood.mp4` Pure Seeded Omega Renderer & SFX Synthesizer
 
-Generates the 38.0-second, `1920x1080 @ 60 fps` (2,280 frames, H.264 + 48 kHz Stereo AAC) Electric Cyan (`#00E5FF`) mirror video and synchronized procedural soundtrack in **100% pure seeded OM-2** compiled by `seed/out/omc` (zero Python, zero C, zero libfreetype, zero PIL).
+Generates the 38.0-second, `1920x1080 @ 60 fps` (2,280 frames, H.264 + 48 kHz Stereo AAC) Electric Cyan (`#00E5FF`) mirror video and synchronized procedural soundtrack in **100% pure seeded OM-2** compiled directly by `seed/out/omc`, using a native pure-Omega TrueType rasterizer, procedural WAV synthesizer, and `ffmpeg` for H.264/AAC muxing.
 
 ## What This Unlocks
 
@@ -15,8 +15,8 @@ Drop real Apple M2 measurements into `examples/macos/omega-vs-blood/metrics.tsv`
 | `01_state.om` | Constants, palette (`#06080B`, `#00E5FF`, `#F4F8FB`, `#C9303E` / `#7A2028`), framebuffer, glyph atlas, and TSV/demo buffers |
 | `02_math_gfx.om` | Anti-aliased lines, discs, cubic Bezier fanout curves, 48-tick circular dials, halftone cells, distressed banners, 3D wireframe globe, analytic SDF `Ω` emblem |
 | `03_ttf.om` | Pure-Omega TrueType (`.ttf`) `glyf`/`cmap`/`hmtx` parser, 8× supersampled analytic scanline rasterizer, distressed poster-ink edge filter, UTF-8 text blitter |
-| `04_scenes_a.om` | Beats 1–6 (`00:00–00:13`: `WE KILLED`, hero square, `BINARY SIZE` 10 KB grid, `× SMALLER`, `SHARED-PREFIX ATTENTION`, `× FASTER`) |
-| `05_scenes_b.om` | Beats 7–13 (`00:13–00:38`: `COLD COMPILE` 48-tick dials, `× FASTER`, `16 CONCURRENT AGENTS`, `× FASTER`, `ZERO NETWORK` globe, 8-pane ANSI live stream, `Ω omega.blood` finale) |
+| `04_scenes_a.om` | Beats 1-6 (`00:00-00:13`: `WE KILLED`, hero square, `BINARY SIZE` 10 KB grid, `× SMALLER`, `SHARED-PREFIX ATTENTION`, `× FASTER`) |
+| `05_scenes_b.om` | Beats 7-13 (`00:13-00:38`: `COLD COMPILE` 48-tick dials, `× FASTER`, `16 CONCURRENT AGENTS`, `× FASTER`, `ZERO NETWORK` globe, 8-pane ANSI live stream, `Ω omega.blood` finale) |
 | `06_main.om` | TSV/demo parsers, CLI flags (`--metrics`, `--demo`, `--frame`, `--ppm`, `--workers`), and `fork`+`pipefds` parallel raw RGB24 streamer |
 | `synth_sfx.om` | Standalone 48 kHz 16-bit stereo WAV procedural synthesizer (120 BPM techno bass groove, beat-locked impact slams, lock-in chimes, mechanical typing clicks, finale fifth pad) |
 | `build_video.sh` | One-command compile, WAV synthesis, parallel RGB24 pipe -> `ffmpeg` H.264/AAC mux, and `ffprobe` verification |

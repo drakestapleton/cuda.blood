@@ -1,6 +1,6 @@
 // V5 Optimized private-tail attention (attn_tail) and causal FlashAttention prefill (attn_prefill).
 // - attn_stream_n: vectorized float4/half4 (D=128) or float2/half2 (D=64) loads + hardware exp2 (~1.54x faster).
-// - attn_prefill: split mask-free full-block loop (zero causal branches, zero LLVM spills) + diagonal
+// - attn_prefill: split full-block loop (branchless interior blocks, register-resident accumulators) + diagonal
 //   causal tail block, BLOCK=64 (KT=2), L1 FP32 Q, tile-contiguous FP32 s_w (6,240 B TG mem, max_abs <= 5e-7, ~1.46x faster).
 
 constant uint ATTN_TAIL_SG = 4;
@@ -182,7 +182,7 @@ kernel void attn_prefill(
     }
 
     // 1. Fast mask-free loop for all fully-visible interior blocks (t0 + BLOCK - 1 <= tok_base).
-    //    Zero causal checks, zero partial branches, zero LLVM register spills!
+    //    Branchless interior blocks with register-resident accumulators.
     const uint full_unmasked = ((tok_base + 1) / BLOCK) * BLOCK;
     for (uint t0 = 0; t0 < full_unmasked; t0 += BLOCK) {
         simdgroup_float8x8 a0t[MT], a1t[MT];

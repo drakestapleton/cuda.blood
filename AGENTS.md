@@ -4,7 +4,7 @@
 
 This repository reproduces the exact drop-in compiler swap of Omega 2.1 (`omc --mode blood`) on the 22 unmodified `.blood` source files from `Heman10x-NGU/blood.cpp` (`b725c792`).
 
-## 1. Quick Verification (No Model Download, ~5 Seconds)
+## 1. Quick Verification (Compile and Self-Check, ~5 Seconds)
 
 Works on Apple Silicon macOS (`Darwin arm64`, default `zsh` or `/bin/sh`) and Linux `aarch64` (cross-compile verification):
 
@@ -35,7 +35,7 @@ If `blood` (`0.0.22`) is installed (`PATH` or `~/.blood/bin/blood`), `./repro.sh
 
 Append 1 byte to a cloned `blood.cpp/src/main.blood` and pass `--blood-dir <dir>` to `./repro.sh`; the script MUST fail closed with `FAIL: SHA-256 mismatch on src/main.blood` and non-zero exit.
 
-## 4. Zero-Trust Cold Bootstrap (Linux ARM64 / x86-64 or Container)
+## 4. Cold Bootstrap From Source (Linux ARM64 / x86-64 or Container)
 
 ```sh
 sha256sum -c SHA256SUMS.txt

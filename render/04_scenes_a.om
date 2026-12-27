@@ -502,7 +502,7 @@ fn scene_beat5 t f64 to void
   set_pen 201 48 62 230
   draw_text F_MONO_UI view tx_kv_base 90 820 0
 
-  note Muted crimson shared KV halftone block (8x10 at x=775, y=574) — single-pass 1x shared KV sweep at true measured ms ratio
+  note Muted crimson shared KV halftone block (8x10 at x=775, y=574): single-pass 1x shared KV sweep at true measured ms ratio
   kv_col = ulong 0
   while lt kv_col 8 bound 12
     kv_row = ulong 0

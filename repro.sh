@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 #
 # One-command POSIX /bin/sh reproducer for omega.blood vs blood.cpp on Apple Silicon
-# (and cross-compile verification on Linux aarch64). Zero bashisms: runs under /bin/sh or zsh.
+# (and cross-compile verification on Linux aarch64). Pure POSIX sh: runs under /bin/sh or zsh.
 #
 # Usage:
 #   ./repro.sh
@@ -284,7 +284,7 @@ if [ "$checked" -ne 22 ]; then
     echo "FAIL: expected 22 verified upstream files, got $checked" >&2
     exit 1
 fi
-echo "      UPSTREAM_SHA256: 22/22 OK (zero edits to Heman10x-NGU/blood.cpp + pkg/gguf)"
+echo "      UPSTREAM_SHA256: 22/22 OK (unmodified Heman10x-NGU/blood.cpp + pkg/gguf)"
 
 # 4. Compile unmodified blood.cpp CLI sources into native arm64 Mach-O via Omega 2.1
 echo "[4/5] Compiling 17 src/*.blood + package.blood + pkg/gguf/*.blood -> $OUT_BIN..."

@@ -1,8 +1,8 @@
 --- agent 0 ---
-Agent 0 task: verify zero-clang Mach-O linkage.
+Agent 0 task: verify Omega ARM64 Mach-O linkage.
 Answer: `omega_blood` emits ARM64 Mach-O directly from the 408-byte seed via Omega 2.1 UNCOL.
 Agent 0 task: check `otool -L` imports.
-Answer: only libSystem, Metal, and Foundation. Zero network frameworks, zero libc++, zero libblood.
+Answer: linked directly against libSystem, with Metal and Foundation loaded via dyld (1 dylib, 0 undefined symbols).
 Agent 0 task: summarize capability seal.
 Answer: `.Net` is absent from `package.blood`, so the compiler rejects any socket or DNS call at build time.
 --- agent 1 ---
@@ -49,7 +49,7 @@ Agent 6 task: check EOS handling under `--ignore-eos`.
 Answer: Exact fixed-step throughput benchmark.
 --- agent 7 ---
 // Pure-OM Metal bridge dispatch summary
-// Zero clang, zero Blood compiler, zero .Net
+// Pure seeded OM-2 Metal bridge (compile-time capability sealed)
 struct MetalBridge {
   dev: u64,
   queue: u64,

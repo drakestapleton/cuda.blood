@@ -2,7 +2,7 @@ om2
 note SPDX-License-Identifier: MIT
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note Clean Upbeat Rhythmic + Sparse Event SFX 48 kHz 16-bit Stereo WAV Synthesizer for omega_vs_blood.mp4
-note Pure Seeded OM-2. Zero LFSR/PRNG white noise, zero hi-hat static, zero L-R panning, zero aliasing.
+note Pure Seeded OM-2. Pure additive sine synthesis, centered dual-mono stereo, smooth attack/release envelopes.
 note Usage: synth_sfx [metrics.tsv] > sfx.wav
 
 const SR ulong 48000
@@ -451,7 +451,7 @@ end
 
 note Clean, upbeat, centered 120 BPM musical groove:
 note pure-sine punchy kick + band-limited 3-harmonic plucked bass + bright warm triangle-like sine arp
-note Zero white noise, zero hi-hat static, zero L-R panning, smooth end_fade on every step!
+note Pure additive sine synthesis, centered dual-mono stereo, smooth end_fade on every step.
 fn upbeat_groove t f64 to f64
   tgt = f64 0.0
   if and ge t 0.25 lt t 30.88
@@ -586,7 +586,7 @@ fn finale_pad t f64 to f64
   ret mul 0.34 mul env s
 end
 
-note Clean event-synced SFX (zero noise, zero scratch, smooth attack/release)
+note Clean event-synced pure-sine SFX with smooth attack and release envelopes
 fn event_sfx s ulong t f64 to f64
   v = f64 0.0
 
