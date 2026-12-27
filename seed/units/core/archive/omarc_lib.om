@@ -1,0 +1,1385 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omarc_lib.om: Pure Seeded-OM-2 content-addressed deduplicating archive engine (.omarc v1).
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed oarc_ / OARC_).
+note Composed after om/tls/sha2.om. Portable across a64linux, x86linux, and a64macos.
+note Commands (at argv[base_arg]):
+note   pack STORE NAME < stdin     deduplicate & LZ4-compress into STORE, emit manifest
+note   unpack STORE NAME > stdout  verify all chunk/stream SHA-256 and emit original bytes
+note   verify STORE NAME           verify all chunk/stream SHA-256 without writing stdout
+note   stats STORE                 print unique chunks, raw bytes summed, and pack file size
+note Exit: 0 ok, 1 usage/arg, 2 I/O or missing store/manifest, 3 integrity/SHA-256/decode failure
+
+const OARC_CHUNK_MIN ulong 16384
+const OARC_CHUNK_MAX ulong 262144
+const OARC_CDC_MASK ulong 32767
+const OARC_STREAM_CAP ulong 524288
+const OARC_OMCK_HDR ulong 48
+const OARC_OMIDX_REC ulong 48
+const OARC_OMARC_HDR ulong 64
+const OARC_OMARC_REC ulong 40
+
+text oarc_cmd_pack "pack"
+text oarc_cmd_unpack "unpack"
+text oarc_cmd_verify "verify"
+text oarc_cmd_stats "stats"
+text oarc_s_ompk "/chunks.ompk"
+text oarc_s_omidx "/chunks.omidx"
+text oarc_s_lock "/.pack.lock"
+text oarc_s_mdir "/manifests"
+text oarc_s_msuf ".omarc"
+text oarc_s_tmp ".tmp"
+text oarc_s_omck "OMCK"
+text oarc_s_omarc "OMARC001"
+text oarc_s_pack_ok "PACK OK name="
+text oarc_s_verify_ok "VERIFY OK name="
+text oarc_s_stats_pre "STATS chunks="
+text oarc_s_k_raw " raw="
+text oarc_s_k_chunks " chunks="
+text oarc_s_k_newc " new_chunks="
+text oarc_s_k_newb " new_bytes="
+text oarc_s_k_sha " stream_sha256="
+text oarc_s_k_rsum " raw_sum="
+text oarc_s_k_pbytes " pack_bytes="
+
+global oarc_gear_tbl ulong 256
+global oarc_idx_h0 ulong *
+global oarc_idx_h1 ulong *
+global oarc_idx_h2 ulong *
+global oarc_idx_h3 ulong *
+global oarc_idx_off ulong *
+global oarc_idx_rlen uint *
+global oarc_idx_slen uint *
+global oarc_ht_slot ulong *
+global oarc_idx_cnt ulong 1
+global oarc_st_path uchar 4096
+global oarc_st_alt uchar 4096
+global oarc_st_tmp uchar 4096
+global oarc_st_lock uchar 4096
+global oarc_st_store_len ulong 1
+global oarc_st_lock_len ulong 1
+global oarc_st_name_len ulong 1
+global oarc_st_pack_newc ulong 1
+global oarc_st_pack_newb ulong 1
+global oarc_st_pack_raw ulong 1
+global oarc_st_pack_chunks ulong 1
+global oarc_g_fds int 3
+global oarc_g_lz4 ulong 5
+global oarc_g_name uchar 256
+global oarc_g_wsha uchar 32
+
+note ---- little-endian integer encoding & decoding ----
+
+fn oarc_w16 b edit uchar * off ulong v ulong to void
+  put b off uchar and v 255
+  put b add off 1 uchar and shr v 8 255
+end
+
+fn oarc_w32 b edit uchar * off ulong v ulong to void
+  put b off uchar and v 255
+  put b add off 1 uchar and shr v 8 255
+  put b add off 2 uchar and shr v 16 255
+  put b add off 3 uchar and shr v 24 255
+end
+
+fn oarc_w64 b edit uchar * off ulong v ulong to void
+  oarc_w32 b off and v 4294967295
+  oarc_w32 b add off 4 shr v 32
+end
+
+fn oarc_r16 b view uchar * off ulong to ulong
+  x = ulong get b off
+  x = or x shl ulong get b add off 1 8
+  ret x
+end
+
+fn oarc_r32 b view uchar * off ulong to ulong
+  x = ulong get b off
+  x = or x shl ulong get b add off 1 8
+  x = or x shl ulong get b add off 2 16
+  x = or x shl ulong get b add off 3 24
+  ret x
+end
+
+fn oarc_r64 b view uchar * off ulong to ulong
+  lo = oarc_r32 b off
+  hi = oarc_r32 b add off 4
+  ret or lo shl hi 32
+end
+
+note ---- low-level I/O helpers ----
+
+fn oarc_wr_all fd int b view uchar * off ulong n ulong to bool
+  pos = ulong 0
+  while lt pos n bound 9223372036854775807
+    k = write fd b add off pos sub n pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn oarc_pwrite_all fd int b view uchar * n ulong foff ulong to bool
+  pos = ulong 0
+  while lt pos n bound 9223372036854775807
+    k = pwrite fd b pos sub n pos long add foff pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn oarc_pread_all fd int b edit uchar * n ulong foff ulong to bool
+  pos = ulong 0
+  while lt pos n bound 9223372036854775807
+    k = pread fd b pos sub n pos long add foff pos
+    if le k 0
+      ret false
+    end
+    pos = add pos ulong k
+  end
+  ret true
+end
+
+fn oarc_eq32 a view uchar * ao ulong b view uchar * bo ulong to bool
+  for i ulong 32 unroll
+    if ne get a add ao i get b add bo i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn oarc_hexc v ulong to uchar
+  if lt v 10
+    ret uchar add 48 v
+  end
+  ret uchar add 87 v
+end
+
+fn oarc_hex32 src view uchar * dst edit uchar * to void
+  for i ulong 32
+    b = ulong get src i
+    put dst mul i 2 oarc_hexc shr b 4
+    put dst add mul i 2 1 oarc_hexc and b 15
+  end
+end
+
+fn oarc_fmt_dec v ulong dst edit uchar * off ulong to ulong
+  tmp = new uchar 24 0
+  if eq v 0
+    put dst off 48
+    ret add off 1
+  end
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    d = rem x 10
+    put tmp k uchar add 48 d
+    k = add k 1
+    x = div x 10
+  end
+  i = ulong 0
+  while lt i k bound 24
+    put dst add off i get tmp sub sub k 1 i
+    i = add i 1
+  end
+  ret add off k
+end
+
+fn oarc_copy_txt dst edit uchar * off ulong src view uchar * to ulong
+  n = len src
+  for i ulong n bound 256
+    put dst add off i get src i
+  end
+  ret add off n
+end
+
+note ---- Gear table & FastCDC boundary ----
+
+fn oarc_init_gear to void
+  z = ulong 0x9e3779b97f4a7c15
+  for i ulong 256
+    z = add z 0x9e3779b97f4a7c15
+    t = z
+    t = mul xor t shr t 30 0xbf58476d1ce4e5b9
+    t = mul xor t shr t 27 0x94d049bb133111eb
+    t = xor t shr t 31
+    put oarc_gear_tbl i t
+  end
+end
+
+fn oarc_cdc_cut buf view uchar * avail ulong to ulong
+  if le avail OARC_CHUNK_MIN
+    ret avail
+  end
+  lim = avail
+  if gt lim OARC_CHUNK_MAX
+    lim = OARC_CHUNK_MAX
+  end
+  h = ulong 0
+  i = ulong 0
+  while lt i lim bound 262144
+    b = ulong get buf i
+    h = add shl h 1 get oarc_gear_tbl b
+    i = add i 1
+    if ge i OARC_CHUNK_MIN
+      if eq and h OARC_CDC_MASK 0
+        ret i
+      end
+    end
+  end
+  ret lim
+end
+
+note ---- Dynamic chunk index & open-addressing hash table ----
+
+fn oarc_idx_ensure cap ulong to bool
+  if ge len oarc_idx_h0 cap
+    ret true
+  end
+  ncap = ulong 1024
+  if gt len oarc_idx_h0 ncap
+    ncap = len oarc_idx_h0
+  end
+  while lt ncap cap bound 64
+    ncap = mul ncap 2
+  end
+  er = enlarge oarc_idx_h0 ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_h1 ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_h2 ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_h3 ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_off ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_rlen ncap
+  if lt er 0
+    ret false
+  end
+  er = enlarge oarc_idx_slen ncap
+  if lt er 0
+    ret false
+  end
+  ret true
+end
+
+fn oarc_ht_mix h0 ulong to ulong
+  x = xor h0 shr h0 33
+  x = mul x 0xff51afd7ed558ccd
+  x = xor x shr x 33
+  ret x
+end
+
+fn oarc_ht_place idx ulong to void
+  mask = sub len oarc_ht_slot 1
+  s = and oarc_ht_mix get oarc_idx_h0 idx mask
+  while gt get oarc_ht_slot s 0 bound 67108864
+    s = and add s 1 mask
+  end
+  put oarc_ht_slot s add idx 1
+end
+
+fn oarc_ht_rehash need ulong to bool
+  ts = ulong 2048
+  if gt len oarc_ht_slot ts
+    ts = len oarc_ht_slot
+  end
+  while lt ts mul need 2 bound 64
+    ts = mul ts 2
+  end
+  if gt ts len oarc_ht_slot
+    er = enlarge oarc_ht_slot ts
+    if lt er 0
+      ret false
+    end
+  end
+  for i ulong len oarc_ht_slot bound 67108864
+    put oarc_ht_slot i 0
+  end
+  cnt = get oarc_idx_cnt 0
+  for j ulong cnt bound 67108864
+    oarc_ht_place j
+  end
+  ret true
+end
+
+fn oarc_idx_lookup d view uchar * to long
+  cnt = get oarc_idx_cnt 0
+  if eq cnt 0
+    ret -1
+  end
+  h0 = oarc_r64 d 0
+  h1 = oarc_r64 d 8
+  h2 = oarc_r64 d 16
+  h3 = oarc_r64 d 24
+  mask = sub len oarc_ht_slot 1
+  s = and oarc_ht_mix h0 mask
+  while true bound 67108864
+    v = get oarc_ht_slot s
+    if eq v 0
+      ret -1
+    end
+    idx = sub v 1
+    if eq get oarc_idx_h0 idx h0
+      if eq get oarc_idx_h1 idx h1
+        if eq get oarc_idx_h2 idx h2
+          if eq get oarc_idx_h3 idx h3
+            ret long idx
+          end
+        end
+      end
+    end
+    s = and add s 1 mask
+  end
+  ret -1
+end
+
+fn oarc_idx_insert d view uchar * foff ulong rlen ulong slen ulong to long
+  cnt = get oarc_idx_cnt 0
+  if not oarc_idx_ensure add cnt 1
+    ret -1
+  end
+  if or eq len oarc_ht_slot 0 ge mul add cnt 1 2 len oarc_ht_slot
+    if not oarc_ht_rehash add cnt 1
+      ret -1
+    end
+  end
+  put oarc_idx_h0 cnt oarc_r64 d 0
+  put oarc_idx_h1 cnt oarc_r64 d 8
+  put oarc_idx_h2 cnt oarc_r64 d 16
+  put oarc_idx_h3 cnt oarc_r64 d 24
+  put oarc_idx_off cnt foff
+  put oarc_idx_rlen cnt uint rlen
+  put oarc_idx_slen cnt uint slen
+  put oarc_idx_cnt 0 add cnt 1
+  oarc_ht_place cnt
+  ret long cnt
+end
+
+fn oarc_idx_load_one ib view uchar * o ulong to bool
+  fo = oarc_r64 ib add o 32
+  rl = oarc_r32 ib add o 40
+  sl = oarc_r32 ib add o 44
+  if or eq rl 0 gt rl OARC_CHUNK_MAX
+    ret false
+  end
+  if or eq sl 0 gt sl rl
+    ret false
+  end
+  ret ge oarc_idx_insert part ib o 32 fo rl sl 0
+end
+
+fn oarc_idx_load fd int to bool
+  put oarc_idx_cnt 0 0
+  sz = fseek fd 0 2
+  if lt sz 0
+    ret false
+  end
+  usz = ulong sz
+  if ne rem usz OARC_OMIDX_REC 0
+    ret false
+  end
+  if lt fseek fd 0 0 0
+    ret false
+  end
+  rec_n = div usz OARC_OMIDX_REC
+  if gt rec_n 0
+    if not oarc_idx_ensure rec_n
+      ret false
+    end
+    if not oarc_ht_rehash rec_n
+      ret false
+    end
+  end
+  ib = new uchar 24576 0
+  rem_b = usz
+  while gt rem_b 0 bound 9223372036854775807
+    want = rem_b
+    if gt want 24576
+      want = 24576
+    end
+    got = read fd ib 0 want
+    if le got 0
+      ret false
+    end
+    ug = ulong got
+    if ne rem ug OARC_OMIDX_REC 0
+      ret false
+    end
+    nrec = div ug OARC_OMIDX_REC
+    for i ulong nrec bound 512
+      if not oarc_idx_load_one ib mul i OARC_OMIDX_REC
+        ret false
+      end
+    end
+    rem_b = sub rem_b ug
+  end
+  ret true
+end
+
+note ---- Pure-Omega LZ4 Block Codec ----
+
+fn oarc_lz4_h4 s view uchar * p ulong to ulong
+  v = oarc_r32 s p
+  ret and shr mul and v 4294967295 2654435761 20 4095
+end
+
+fn oarc_lz4_eq4 s view uchar * a ulong b ulong to bool
+  for i ulong 4 unroll
+    if ne get s add a i get s add b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn oarc_lz4_mlen s view uchar * a ulong b ulong lim ulong to ulong
+  m = ulong 0
+  while lt add b m lim bound 262144
+    if ne get s add a m get s add b m
+      ret m
+    end
+    m = add m 1
+  end
+  ret m
+end
+
+fn oarc_lz4_wr_len dst edit uchar * op ulong val ulong to ulong
+  p = op
+  v = val
+  while ge v 255 bound 2048
+    put dst p 255
+    p = add p 1
+    v = sub v 255
+  end
+  put dst p uchar v
+  ret add p 1
+end
+
+fn oarc_lz4_find ht edit uint 4096 s view uchar * ip ulong to ulong
+  h = oarc_lz4_h4 s ip
+  cand = get ht h
+  put ht h uint add ip 1
+  if eq cand 0
+    ret 0
+  end
+  ref = ulong sub cand 1
+  if or ge ref ip gt sub ip ref 65535
+    ret 0
+  end
+  if not oarc_lz4_eq4 s ref ip
+    ret 0
+  end
+  ret sub ip ref
+end
+
+fn oarc_lz4_copy s view uchar * dst edit uchar * op ulong to ulong
+  n = len s
+  for k ulong n bound 262144
+    put dst add op k get s k
+  end
+  ret add op n
+end
+
+fn oarc_lz4_emit_seq src view uchar * dst edit uchar * to bool
+  ip = get oarc_g_lz4 0
+  lit = sub ip get oarc_g_lz4 1
+  ml = oarc_lz4_mlen src add sub ip get oarc_g_lz4 4 4 add ip 4 sub len src 5
+  need = add get oarc_g_lz4 2 lit
+  need = add need div lit 255
+  need = add need div ml 255
+  need = add need 6
+  if gt need get oarc_g_lz4 3
+    ret false
+  end
+  op = get oarc_g_lz4 2
+  t_hi = lit
+  if gt t_hi 15
+    t_hi = 15
+  end
+  t_lo = ml
+  if gt t_lo 15
+    t_lo = 15
+  end
+  put dst op uchar or shl t_hi 4 t_lo
+  op = add op 1
+  if ge lit 15
+    op = oarc_lz4_wr_len dst op sub lit 15
+  end
+  if gt lit 0
+    op = oarc_lz4_copy part src get oarc_g_lz4 1 lit dst op
+  end
+  oarc_w16 dst op get oarc_g_lz4 4
+  op = add op 2
+  if ge ml 15
+    op = oarc_lz4_wr_len dst op sub ml 15
+  end
+  ip = add ip add ml 4
+  put oarc_g_lz4 0 ip
+  put oarc_g_lz4 1 ip
+  put oarc_g_lz4 2 op
+  ret true
+end
+
+fn oarc_lz4_compress src view uchar * dst edit uchar * to ulong
+  n = len src
+  if lt n 13
+    ret 0
+  end
+  max_out = sub n 16
+  if gt max_out len dst
+    max_out = len dst
+  end
+  ht = new uint 4096 0
+  put oarc_g_lz4 0 0
+  put oarc_g_lz4 1 0
+  put oarc_g_lz4 2 0
+  put oarc_g_lz4 3 max_out
+  lim = sub n 12
+  while lt get oarc_g_lz4 0 lim bound 262144
+    ip = get oarc_g_lz4 0
+    off = oarc_lz4_find ht src ip
+    if eq off 0
+      put oarc_g_lz4 0 add ip 1
+      continue
+    end
+    put oarc_g_lz4 4 off
+    if not oarc_lz4_emit_seq src dst
+      ret 0
+    end
+    ip = get oarc_g_lz4 0
+    if lt ip lim
+      put ht oarc_lz4_h4 src sub ip 2 uint sub ip 1
+    end
+  end
+  ret oarc_lz4_tail src dst
+end
+
+fn oarc_lz4_tail src view uchar * dst edit uchar * to ulong
+  anchor = get oarc_g_lz4 1
+  op = get oarc_g_lz4 2
+  lit = sub len src anchor
+  if gt add op add lit add div lit 255 2 get oarc_g_lz4 3
+    ret 0
+  end
+  t_hi = lit
+  if gt t_hi 15
+    t_hi = 15
+  end
+  put dst op uchar shl t_hi 4
+  op = add op 1
+  if ge lit 15
+    op = oarc_lz4_wr_len dst op sub lit 15
+  end
+  if gt lit 0
+    ret oarc_lz4_copy part src anchor lit dst op
+  end
+  ret op
+end
+
+fn oarc_lz4_copy_match dst edit uchar * op ulong off ulong ml ulong to ulong
+  for k ulong ml bound 262144
+    put dst add op k get dst sub add op k off
+  end
+  ret add op ml
+end
+
+fn oarc_lz4_decompress src view uchar * dst edit uchar * out_len ulong to long
+  ip = ulong 0
+  op = ulong 0
+  while lt ip len src bound 262144
+    ar_tok = ulong get src ip
+    ip = add ip 1
+    lit = shr ar_tok 4
+    if eq lit 15
+      b = ulong 255
+      while eq b 255 bound 2048
+        if ge ip len src
+          ret -1
+        end
+        b = ulong get src ip
+        ip = add ip 1
+        lit = add lit b
+      end
+    end
+    if or gt add ip lit len src gt add op lit out_len
+      ret -1
+    end
+    op = oarc_lz4_copy part src ip lit dst op
+    ip = add ip lit
+    if eq ip len src
+      if eq op out_len
+        ret long op
+      end
+      ret -1
+    end
+    if gt add ip 2 len src
+      ret -1
+    end
+    off = oarc_r16 src ip
+    ip = add ip 2
+    if or eq off 0 gt off op
+      ret -1
+    end
+    ml = and ar_tok 15
+    if eq ml 15
+      b = ulong 255
+      while eq b 255 bound 2048
+        if ge ip len src
+          ret -1
+        end
+        b = ulong get src ip
+        ip = add ip 1
+        ml = add ml b
+      end
+    end
+    ml = add ml 4
+    if gt add op ml out_len
+      ret -1
+    end
+    op = oarc_lz4_copy_match dst op off ml
+  end
+  if eq op out_len
+    ret long op
+  end
+  ret -1
+end
+
+note ---- Path construction helpers ----
+
+fn oarc_valid_name b view uchar * to bool
+  n = len b
+  if or eq n 0 gt n 200
+    ret false
+  end
+  if and eq n 1 eq get b 0 46
+    ret false
+  end
+  if and eq n 2 and eq get b 0 46 eq get b 1 46
+    ret false
+  end
+  for i ulong n bound 200
+    c = get b i
+    ok = false
+    if and ge c 48 le c 57
+      ok = true
+    end
+    if and ge c 65 le c 90
+      ok = true
+    end
+    if and ge c 97 le c 122
+      ok = true
+    end
+    if or eq c 45 or eq c 46 eq c 95
+      ok = true
+    end
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+fn oarc_set_store_paths arg_idx ulong to bool
+  n = argread arg_idx oarc_st_path 0 3800
+  if le n 0
+    ret false
+  end
+  un = ulong n
+  while and gt un 1 eq get oarc_st_path sub un 1 47 bound 3800
+    un = sub un 1
+  end
+  put oarc_st_store_len 0 un
+  for i ulong un bound 3800
+    put oarc_st_alt i get oarc_st_path i
+    put oarc_st_tmp i get oarc_st_path i
+    put oarc_st_lock i get oarc_st_path i
+  end
+  for j ulong len oarc_s_lock bound 32
+    put oarc_st_lock add un j get oarc_s_lock j
+  end
+  put oarc_st_lock_len 0 add un len oarc_s_lock
+  ret true
+end
+
+fn oarc_mk_store_file suf view uchar * to ulong
+  base = get oarc_st_store_len 0
+  for i ulong base bound 3800
+    put oarc_st_alt i get oarc_st_path i
+  end
+  for j ulong len suf bound 128
+    put oarc_st_alt add base j get suf j
+  end
+  ret add base len suf
+end
+
+fn oarc_mk_manifest_path as_tmp bool to ulong
+  base = get oarc_st_store_len 0
+  p = base
+  for i ulong base bound 3800
+    put oarc_st_tmp i get oarc_st_path i
+  end
+  for j ulong 10 bound 10
+    put oarc_st_tmp add p j get oarc_s_mdir j
+  end
+  p = add p 10
+  put oarc_st_tmp p 47
+  p = add p 1
+  nl = get oarc_st_name_len 0
+  for j ulong nl bound 256
+    put oarc_st_tmp add p j get oarc_g_name j
+  end
+  p = add p nl
+  for j ulong 6 bound 6
+    put oarc_st_tmp add p j get oarc_s_msuf j
+  end
+  p = add p 6
+  if as_tmp
+    for j ulong 4 bound 4
+      put oarc_st_tmp add p j get oarc_s_tmp j
+    end
+    p = add p 4
+  end
+  ret p
+end
+
+fn oarc_rename_tmp_manifest len_src ulong len_dst ulong to bool
+  if gt add add len_src len_dst 6 4096
+    ret false
+  end
+  rp = new uchar 4096 0
+  oarc_w16 rp 0 2
+  oarc_w16 rp 2 len_src
+  for i ulong len_src bound 4000
+    put rp add 4 i get oarc_st_tmp i
+  end
+  o = add 4 len_src
+  oarc_w16 rp o len_dst
+  o = add o 2
+  for i ulong len_dst bound 4000
+    put rp add o i get oarc_st_tmp i
+  end
+  total = add o len_dst
+  r = renames rp 0 total 0
+  ret eq r 0
+end
+
+fn oarc_unlock_store to void
+  ll = get oarc_st_lock_len 0
+  if gt ll 0
+    u = unlink oarc_st_lock 0 ll
+  end
+end
+
+note ---- Output formatting ----
+
+fn oarc_print_kv_result hdr view uchar * has_new bool sha view uchar * to void
+  b = new uchar 512 0
+  p = oarc_copy_txt b 0 hdr
+  nl = get oarc_st_name_len 0
+  for j ulong nl bound 256
+    put b add p j get oarc_g_name j
+  end
+  p = add p nl
+  p = oarc_copy_txt b p oarc_s_k_raw
+  p = oarc_fmt_dec get oarc_st_pack_raw 0 b p
+  p = oarc_copy_txt b p oarc_s_k_chunks
+  p = oarc_fmt_dec get oarc_st_pack_chunks 0 b p
+  if has_new
+    p = oarc_copy_txt b p oarc_s_k_newc
+    p = oarc_fmt_dec get oarc_st_pack_newc 0 b p
+    p = oarc_copy_txt b p oarc_s_k_newb
+    p = oarc_fmt_dec get oarc_st_pack_newb 0 b p
+  end
+  p = oarc_copy_txt b p oarc_s_k_sha
+  hx = new uchar 64 0
+  oarc_hex32 sha hx
+  for i ulong 64
+    put b add p i get hx i
+  end
+  p = add p 64
+  put b p 10
+  p = add p 1
+  x = oarc_wr_all 1 b 0 p
+end
+
+note ---- Store chunk write / decode ----
+
+fn oarc_append_idx_rec fd_idx int ufo ulong rlen ulong slen ulong to bool
+  irec = new uchar 48 0
+  for j ulong 32
+    put irec j get oarc_g_wsha j
+  end
+  oarc_w64 irec 32 ufo
+  oarc_w32 irec 40 rlen
+  oarc_w32 irec 44 slen
+  if not oarc_wr_all fd_idx irec 0 OARC_OMIDX_REC
+    ret false
+  end
+  ch = new uchar 32 0
+  for j ulong 32
+    put ch j get oarc_g_wsha j
+  end
+  if lt oarc_idx_insert ch ufo rlen slen 0
+    ret false
+  end
+  put oarc_st_pack_newc 0 add get oarc_st_pack_newc 0 1
+  put oarc_st_pack_newb 0 add get oarc_st_pack_newb 0 add OARC_OMCK_HDR slen
+  ret true
+end
+
+fn oarc_write_omck_hdr fd_pk int ufo ulong codec ulong rlen ulong slen ulong to bool
+  hdr = new uchar 48 0
+  for j ulong 4 unroll
+    put hdr j get oarc_s_omck j
+  end
+  put hdr 4 uchar codec
+  oarc_w32 hdr 8 rlen
+  oarc_w32 hdr 12 slen
+  for j ulong 32
+    put hdr add 16 j get oarc_g_wsha j
+  end
+  ret oarc_pwrite_all fd_pk hdr OARC_OMCK_HDR ufo
+end
+
+fn oarc_append_chunk fd_pk int fd_idx int raw view uchar * zbuf edit uchar * to bool
+  rlen = len raw
+  zlen = oarc_lz4_compress raw zbuf
+  codec = ulong 0
+  slen = rlen
+  if gt zlen 0
+    codec = 1
+    slen = zlen
+  end
+  foff = fseek fd_pk 0 2
+  if lt foff 0
+    ret false
+  end
+  ufo = ulong foff
+  if not oarc_write_omck_hdr fd_pk ufo codec rlen slen
+    ret false
+  end
+  if eq codec 1
+    if not oarc_pwrite_all fd_pk part zbuf 0 slen slen add ufo OARC_OMCK_HDR
+      ret false
+    end
+  else
+    if not oarc_pwrite_all fd_pk raw slen add ufo OARC_OMCK_HDR
+      ret false
+    end
+  end
+  ret oarc_append_idx_rec fd_idx ufo rlen slen
+end
+
+fn oarc_shift_buf b edit uchar * clen ulong fill ulong to void
+  rem_len = sub fill clen
+  for i ulong rem_len bound 524288
+    put b i get b add clen i
+  end
+end
+
+fn oarc_read_and_decode_chunk fd_pk int uidx ulong dst edit uchar * to bool
+  rec = new uchar 262192 0
+  rlen = ulong get oarc_idx_rlen uidx
+  slen = ulong get oarc_idx_slen uidx
+  if or eq rlen 0 gt rlen OARC_CHUNK_MAX
+    ret false
+  end
+  if or eq slen 0 gt slen rlen
+    ret false
+  end
+  if not oarc_pread_all fd_pk rec add OARC_OMCK_HDR slen get oarc_idx_off uidx
+    ret false
+  end
+  for j ulong 4 unroll
+    if ne get rec j get oarc_s_omck j
+      ret false
+    end
+  end
+  codec = get rec 4
+  if ne get rec 5 0
+    ret false
+  end
+  if ne oarc_r32 rec 8 rlen
+    ret false
+  end
+  if ne oarc_r32 rec 12 slen
+    ret false
+  end
+  for j ulong 32 unroll
+    if ne get rec add 16 j get oarc_g_wsha j
+      ret false
+    end
+  end
+  if eq codec 0
+    if ne slen rlen
+      ret false
+    end
+    for i ulong rlen bound 262144
+      put dst i get rec add OARC_OMCK_HDR i
+    end
+  else
+    if eq codec 1
+      dlen = oarc_lz4_decompress part rec OARC_OMCK_HDR slen dst rlen
+      if ne dlen long rlen
+        ret false
+      end
+    else
+      ret false
+    end
+  end
+  ret oarc_check_chunk_digest part dst 0 rlen
+end
+
+fn oarc_check_chunk_digest bytes view uchar * to bool
+  got_sha = new uchar 32 0
+  dl = sha2_digest 256 bytes got_sha
+  if ne dl 32
+    ret false
+  end
+  for j ulong 32 unroll
+    if ne get got_sha j get oarc_g_wsha j
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Commands ----
+
+fn oarc_pack_one_chunk chunk view uchar * zbuf edit uchar * to bool
+  fd_pk = get oarc_g_fds 0
+  fd_idx = get oarc_g_fds 1
+  fd_m = get oarc_g_fds 2
+  chash = new uchar 32 0
+  mrec = new uchar 40 0
+  clen = len chunk
+  dl = sha2_digest 256 chunk chash
+  if ne dl 32
+    ret false
+  end
+  if lt oarc_idx_lookup chash 0
+    for j ulong 32
+      put oarc_g_wsha j get chash j
+    end
+    if not oarc_append_chunk fd_pk fd_idx chunk zbuf
+      ret false
+    end
+  end
+  for j ulong 32
+    put mrec j get chash j
+  end
+  oarc_w32 mrec 32 clen
+  oarc_w32 mrec 36 0
+  ret oarc_wr_all fd_m mrec 0 OARC_OMARC_REC
+end
+
+fn oarc_pack_stream sctx edit ulong 40 to int
+  buf = new uchar 524288 0
+  zbuf = new uchar 262144 0
+  fill = ulong 0
+  eof = false
+  chunks = ulong 0
+  while or not eof gt fill 0 bound 9223372036854775807
+    while and not eof lt fill OARC_CHUNK_MAX bound 524288
+      k = read 0 buf fill sub OARC_STREAM_CAP fill
+      if lt k 0
+        ret 2
+      end
+      if eq k 0
+        eof = true
+      else
+        uk = ulong k
+        sha256_update sctx part buf fill uk
+        fill = add fill uk
+        put oarc_st_pack_raw 0 add get oarc_st_pack_raw 0 uk
+      end
+    end
+    if eq fill 0
+      break
+    end
+    clen = oarc_cdc_cut buf fill
+    if not oarc_pack_one_chunk part buf 0 clen zbuf
+      ret 2
+    end
+    chunks = add chunks 1
+    oarc_shift_buf buf clen fill
+    fill = sub fill clen
+  end
+  put oarc_st_pack_chunks 0 chunks
+  ret 0
+end
+
+fn oarc_pack_finish fd_m int ssha view uchar 32 to bool
+  ar_mhdr = new uchar 64 0
+  for j ulong 8 unroll
+    put ar_mhdr j get oarc_s_omarc j
+  end
+  oarc_w64 ar_mhdr 8 get oarc_st_pack_chunks 0
+  oarc_w64 ar_mhdr 16 get oarc_st_pack_raw 0
+  for j ulong 32
+    put ar_mhdr add 24 j get ssha j
+  end
+  if not oarc_pwrite_all fd_m ar_mhdr OARC_OMARC_HDR 0
+    ret false
+  end
+  if ne fsync fd_m 0
+    ret false
+  end
+  ret true
+end
+
+fn oarc_do_pack to int
+  ml = oarc_mk_store_file oarc_s_mdir
+  x = makedir oarc_st_path 0 get oarc_st_store_len 0 493
+  x = makedir oarc_st_alt 0 ml 493
+  fd_lk = int fopen oarc_st_lock 0 get oarc_st_lock_len 0 193 420
+  if lt fd_lk 0
+    ret 2
+  end
+  y = fclose fd_lk
+  lp_pk = oarc_mk_store_file oarc_s_ompk
+  fd_pk = int fopen oarc_st_alt 0 lp_pk 66 420
+  if lt fd_pk 0
+    oarc_unlock_store
+    ret 2
+  end
+  lp_idx = oarc_mk_store_file oarc_s_omidx
+  fd_idx = int fopen oarc_st_alt 0 lp_idx 66 420
+  if lt fd_idx 0
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  if not oarc_idx_load fd_idx
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 3
+  end
+  if lt fseek fd_idx 0 2 0
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  l_tmp = oarc_mk_manifest_path true
+  if eq l_tmp 0
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 1
+  end
+  fd_m = int fopen oarc_st_tmp 0 l_tmp 577 420
+  if lt fd_m 0
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  ar_mhdr = new uchar 64 0
+  if not oarc_wr_all fd_m ar_mhdr 0 OARC_OMARC_HDR
+    y = fclose fd_m
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  sctx = new ulong 40 0
+  sha256_init sctx
+  put oarc_st_pack_newc 0 0
+  put oarc_st_pack_newb 0 0
+  put oarc_st_pack_raw 0 0
+  put oarc_st_pack_chunks 0 0
+  put oarc_g_fds 0 fd_pk
+  put oarc_g_fds 1 fd_idx
+  put oarc_g_fds 2 fd_m
+  rc = oarc_pack_stream sctx
+  if ne rc 0
+    y = fclose fd_m
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret rc
+  end
+  if ne fsync fd_pk 0
+    y = fclose fd_m
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  if ne fsync fd_idx 0
+    y = fclose fd_m
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  ssha = new uchar 32 0
+  sha256_final sctx ssha
+  if not oarc_pack_finish fd_m ssha
+    y = fclose fd_m
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  y = fclose fd_m
+  if not oarc_rename_tmp_manifest oarc_mk_manifest_path true oarc_mk_manifest_path false
+    y = fclose fd_idx
+    y = fclose fd_pk
+    oarc_unlock_store
+    ret 2
+  end
+  y = fclose fd_idx
+  y = fclose fd_pk
+  oarc_unlock_store
+  oarc_print_kv_result oarc_s_pack_ok true ssha
+  ret 0
+end
+
+fn oarc_read_one_entry fd_m int sctx edit ulong 40 cbuf edit uchar * to int
+  mrec = new uchar 40 0
+  if ne read fd_m mrec 0 OARC_OMARC_REC long OARC_OMARC_REC
+    ret 3
+  end
+  rlen = oarc_r32 mrec 32
+  if ne oarc_r32 mrec 36 0
+    ret 3
+  end
+  idx = oarc_idx_lookup part mrec 0 32
+  if lt idx 0
+    ret 3
+  end
+  uidx = ulong idx
+  if ne ulong get oarc_idx_rlen uidx rlen
+    ret 3
+  end
+  for j ulong 32
+    put oarc_g_wsha j get mrec j
+  end
+  if not oarc_read_and_decode_chunk get oarc_g_fds 0 uidx cbuf
+    ret 3
+  end
+  sha256_update sctx part cbuf 0 rlen
+  put oarc_st_pack_raw 0 add get oarc_st_pack_raw 0 rlen
+  if ne get oarc_g_fds 2 0
+    if not oarc_wr_all 1 cbuf 0 rlen
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn oarc_verify_header fd_m int ar_mhdr edit uchar * msz long to bool
+  if ne read fd_m ar_mhdr 0 OARC_OMARC_HDR long OARC_OMARC_HDR
+    ret false
+  end
+  for j ulong 8 unroll
+    if ne get ar_mhdr j get oarc_s_omarc j
+      ret false
+    end
+  end
+  mcnt = oarc_r64 ar_mhdr 8
+  want_sz = add OARC_OMARC_HDR mul mcnt OARC_OMARC_REC
+  if ne ulong msz want_sz
+    ret false
+  end
+  put oarc_st_pack_chunks 0 mcnt
+  ret true
+end
+
+fn oarc_read_manifest_loop sctx edit ulong 40 to int
+  fd_m = get oarc_g_fds 1
+  mcnt = get oarc_st_pack_chunks 0
+  cbuf = new uchar 262144 0
+  for i ulong mcnt bound 9223372036854775807
+    erc = oarc_read_one_entry fd_m sctx cbuf
+    if ne erc 0
+      ret erc
+    end
+  end
+  ret 0
+end
+
+fn oarc_do_read_or_verify write_out bool to int
+  lp_idx = oarc_mk_store_file oarc_s_omidx
+  fd_idx = int fopen oarc_st_alt 0 lp_idx 0 0
+  if lt fd_idx 0
+    ret 2
+  end
+  if not oarc_idx_load fd_idx
+    y = fclose fd_idx
+    ret 3
+  end
+  y = fclose fd_idx
+  lp_pk = oarc_mk_store_file oarc_s_ompk
+  fd_pk = int fopen oarc_st_alt 0 lp_pk 0 0
+  if lt fd_pk 0
+    ret 2
+  end
+  lm = oarc_mk_manifest_path false
+  fd_m = int fopen oarc_st_tmp 0 lm 0 0
+  if lt fd_m 0
+    y = fclose fd_pk
+    ret 2
+  end
+  msz = fseek fd_m 0 2
+  if lt msz long OARC_OMARC_HDR
+    y = fclose fd_m
+    y = fclose fd_pk
+    ret 3
+  end
+  if lt fseek fd_m 0 0 0
+    y = fclose fd_m
+    y = fclose fd_pk
+    ret 2
+  end
+  ar_mhdr = new uchar 64 0
+  if not oarc_verify_header fd_m ar_mhdr msz
+    y = fclose fd_m
+    y = fclose fd_pk
+    ret 3
+  end
+  put oarc_g_fds 0 fd_pk
+  put oarc_g_fds 1 fd_m
+  wflag = int 0
+  if write_out
+    wflag = 1
+  end
+  put oarc_g_fds 2 wflag
+  put oarc_st_pack_raw 0 0
+  sctx = new ulong 40 0
+  sha256_init sctx
+  rc = oarc_read_manifest_loop sctx
+  y = fclose fd_m
+  y = fclose fd_pk
+  if ne rc 0
+    ret rc
+  end
+  if ne get oarc_st_pack_raw 0 oarc_r64 ar_mhdr 16
+    ret 3
+  end
+  ssha = new uchar 32 0
+  sha256_final sctx ssha
+  if not oarc_eq32 ssha 0 ar_mhdr 24
+    ret 3
+  end
+  if not write_out
+    oarc_print_kv_result oarc_s_verify_ok false ssha
+  end
+  ret 0
+end
+
+fn oarc_do_stats to int
+  lp_idx = oarc_mk_store_file oarc_s_omidx
+  fd_idx = int fopen oarc_st_alt 0 lp_idx 0 0
+  if lt fd_idx 0
+    ret 2
+  end
+  if not oarc_idx_load fd_idx
+    y = fclose fd_idx
+    ret 3
+  end
+  y = fclose fd_idx
+  lp_pk = oarc_mk_store_file oarc_s_ompk
+  fd_pk = int fopen oarc_st_alt 0 lp_pk 0 0
+  if lt fd_pk 0
+    ret 2
+  end
+  psz = fseek fd_pk 0 2
+  y = fclose fd_pk
+  if lt psz 0
+    ret 2
+  end
+  cnt = get oarc_idx_cnt 0
+  rsum = ulong 0
+  for i ulong cnt bound 67108864
+    rsum = add rsum ulong get oarc_idx_rlen i
+  end
+  b = new uchar 256 0
+  p = oarc_copy_txt b 0 oarc_s_stats_pre
+  p = oarc_fmt_dec cnt b p
+  p = oarc_copy_txt b p oarc_s_k_rsum
+  p = oarc_fmt_dec rsum b p
+  p = oarc_copy_txt b p oarc_s_k_pbytes
+  p = oarc_fmt_dec ulong psz b p
+  put b p 10
+  p = add p 1
+  x = oarc_wr_all 1 b 0 p
+  ret 0
+end
+
+fn oarc_arg_eq idx ulong txt view uchar * to bool
+  tmp = new uchar 32 0
+  n = argread idx tmp 0 31
+  if ne n long len txt
+    ret false
+  end
+  for i ulong len txt bound 32
+    if ne get tmp i get txt i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn oarc_run base_arg ulong to int
+  oarc_init_gear
+  ac = argcnt
+  if lt ac long add base_arg 2
+    ret 1
+  end
+  if not oarc_set_store_paths add base_arg 1
+    ret 1
+  end
+  if oarc_arg_eq base_arg oarc_cmd_stats
+    if ne ac long add base_arg 2
+      ret 1
+    end
+    ret oarc_do_stats
+  end
+  if ne ac long add base_arg 3
+    ret 1
+  end
+  nb = new uchar 256 0
+  nl = argread add base_arg 2 nb 0 255
+  if le nl 0
+    ret 1
+  end
+  if not oarc_valid_name part nb 0 ulong nl
+    ret 1
+  end
+  put oarc_st_name_len 0 ulong nl
+  for j ulong ulong nl bound 256
+    put oarc_g_name j get nb j
+  end
+  if oarc_arg_eq base_arg oarc_cmd_pack
+    ret oarc_do_pack
+  end
+  if oarc_arg_eq base_arg oarc_cmd_unpack
+    ret oarc_do_read_or_verify true
+  end
+  if oarc_arg_eq base_arg oarc_cmd_verify
+    ret oarc_do_read_or_verify false
+  end
+  ret 1
+end

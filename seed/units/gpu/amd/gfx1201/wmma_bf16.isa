@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+# 16x16x16 Wave32 BF16 WMMA with FP32 output. Exactly one 32-lane group.
+# A and transposed B are row-major 16x16 arrays of little-endian BF16.
+# Each lane reads eight adjacent K values and stores eight separate rows of C.
+K wmma_bf16 24 8 0 0 10 20 0 32 32 0 0xe00f0002 0x84 0x408
+A a 0 8 0
+A bt 8 8 0
+A dst 16 8 0
+F 1 1
+D 1 0 0 0 32
+F 2 2
+D 2 0 0 0 32
+D 2 1 1 0 32
+F 3 3
+D 3 0 0 0 32
+D 3 1 1 0 32
+D 3 2 2 0 32
+F 4 1
+B 4 0 16 16 0xbfa2
+D 4 0 0 0 16
+# global_store_b32 v2, v<src>, s[8:9] offset:<bytes>
+F 5 3
+B 5 0 0 32 0xee068008
+D 5 0 1 23 8
+B 5 2 0 8 2
+D 5 1 2 8 16
+
+I 1 0xbf078075
+I 4 @1
+I 2 0xf4004100 0xf8000000
+I 2 0xf4002200 0xf8000010
+# v1 = lane % 16. v2 = lane / 16. v3 indexes A and transposed B.
+I 1 0x3602008f
+I 1 0x32040084
+I 1 0x30060483
+I 2 0xd6560003 0x040d0901
+I 1 0x30060681
+# v2 becomes 4 * (128 * half + column).
+I 2 0xd6560002 0x04050f02
+I 1 0x30040482
+I 1 0xbfc70000
+I 3 0xee05c004 4 3
+I 3 0xee05c006 8 3
+# Zero all eight FP32 accumulators before v_wmma_f32_16x16x16_bf16.
+I 1 0x7e180280
+I 1 0x7e1a0280
+I 1 0x7e1c0280
+I 1 0x7e1e0280
+I 1 0x7e200280
+I 1 0x7e220280
+I 1 0x7e240280
+I 1 0x7e260280
+I 1 0xbfc00000
+I 2 0xcc41400c 0x1c321104
+I 1 0x7e000000
+I 5 12 0
+I 5 13 64
+I 5 14 128
+I 5 15 192
+I 5 16 256
+I 5 17 320
+I 5 18 384
+I 5 19 448
+I 1 0xbfc10000
+T 1
+I 1 0xbfb00000

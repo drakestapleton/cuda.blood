@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+# RDNA 4 Wave32. C[M,N] = A[M,K] * B[K,N], row-major binary32.
+# One 32-thread group per row. Nonzero dimensions. Each buffer <= 2^30 elements.
+# Inner FMAC loop broadcasts A across the lanes. A partial column tile masks writes.
+K matmul_f32 36 8 0 0 20 6 0 32 32 0 0xe00f0000 0x84 0x408
+A a 0 8 0
+A b 8 8 0
+A dst 16 8 0
+A m 24 4 1
+A n 28 4 1
+A k 32 4 1
+F 1 1
+D 1 0 0 0 32
+F 2 2
+D 2 0 0 0 32
+D 2 1 1 0 32
+F 3 3
+D 3 0 0 0 32
+D 3 1 1 0 32
+D 3 2 2 0 32
+# SOPP s_cbranch_scc1 uses a checked signed word displacement.
+F 4 1
+B 4 0 16 16 0xbfa2
+D 4 0 0 0 16
+
+# Load A, B, C, M, N, K into s[4:12]. Capture row and incoming EXEC.
+I 2 0xf4004100 0xf8000000
+I 2 0xf4004200 0xf8000010
+I 2 0xf4000300 0xf8000020
+I 1 0xbe820075
+I 1 0xbe92007e
+I 1 0xbfc70000
+# Exit on row >= M, N == 0 or K == 0.
+I 1 0xbf090a02
+I 4 @3
+I 1 0xbf06800b
+I 4 @3
+I 1 0xbf06800c
+I 4 @3
+# s13 = A row byte offset, s14 = C row byte offset, s17 = B stride.
+I 1 0x960d0c02
+I 1 0x840d820d
+I 1 0x960e0b02
+I 1 0x840e820e
+I 1 0x8411820b
+I 1 0xbe8f0080
+
+T 1
+# v1 = column, v2 = B byte offset, v3 = C byte offset, v4 = accumulator.
+I 1 0x4a02000f
+I 1 0x7d98020b
+I 1 0x30040282
+I 1 0x4a06040e
+I 1 0x7e080280
+I 1 0xbe90000d
+I 1 0xbe93000c
+T 2
+# s_load_b32 s3, s[4:5], s16. global_load_b32 v5, v2, s[6:7].
+I 2 0xf40000c2 0x20000000
+I 3 0xee050006 0x00000005 0x00000002
+I 1 0x80108410
+I 1 0x4a040411
+I 1 0xbfc70000
+I 1 0xbfc00000
+# v_fmac_f32 v4, s3, v5. Decrement K and loop while nonzero.
+I 1 0x56080a03
+I 1 0x80938113
+I 1 0xbf078013
+I 4 @2
+# Store active lanes, restore EXEC and advance by 32 columns.
+I 3 0xee068008 0x02000000 0x00000003
+I 1 0xbefe0012
+I 1 0x800fa00f
+I 1 0xbf0a0b0f
+I 4 @1
+I 1 0xbfc10000
+T 3
+I 1 0xbfb00000

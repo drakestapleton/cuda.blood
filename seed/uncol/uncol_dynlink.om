@@ -1,0 +1,1166 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/uncol/uncol_dynlink.om: Pure Seeded OM-2 Dynamic ELF64 Linker (AAPCS64 + System V AMD64).
+note Library unit for Unified Rung-6 omc (no om2 header, no fn main; prefix udl_ / UDL_, locals u_*).
+note Links UNCOL F#/C# [<DllImport>]/[DllImport] units into standalone dynamic ELF64 executables
+note with PT_INTERP, PT_DYNAMIC (DT_NEEDED, DT_RUNPATH $ORIGIN, DT_BIND_NOW), .hash, .dynsym,
+note .dynstr, .rela.dyn (R_AARCH64_GLOB_DAT / R_X86_64_GLOB_DAT), .got, 4 KiB stack probing,
+note trap recovery (exit 100+trap), full scalar C-ABI (i8..u64, f32, f64, bool), and bounded
+note raw pointer/buffer passing (nativeint/ptr + len). Zero .NET/libcoreclr/libmono dependencies.
+
+const UDL_OK ulong 0
+const UDL_ERR ulong 24
+const UDL_PBASE ulong 4194304
+const UDL_PAGE_A64 ulong 65536
+const UDL_PAGE_X86 ulong 4096
+const UDL_MAX_IN ulong 16777216
+const UDL_MAX_OUT ulong 33554432
+
+global udl_in uchar *
+global udl_in_len ulong 1
+global udl_out uchar *
+global udl_out_len ulong 1
+global udl_ds uchar 16384
+global udl_ds_len ulong 1
+
+note Per-run state:
+note   0 = code_off (in udl_in)
+note   1 = code_sz
+note   2 = nf (OMOBJ001 fn count)
+note   3 = nc (OMOBJ001 call count)
+note   4 = main_va_off (relative to code_start)
+note   5 = main_stk (computed stack need)
+note   6 = n_libs (unique DT_NEEDED count)
+note   7 = runpath_off (in udl_ds)
+note   8 = hash_off
+note   9 = dynsym_off
+note  10 = dynstr_off
+note  11 = rela_off
+note  12 = text_off
+note  13 = text_end
+note  14 = dof (RW file offset)
+note  15 = dva (RW virtual address)
+note  16 = dyn_sz
+note  17 = got_off (in file, inside RW)
+note  18 = got_va
+note  19 = code_dst_off (in udl_out)
+note  20 = ven_dst_off (in udl_out)
+note  21 = start_off (in udl_out)
+note  22 = trap_off (in udl_out)
+note  23 = tot_sz
+global udl_st ulong 32
+
+global udl_lib_ds ulong 64
+global udl_lib_p ulong 64
+global udl_lib_l ulong 64
+global udl_sym_ds ulong 64
+global udl_ven_off ulong 64
+global udl_obj_fn_fl ulong 256
+global udl_obj_fn_ad ulong 256
+global udl_obj_fn_stk ulong 256
+global udl_obj_fn_np ulong 256
+global udl_obj_fn_nl ulong 256
+global udl_obj_fn_map ulong 256
+global udl_obj_cl_s ulong 1024
+global udl_obj_cl_d ulong 1024
+global udl_obj_cl_c ulong 1024
+global udl_obj_cl_w ulong 1024
+
+text udl_k_obj "OMOBJ001"
+text udl_interp_a64 "/lib/ld-linux-aarch64.so.1"
+text udl_interp_x86 "/lib64/ld-linux-x86-64.so.2"
+text udl_s_origin "$ORIGIN"
+text udl_s_main "main"
+text udl_e_obj "omc: dllimport linker: invalid OMOBJ001 or ELF input\n"
+text udl_e_stub "omc: dllimport linker: missing x86-64 import stub sentinel\n"
+text udl_e_mem "omc: dllimport linker: memory capacity exceeded\n"
+
+fn udl_ens_in u_need ulong to bool
+  if gt u_need UDL_MAX_IN
+    ret false
+  end
+  if le u_need len udl_in
+    ret true
+  end
+  u_cap = len udl_in
+  if eq u_cap 0
+    u_cap = ulong 65536
+  end
+  while lt u_cap u_need bound 64
+    u_cap = mul u_cap 2
+  end
+  if gt u_cap UDL_MAX_IN
+    u_cap = UDL_MAX_IN
+  end
+  u_r = enlarge udl_in u_cap
+  ret ge u_r 0
+end
+
+fn udl_ens_out u_need ulong to bool
+  if gt u_need UDL_MAX_OUT
+    ret false
+  end
+  if le u_need len udl_out
+    ret true
+  end
+  u_cap = len udl_out
+  if eq u_cap 0
+    u_cap = ulong 131072
+  end
+  while lt u_cap u_need bound 64
+    u_cap = mul u_cap 2
+  end
+  if gt u_cap UDL_MAX_OUT
+    u_cap = UDL_MAX_OUT
+  end
+  u_r = enlarge udl_out u_cap
+  ret ge u_r 0
+end
+
+fn udl_zero_out u_sz ulong to bool
+  if not udl_ens_out u_sz
+    u_w = write 2 udl_e_mem 0 len udl_e_mem
+    ret false
+  end
+  u_i = ulong 0
+  while lt u_i u_sz bound 999999
+    put udl_out u_i uchar 0
+    u_i = add u_i 1
+  end
+  put udl_out_len 0 u_sz
+  ret true
+end
+
+fn udl_al8 u_x ulong to ulong
+  ret and add u_x 7 sub ulong 0 8
+end
+
+fn udl_al16 u_x ulong to ulong
+  ret and add u_x 15 sub ulong 0 16
+end
+
+fn udl_w8 u_o ulong u_v ulong to void
+  if lt u_o len udl_out
+    put udl_out u_o uchar and u_v 255
+  end
+end
+
+fn udl_w16 u_o ulong u_v ulong to void
+  udl_w8 u_o u_v
+  udl_w8 add u_o 1 shr u_v 8
+end
+
+fn udl_w32 u_o ulong u_v ulong to void
+  udl_w16 u_o u_v
+  udl_w16 add u_o 2 shr u_v 16
+end
+
+fn udl_w64 u_o ulong u_v ulong to void
+  udl_w32 u_o u_v
+  udl_w32 add u_o 4 shr u_v 32
+end
+
+fn udl_r32_in u_o ulong to ulong
+  u_a = ulong get udl_in u_o
+  u_b = ulong get udl_in add u_o 1
+  u_c = ulong get udl_in add u_o 2
+  u_d = ulong get udl_in add u_o 3
+  ret or or u_a shl u_b 8 or shl u_c 16 shl u_d 24
+end
+
+fn udl_r64_in u_o ulong to ulong
+  u_lo = udl_r32_in u_o
+  u_hi = udl_r32_in add u_o 4
+  ret or u_lo shl u_hi 32
+end
+
+fn udl_ds_init to void
+  put udl_ds 0 uchar 0
+  put udl_ds_len 0 1
+end
+
+fn udl_ds_add_src u_p ulong u_n ulong to ulong
+  u_off = get udl_ds_len 0
+  if gt add add u_off u_n 1 16384
+    ret 0
+  end
+  u_i = ulong 0
+  while lt u_i u_n bound 1024
+    put udl_ds add u_off u_i get uf_src add u_p u_i
+    u_i = add u_i 1
+  end
+  put udl_ds add u_off u_n uchar 0
+  put udl_ds_len 0 add add u_off u_n 1
+  ret u_off
+end
+
+fn udl_ds_add_tx u_t view uchar * to ulong
+  u_off = get udl_ds_len 0
+  u_n = len u_t
+  if gt add add u_off u_n 1 16384
+    ret 0
+  end
+  u_i = ulong 0
+  while lt u_i u_n bound 1024
+    put udl_ds add u_off u_i get u_t u_i
+    u_i = add u_i 1
+  end
+  put udl_ds add u_off u_n uchar 0
+  put udl_ds_len 0 add add u_off u_n 1
+  ret u_off
+end
+
+fn udl_src_same u_p1 ulong u_l1 ulong u_p2 ulong u_l2 ulong to bool
+  if ne u_l1 u_l2
+    ret false
+  end
+  u_i = ulong 0
+  while lt u_i u_l1 bound 1024
+    if ne get uf_src add u_p1 u_i get uf_src add u_p2 u_i
+      ret false
+    end
+    u_i = add u_i 1
+  end
+  ret true
+end
+
+fn udl_build_dynstr to void
+  udl_ds_init
+  put udl_st 7 udl_ds_add_tx udl_s_origin
+  u_n = get uf_di_cnt 0
+  u_nl = ulong 0
+  u_i = ulong 0
+  while lt u_i u_n bound 64
+    u_lp = get uf_di_lib_p u_i
+    u_ll = get uf_di_lib_l u_i
+    u_dup = false
+    u_j = ulong 0
+    while lt u_j u_nl bound 64
+      if udl_src_same u_lp u_ll get udl_lib_p u_j get udl_lib_l u_j
+        u_dup = true
+        break
+      end
+      u_j = add u_j 1
+    end
+    if not u_dup
+      put udl_lib_p u_nl u_lp
+      put udl_lib_l u_nl u_ll
+      put udl_lib_ds u_nl udl_ds_add_src u_lp u_ll
+      u_nl = add u_nl 1
+    end
+    put udl_sym_ds u_i udl_ds_add_src get uf_di_sym_p u_i get uf_di_sym_l u_i
+    u_i = add u_i 1
+  end
+  put udl_st 6 u_nl
+end
+
+fn udl_elf_hash u_off ulong to ulong
+  u_h = ulong 0
+  u_i = u_off
+  while lt u_i 16384 bound 1024
+    u_c = ulong get udl_ds u_i
+    if eq u_c 0
+      break
+    end
+    u_h = add shl u_h 4 u_c
+    u_g = and u_h 4026531840
+    if ne u_g 0
+      u_h = xor u_h shr u_g 24
+    end
+    u_h = and u_h sub ulong 4294967295 u_g
+    u_i = add u_i 1
+  end
+  ret u_h
+end
+
+fn udl_write_common_hdr u_mach ulong u_interp view uchar * u_align ulong u_rela_ty ulong to void
+  u_entry = add UDL_PBASE get udl_st 21
+  u_dof = get udl_st 14
+  u_dva = get udl_st 15
+  u_tot = get udl_st 23
+  note ELF64 header (64 bytes)
+  udl_w8 0 127
+  udl_w8 1 69
+  udl_w8 2 76
+  udl_w8 3 70
+  udl_w8 4 2
+  udl_w8 5 1
+  udl_w8 6 1
+  udl_w16 16 2
+  udl_w16 18 u_mach
+  udl_w32 20 1
+  udl_w64 24 u_entry
+  udl_w64 32 64
+  udl_w16 52 64
+  udl_w16 54 56
+  udl_w16 56 5
+  note PHDR 0: PT_INTERP at offset 344
+  u_ilen = add len u_interp 1
+  udl_w32 64 3
+  udl_w32 68 4
+  udl_w64 72 344
+  udl_w64 80 add UDL_PBASE 344
+  udl_w64 88 add UDL_PBASE 344
+  udl_w64 96 u_ilen
+  udl_w64 104 u_ilen
+  udl_w64 112 1
+  note PHDR 1: PT_LOAD RX
+  udl_w32 120 1
+  udl_w32 124 5
+  udl_w64 128 0
+  udl_w64 136 UDL_PBASE
+  udl_w64 144 UDL_PBASE
+  udl_w64 152 get udl_st 13
+  udl_w64 160 get udl_st 13
+  udl_w64 168 u_align
+  note PHDR 2: PT_LOAD RW
+  udl_w32 176 1
+  udl_w32 180 6
+  udl_w64 184 u_dof
+  udl_w64 192 u_dva
+  udl_w64 200 u_dva
+  udl_w64 208 sub u_tot u_dof
+  udl_w64 216 sub u_tot u_dof
+  udl_w64 224 u_align
+  note PHDR 3: PT_DYNAMIC
+  udl_w32 232 2
+  udl_w32 236 6
+  udl_w64 240 u_dof
+  udl_w64 248 u_dva
+  udl_w64 256 u_dva
+  udl_w64 264 get udl_st 16
+  udl_w64 272 get udl_st 16
+  udl_w64 280 8
+  note PHDR 4: PT_GNU_STACK (RW, non-exec)
+  udl_w32 288 1685382481
+  udl_w32 292 6
+  udl_w64 336 16
+  note Write PT_INTERP string
+  u_ii = ulong 0
+  while lt u_ii len u_interp bound 64
+    udl_w8 add 344 u_ii ulong get u_interp u_ii
+    u_ii = add u_ii 1
+  end
+  udl_write_tables u_rela_ty
+end
+
+fn udl_write_tables u_rela_ty ulong to void
+  u_n = get uf_di_cnt 0
+  u_base = get udl_st 8
+  udl_w32 u_base 1
+  udl_w32 add u_base 4 add u_n 1
+  u_base = get udl_st 9
+  u_i = ulong 0
+  while lt u_i u_n bound 64
+    u_eo = add u_base mul add u_i 1 24
+    udl_w32 u_eo get udl_sym_ds u_i
+    udl_w8 add u_eo 4 18
+    u_i = add u_i 1
+  end
+  u_base = get udl_st 10
+  u_i = ulong 0
+  while lt u_i get udl_ds_len 0 bound 16384
+    udl_w8 add u_base u_i ulong get udl_ds u_i
+    u_i = add u_i 1
+  end
+  u_base = get udl_st 11
+  u_gva = get udl_st 18
+  u_i = ulong 0
+  while lt u_i u_n bound 64
+    u_eo = add u_base mul u_i 24
+    udl_w64 u_eo add u_gva mul u_i 8
+    udl_w64 add u_eo 8 or shl add u_i 1 32 u_rela_ty
+    u_i = add u_i 1
+  end
+end
+
+fn udl_write_dynamic to void
+  u_o = get udl_st 14
+  u_nl = get udl_st 6
+  u_i = ulong 0
+  while lt u_i u_nl bound 64
+    udl_w64 u_o 1
+    udl_w64 add u_o 8 get udl_lib_ds u_i
+    u_o = add u_o 16
+    u_i = add u_i 1
+  end
+  udl_w64 u_o 29
+  udl_w64 add u_o 8 get udl_st 7
+  u_o = add u_o 16
+  udl_w64 u_o 4
+  udl_w64 add u_o 8 add UDL_PBASE get udl_st 8
+  u_o = add u_o 16
+  udl_w64 u_o 5
+  udl_w64 add u_o 8 add UDL_PBASE get udl_st 10
+  u_o = add u_o 16
+  udl_w64 u_o 6
+  udl_w64 add u_o 8 add UDL_PBASE get udl_st 9
+  u_o = add u_o 16
+  udl_w64 u_o 10
+  udl_w64 add u_o 8 get udl_ds_len 0
+  u_o = add u_o 16
+  udl_w64 u_o 11
+  udl_w64 add u_o 8 24
+  u_o = add u_o 16
+  udl_w64 u_o 7
+  udl_w64 add u_o 8 add UDL_PBASE get udl_st 11
+  u_o = add u_o 16
+  udl_w64 u_o 8
+  udl_w64 add u_o 8 mul get uf_di_cnt 0 24
+  u_o = add u_o 16
+  udl_w64 u_o 9
+  udl_w64 add u_o 8 24
+  u_o = add u_o 16
+  udl_w64 u_o 30
+  udl_w64 add u_o 8 8
+  u_o = add u_o 16
+  udl_w64 u_o 0
+  udl_w64 add u_o 8 0
+end
+
+note ---- Shared ELF64 Layout Calculator ----------------------------------------------------
+
+fn udl_compute_layout u_ilen ulong u_csz ulong u_vsz ulong u_spad ulong u_page ulong to void
+  u_n = get uf_di_cnt 0
+  u_c = udl_al8 add 345 u_ilen
+  put udl_st 8 u_c
+  u_c = udl_al8 add u_c mul add 3 u_n 4
+  put udl_st 9 u_c
+  u_c = add u_c mul add u_n 1 24
+  put udl_st 10 u_c
+  u_c = udl_al8 add u_c get udl_ds_len 0
+  put udl_st 11 u_c
+  u_c = udl_al16 add u_c mul u_n 24
+  put udl_st 12 u_c
+  put udl_st 19 u_c
+  u_c = udl_al16 add u_c u_csz
+  put udl_st 20 u_c
+  u_c = add udl_al16 add u_c mul u_n u_vsz u_spad
+  put udl_st 13 u_c
+  u_dof = udl_al16 u_c
+  u_dva = add add UDL_PBASE u_dof u_page
+  u_dsz = mul add get udl_st 6 12 16
+  u_goff = udl_al8 add u_dof u_dsz
+  put udl_st 14 u_dof
+  put udl_st 15 u_dva
+  put udl_st 16 u_dsz
+  put udl_st 17 u_goff
+  put udl_st 18 add u_dva sub u_goff u_dof
+  put udl_st 23 udl_al16 add u_goff mul u_n 8
+end
+
+note ---- AArch64 (AAPCS64) OMOBJ001 Dynamic Linker -----------------------------------------
+
+fn udl_a64_match_name u_in_off ulong u_nl ulong u_di ulong to bool
+  u_ft = get uf_di_fn_tok u_di
+  u_tl = uf_tl u_ft
+  if ne u_nl u_tl
+    ret false
+  end
+  u_tp = uf_tp u_ft
+  u_i = ulong 0
+  while lt u_i u_nl bound 64
+    if ne get udl_in add u_in_off u_i get uf_src add u_tp u_i
+      ret false
+    end
+    u_i = add u_i 1
+  end
+  ret true
+end
+
+fn udl_a64_is_main u_in_off ulong u_nl ulong to bool
+  if ne u_nl len udl_s_main
+    ret false
+  end
+  u_i = ulong 0
+  while lt u_i u_nl bound 8
+    if ne get udl_in add u_in_off u_i get udl_s_main u_i
+      ret false
+    end
+    u_i = add u_i 1
+  end
+  ret true
+end
+
+fn udl_a64_parse_fns u_o ulong u_nf ulong u_len ulong to ulong
+  u_i = ulong 0
+  while lt u_i u_nf bound 256
+    if gt add u_o 48 u_len
+      ret 0
+    end
+    u_fl = udl_r64_in u_o
+    u_ad = udl_r64_in add u_o 8
+    u_np = udl_r64_in add u_o 24
+    u_nl = udl_r64_in add u_o 40
+    put udl_obj_fn_fl u_i u_fl
+    put udl_obj_fn_ad u_i u_ad
+    put udl_obj_fn_stk u_i udl_r64_in add u_o 32
+    put udl_obj_fn_np u_i add u_o 48
+    put udl_obj_fn_nl u_i u_nl
+    put udl_obj_fn_map u_i 255
+    if and eq u_fl 1 udl_a64_is_main add u_o 48 u_nl
+      put udl_st 4 sub u_ad 176
+    end
+    if eq u_fl 2
+      u_k = ulong 0
+      while lt u_k get uf_di_cnt 0 bound 64
+        if udl_a64_match_name add u_o 48 u_nl u_k
+          put udl_obj_fn_map u_i u_k
+          break
+        end
+        u_k = add u_k 1
+      end
+    end
+    u_o = add udl_al8 add add u_o 48 u_nl mul u_np 40
+    if gt u_o u_len
+      ret 0
+    end
+    u_i = add u_i 1
+  end
+  ret u_o
+end
+
+fn udl_a64_calc_stk u_nf ulong u_nc ulong to void
+  u_p = ulong 0
+  while lt u_p 8 bound 8
+    u_k = ulong 0
+    while lt u_k u_nc bound 1024
+      u_sf = get udl_obj_cl_s u_k
+      u_nd = add get udl_obj_cl_c u_k get udl_obj_fn_stk get udl_obj_cl_d u_k
+      if gt u_nd get udl_obj_fn_stk u_sf
+        put udl_obj_fn_stk u_sf u_nd
+      end
+      u_k = add u_k 1
+    end
+    u_p = add u_p 1
+  end
+  u_mi = ulong 0
+  while lt u_mi u_nf bound 256
+    if and eq get udl_obj_fn_fl u_mi 1 udl_a64_is_main get udl_obj_fn_np u_mi get udl_obj_fn_nl u_mi
+      put udl_st 5 add get udl_obj_fn_stk u_mi 4096
+      ret
+    end
+    u_mi = add u_mi 1
+  end
+end
+
+fn udl_a64_parse_obj to bool
+  u_len = get udl_in_len 0
+  if lt u_len 176
+    ret false
+  end
+  u_j = ulong 0
+  while lt u_j 8 bound 8
+    if ne get udl_in u_j get udl_k_obj u_j
+      ret false
+    end
+    u_j = add u_j 1
+  end
+  if or ne udl_r64_in 8 1 ne udl_r64_in 16 1
+    ret false
+  end
+  u_cend = udl_r64_in 40
+  if or lt u_cend 176 gt u_cend u_len
+    ret false
+  end
+  u_nf = udl_r64_in 48
+  u_nc = udl_r64_in 56
+  if or gt u_nf 256 gt u_nc 1024
+    ret false
+  end
+  put udl_st 0 176
+  put udl_st 1 sub u_cend 176
+  put udl_st 2 u_nf
+  put udl_st 3 u_nc
+  put udl_st 4 999999999
+  put udl_st 5 4096
+  u_o = udl_a64_parse_fns u_cend u_nf u_len
+  if eq u_o 0
+    ret false
+  end
+  u_c = ulong 0
+  while lt u_c u_nc bound 1024
+    if gt add u_o 32 u_len
+      ret false
+    end
+    put udl_obj_cl_w u_c udl_r64_in u_o
+    put udl_obj_cl_s u_c udl_r64_in add u_o 8
+    put udl_obj_cl_d u_c udl_r64_in add u_o 16
+    put udl_obj_cl_c u_c udl_r64_in add u_o 24
+    u_o = add u_o 32
+    u_c = add u_c 1
+  end
+  if eq get udl_st 4 999999999
+    ret false
+  end
+  udl_a64_calc_stk u_nf u_nc
+  ret true
+end
+
+fn udl_s2u32 u_d long to ulong
+  if lt u_d 0
+    ret and ulong add u_d 4294967296 4294967295
+  end
+  ret and ulong u_d 4294967295
+end
+
+fn udl_a64_wrb u_off ulong u_tgt ulong u_op ulong to void
+  u_d = div sub long u_tgt long u_off 4
+  u_du = ulong 0
+  if lt u_d 0
+    u_du = and ulong add u_d 67108864 67108863
+  else
+    u_du = and ulong u_d 67108863
+  end
+  udl_w32 u_off or u_op u_du
+end
+
+fn udl_a64_adrp u_off ulong u_tgt_va ulong u_rd ulong to void
+  u_pc_va = add UDL_PBASE u_off
+  u_dp = sub long shr u_tgt_va 12 long shr u_pc_va 12
+  u_du = ulong 0
+  if lt u_dp 0
+    u_du = and ulong add u_dp 2097152 2097151
+  else
+    u_du = and ulong u_dp 2097151
+  end
+  u_lo = and u_du 3
+  u_hi = and shr u_du 2 524287
+  udl_w32 u_off or or 2415919104 shl u_lo 29 or shl u_hi 5 u_rd
+end
+
+fn udl_a64_ldr_off u_off ulong u_tgt_va ulong u_rn ulong u_rd ulong to void
+  u_imm = shr and u_tgt_va 4095 3
+  udl_w32 u_off or or 4181721088 shl u_imm 10 or shl u_rn 5 u_rd
+end
+
+fn udl_a64_emit_retconv u_p ulong u_rt ulong to ulong
+  if eq u_rt UF_T_F32
+    udl_w32 u_p 505806848
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_F64
+    udl_w32 u_p 2657484800
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_INT
+    udl_w32 u_p 2470476800
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_UINT
+    udl_w32 u_p 704644064
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_SHORT
+    udl_w32 u_p 2470460416
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_USHORT
+    udl_w32 u_p 1392524288
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_BYTE
+    udl_w32 u_p 2470452224
+    ret add u_p 4
+  end
+  if eq u_rt UF_T_UCHAR
+    udl_w32 u_p 1392516096
+    ret add u_p 4
+  end
+  ret u_p
+end
+
+fn udl_a64_emit_ven u_i ulong u_p ulong to ulong
+  put udl_ven_off u_i u_p
+  udl_w32 u_p 2847898599
+  u_p = add u_p 4
+  u_ac = ulong get uf_di_argc u_i
+  u_s = ulong 0
+  u_gp = ulong 0
+  u_fp = ulong 0
+  u_k = ulong 0
+  while lt u_k u_ac bound 8
+    u_sl = add mul u_i 8 u_k
+    u_pt = ulong get uf_di_ptys u_sl
+    if eq u_pt UF_T_F32
+      udl_w32 u_p or or 505872384 shl u_s 5 u_fp
+      u_p = add u_p 4
+      u_fp = add u_fp 1
+      u_s = add u_s 1
+    else
+      if eq u_pt UF_T_F64
+        udl_w32 u_p or or 2657550336 shl u_s 5 u_fp
+        u_p = add u_p 4
+        u_fp = add u_fp 1
+        u_s = add u_s 1
+      else
+        if eq u_pt UF_T_PTR
+          if ne u_gp u_s
+            udl_w32 u_p or or 2852127712 shl u_s 16 u_gp
+            u_p = add u_p 4
+          end
+          u_gp = add u_gp 1
+          if eq ulong get uf_di_has_len u_sl 1
+            if ne u_gp add u_s 1
+              udl_w32 u_p or or 2852127712 shl add u_s 1 16 u_gp
+              u_p = add u_p 4
+            end
+            u_gp = add u_gp 1
+            u_s = add u_s 2
+            u_k = add u_k 2
+            continue
+          end
+          u_s = add u_s 2
+          u_k = add u_k 1
+          continue
+        else
+          if ne u_gp u_s
+            udl_w32 u_p or or 2852127712 shl u_s 16 u_gp
+            u_p = add u_p 4
+          end
+          u_gp = add u_gp 1
+          u_s = add u_s 1
+        end
+      end
+    end
+    u_k = add u_k 1
+  end
+  u_gva = add get udl_st 18 mul u_i 8
+  udl_a64_adrp u_p u_gva 16
+  udl_a64_ldr_off add u_p 4 u_gva 16 16
+  udl_w32 add u_p 8 3594453504
+  u_p = udl_a64_emit_retconv add u_p 12 ulong get uf_di_ret u_i
+  udl_w32 u_p 2831252455
+  udl_w32 add u_p 4 3596551104
+  ret add u_p 8
+end
+
+fn udl_a64_emit_start u_p ulong to ulong
+  put udl_st 22 u_p
+  udl_w32 u_p 2432798752
+  udl_w32 add u_p 4 3531606984
+  udl_w32 add u_p 8 3556769793
+  u_p = add u_p 12
+  put udl_st 21 u_p
+  udl_w32 u_p 3506504703
+  udl_w32 add u_p 4 2432697319
+  u_p = add u_p 8
+  u_du = udl_s2u32 sub long get udl_st 22 long u_p
+  udl_w32 u_p or or 268435472 shl and u_du 3 29 shl and shr u_du 2 524287 5
+  udl_w32 add u_p 4 4177529072
+  u_p = add u_p 8
+  u_pg = div add get udl_st 5 4095 4096
+  if gt u_pg 64
+    u_pg = ulong 64
+  end
+  udl_w32 u_p 2432697328
+  u_p = add u_p 4
+  u_pi = ulong 0
+  while lt u_pi u_pg bound 64
+    udl_w32 u_p 3510634000
+    udl_w32 add u_p 4 4181721631
+    u_p = add u_p 8
+    u_pi = add u_pi 1
+  end
+  udl_a64_wrb u_p add get udl_st 19 get udl_st 4 2483027968
+  udl_w32 add u_p 4 3531606984
+  udl_w32 add u_p 8 3556769793
+  ret add u_p 12
+end
+
+fn udl_link_a64 to ulong
+  if not udl_a64_parse_obj
+    u_w = write 2 udl_e_obj 0 len udl_e_obj
+    ret UDL_ERR
+  end
+  udl_build_dynstr
+  udl_compute_layout len udl_interp_a64 get udl_st 1 64 640 UDL_PAGE_A64
+  if not udl_zero_out get udl_st 23
+    ret UDL_ERR
+  end
+  u_cdst = get udl_st 19
+  u_csz = get udl_st 1
+  u_ci = ulong 0
+  while lt u_ci u_csz bound 999999
+    put udl_out add u_cdst u_ci get udl_in add 176 u_ci
+    u_ci = add u_ci 1
+  end
+  u_vp = get udl_st 20
+  u_n = get uf_di_cnt 0
+  u_vi = ulong 0
+  while lt u_vi u_n bound 64
+    u_vp = udl_a64_emit_ven u_vi u_vp
+    u_vi = add u_vi 1
+  end
+  u_ck = ulong 0
+  while lt u_ck get udl_st 3 bound 1024
+    u_df = get udl_obj_cl_d u_ck
+    if eq get udl_obj_fn_fl u_df 2
+      u_dm = get udl_obj_fn_map u_df
+      if ge u_dm u_n
+        u_w2 = write 2 udl_e_obj 0 len udl_e_obj
+        ret UDL_ERR
+      end
+      udl_a64_wrb add u_cdst sub get udl_obj_cl_w u_ck 176 get udl_ven_off u_dm 2483027968
+    end
+    u_ck = add u_ck 1
+  end
+  u_sp = udl_a64_emit_start udl_al16 u_vp
+  udl_write_common_hdr 183 udl_interp_a64 UDL_PAGE_A64 1025
+  udl_write_dynamic
+  ret UDL_OK
+end
+
+note ---- x86-64 (System V AMD64) Dynamic Linker --------------------------------------------
+
+fn udl_x86_b u_p ulong u_v ulong to ulong
+  udl_w8 u_p u_v
+  ret add u_p 1
+end
+
+fn udl_x86_load_gp u_p ulong u_gp ulong u_slot ulong to ulong
+  u_off = mul u_slot 8
+  if eq u_gp 0
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 124
+    u_p = udl_x86_b u_p 36
+    ret udl_x86_b u_p u_off
+  end
+  if eq u_gp 1
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 116
+    u_p = udl_x86_b u_p 36
+    ret udl_x86_b u_p u_off
+  end
+  if eq u_gp 2
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 84
+    u_p = udl_x86_b u_p 36
+    ret udl_x86_b u_p u_off
+  end
+  if eq u_gp 3
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 76
+    u_p = udl_x86_b u_p 36
+    ret udl_x86_b u_p u_off
+  end
+  if eq u_gp 4
+    u_p = udl_x86_b u_p 76
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 68
+    u_p = udl_x86_b u_p 36
+    ret udl_x86_b u_p u_off
+  end
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 139
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 36
+  ret udl_x86_b u_p u_off
+end
+
+fn udl_x86_load_fp u_p ulong u_fp ulong u_slot ulong u_is_f64 bool to ulong
+  if u_is_f64
+    u_p = udl_x86_b u_p 242
+  else
+    u_p = udl_x86_b u_p 243
+  end
+  u_p = udl_x86_b u_p 15
+  u_p = udl_x86_b u_p 16
+  u_p = udl_x86_b u_p or 68 shl u_fp 3
+  u_p = udl_x86_b u_p 36
+  ret udl_x86_b u_p mul u_slot 8
+end
+
+fn udl_x86_spill_omc u_p ulong to ulong
+  note push rbp; mov rbp, rsp; push rbx; push r12; push r14; push r15
+  u_p = udl_x86_b u_p 85
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 229
+  u_p = udl_x86_b u_p 83
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 84
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 86
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 87
+  note sub rsp, 64; and rsp, -16
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 131
+  u_p = udl_x86_b u_p 236
+  u_p = udl_x86_b u_p 64
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 131
+  u_p = udl_x86_b u_p 228
+  u_p = udl_x86_b u_p 240
+  note [rsp+0]=rbx, [rsp+8]=rsi, [rsp+16]=rdi, [rsp+24]=r8, [rsp+32]=r9, [rsp+40]=r10, [rsp+48]=r12, [rsp+56]=r14
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 28
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 116
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 8
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 124
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 16
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 68
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 24
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 32
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 84
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 40
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 100
+  u_p = udl_x86_b u_p 36
+  u_p = udl_x86_b u_p 48
+  u_p = udl_x86_b u_p 76
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 116
+  u_p = udl_x86_b u_p 36
+  ret udl_x86_b u_p 56
+end
+
+fn udl_x86_emit_retconv u_p ulong u_rt ulong to ulong
+  if eq u_rt UF_T_F32
+    u_p = udl_x86_b u_p 102
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 126
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_F64
+    u_p = udl_x86_b u_p 102
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 126
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_INT
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 99
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_UINT
+    u_p = udl_x86_b u_p 137
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_SHORT
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 191
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_USHORT
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 183
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_BYTE
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 190
+    ret udl_x86_b u_p 192
+  end
+  if eq u_rt UF_T_UCHAR
+    u_p = udl_x86_b u_p 15
+    u_p = udl_x86_b u_p 182
+    ret udl_x86_b u_p 192
+  end
+  ret u_p
+end
+
+fn udl_x86_emit_ven u_i ulong u_p ulong to ulong
+  put udl_ven_off u_i u_p
+  u_p = udl_x86_spill_omc u_p
+  u_ac = ulong get uf_di_argc u_i
+  u_s = ulong 0
+  u_gp = ulong 0
+  u_fp = ulong 0
+  u_k = ulong 0
+  while lt u_k u_ac bound 8
+    u_sl = add mul u_i 8 u_k
+    u_pt = ulong get uf_di_ptys u_sl
+    if eq u_pt UF_T_F32
+      u_p = udl_x86_load_fp u_p u_fp u_s false
+      u_fp = add u_fp 1
+      u_s = add u_s 1
+    else
+      if eq u_pt UF_T_F64
+        u_p = udl_x86_load_fp u_p u_fp u_s true
+        u_fp = add u_fp 1
+        u_s = add u_s 1
+      else
+        if eq u_pt UF_T_PTR
+          u_p = udl_x86_load_gp u_p u_gp u_s
+          u_gp = add u_gp 1
+          if eq ulong get uf_di_has_len u_sl 1
+            u_p = udl_x86_load_gp u_p u_gp add u_s 1
+            u_gp = add u_gp 1
+            u_s = add u_s 2
+            u_k = add u_k 2
+            continue
+          end
+          u_s = add u_s 2
+          u_k = add u_k 1
+          continue
+        else
+          u_p = udl_x86_load_gp u_p u_gp u_s
+          u_gp = add u_gp 1
+          u_s = add u_s 1
+        end
+      end
+    end
+    u_k = add u_k 1
+  end
+  note mov al, fp; call [rip + disp32]
+  u_p = udl_x86_b u_p 176
+  u_p = udl_x86_b u_p u_fp
+  u_p = udl_x86_b u_p 255
+  u_p = udl_x86_b u_p 21
+  u_gva = add get udl_st 18 mul u_i 8
+  u_rip = add add UDL_PBASE u_p 4
+  udl_w32 u_p udl_s2u32 sub long u_gva long u_rip
+  u_p = add u_p 4
+  u_p = udl_x86_emit_retconv u_p ulong get uf_di_ret u_i
+  note lea rsp, [rbp-32]; pop r15; pop r14; pop r12; pop rbx; pop rbp; ret
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 141
+  u_p = udl_x86_b u_p 101
+  u_p = udl_x86_b u_p 224
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 95
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 94
+  u_p = udl_x86_b u_p 65
+  u_p = udl_x86_b u_p 92
+  u_p = udl_x86_b u_p 91
+  u_p = udl_x86_b u_p 93
+  ret udl_x86_b u_p 195
+end
+
+fn udl_x86_find_stub u_cdst ulong u_csz ulong u_idx ulong to ulong
+  u_mag = add ulong 5714340254614835200 u_idx
+  u_i = ulong 0
+  if lt u_csz 10
+    ret 999999999
+  end
+  u_lim = sub u_csz 10
+  while le u_i u_lim bound 999999
+    u_b0 = ulong get udl_out add u_cdst u_i
+    u_b1 = ulong get udl_out add add u_cdst u_i 1
+    if and or eq u_b0 72 eq u_b0 73 and ge u_b1 184 le u_b1 191
+      u_ok = true
+      u_b = ulong 0
+      while lt u_b 8 bound 8
+        u_want = and shr u_mag mul u_b 8 255
+        if ne ulong get udl_out add add u_cdst u_i add 2 u_b u_want
+          u_ok = false
+          break
+        end
+        u_b = add u_b 1
+      end
+      if u_ok
+        if ge u_i 8
+          u_p8 = add u_cdst sub u_i 8
+          if and eq ulong get udl_out u_p8 85 and eq ulong get udl_out add u_p8 1 72 eq ulong get udl_out add u_p8 2 137
+            ret sub u_i 8
+          end
+        end
+        ret u_i
+      end
+    end
+    u_i = add u_i 1
+  end
+  ret 999999999
+end
+
+fn udl_x86_emit_start u_p ulong u_omc_start ulong to ulong
+  put udl_st 21 u_p
+  note mov rax, rsp
+  u_p = udl_x86_b u_p 72
+  u_p = udl_x86_b u_p 137
+  u_p = udl_x86_b u_p 224
+  note 4 KiB stack probe (4 pages)
+  u_k = ulong 0
+  while lt u_k 4 bound 4
+    note sub rax, 4096; mov rcx, [rax]
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 45
+    udl_w32 u_p 4096
+    u_p = add u_p 4
+    u_p = udl_x86_b u_p 72
+    u_p = udl_x86_b u_p 139
+    u_p = udl_x86_b u_p 8
+    u_k = add u_k 1
+  end
+  note jmp rel32 to omc _start
+  u_p = udl_x86_b u_p 233
+  udl_w32 u_p udl_s2u32 sub long u_omc_start long add u_p 4
+  ret add u_p 4
+end
+
+fn udl_link_x86 to ulong
+  u_len = get udl_in_len 0
+  if or lt u_len 128 or ne ulong get udl_in 0 127 ne ulong get udl_in 1 69
+    u_w = write 2 udl_e_obj 0 len udl_e_obj
+    ret UDL_ERR
+  end
+  u_ent = udl_r64_in 24
+  if or lt u_ent add UDL_PBASE 120 ge u_ent add UDL_PBASE u_len
+    u_w = write 2 udl_e_obj 0 len udl_e_obj
+    ret UDL_ERR
+  end
+  u_csz = sub u_len 120
+  udl_build_dynstr
+  udl_compute_layout len udl_interp_x86 u_csz 192 128 UDL_PAGE_X86
+  if not udl_zero_out get udl_st 23
+    ret UDL_ERR
+  end
+  u_cdst = get udl_st 19
+  u_i = ulong 0
+  while lt u_i u_csz bound 999999
+    put udl_out add u_cdst u_i get udl_in add 120 u_i
+    u_i = add u_i 1
+  end
+  u_vp = get udl_st 20
+  u_n = get uf_di_cnt 0
+  u_i = ulong 0
+  while lt u_i u_n bound 64
+    u_vp = udl_x86_emit_ven u_i u_vp
+    u_i = add u_i 1
+  end
+  u_i = ulong 0
+  while lt u_i u_n bound 64
+    u_soff = udl_x86_find_stub u_cdst u_csz u_i
+    if eq u_soff 999999999
+      u_w = write 2 udl_e_stub 0 len udl_e_stub
+      ret UDL_ERR
+    end
+    u_pat = add u_cdst u_soff
+    udl_w8 u_pat 233
+    udl_w32 add u_pat 1 udl_s2u32 sub long get udl_ven_off u_i long add u_pat 5
+    u_i = add u_i 1
+  end
+  u_vp = udl_x86_emit_start udl_al16 u_vp add u_cdst sub u_ent add UDL_PBASE 120
+  udl_write_common_hdr 62 udl_interp_x86 UDL_PAGE_X86 6
+  udl_write_dynamic
+  ret UDL_OK
+end

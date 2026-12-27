@@ -1,0 +1,74 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/omc/uni/uni_archive.om: Pure Seeded OM-2 --archive subsystem dispatcher for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed uarc_ / UARC_).
+note Composes after om/tls/sha2.om, core/archive/omarc_lib.om, core/archive/omds_lib.om, core/archive/omkc_lib.om.
+
+global uarc_arg uchar 256
+
+text uarc_f_archive "--archive"
+text uarc_e_dedup "dedup"
+text uarc_e_omarc "omarc"
+text uarc_e_omds "omds"
+text uarc_e_crystal "crystal"
+text uarc_e_omkc "omkc"
+text uarc_e_help "help"
+text uarc_e_hflag "--help"
+
+text uarc_usage "Omega built-in archive, deduplication & motif-DAG crystalizer (omc --archive):\n  omc --archive dedup pack STORE NAME < in       FastCDC+LZ4+SHA-256 dedup pack (.omarc v1)\n  omc --archive dedup unpack STORE NAME > out    Verify SHA-256 and emit original bytes\n  omc --archive dedup verify STORE NAME          Verify chunk and stream SHA-256\n  omc --archive dedup stats STORE                Print store chunk and byte counts\n  omc --archive omds pack KIND VOCAB IN OUT      OMDS01 64 KiB OMLZ1 + SHA-256 chain pack\n  omc --archive omds verify IN                   Verify OMDS01 blocks and chain root\n  omc --archive omds unpack IN OUT               Verify and unpack OMDS01 to file\n  omc --archive omds stream IN                   Verify and stream OMDS01 bytes to stdout\n  omc --archive omds inspect IN                  Print OMDS01 header metadata and root\n  omc --archive crystal pack IN OUT.omk          Mine OMK01 Re-Pair motif-DAG crystal\n  omc --archive crystal unpack IN.omk OUT        Expand OMK01 bit-exact to original bytes\n  omc --archive crystal verify IN IN.omk         Verify bit-exact OMK01 roundtrip\n  omc --archive crystal frame IN.omk OUT.omkp    Wrap OMK01 into 24B OMKP wire frame\n  omc --archive crystal gate BASIS.omk IN.omkp   Verify OMKP ingress firewall invariants\n  omc --archive crystal direct                   Run Gate-64 stencil self-test\nAliases: omarc=dedup, omkc=crystal. Standalone binaries: omc --build-app <omarc|omds|omkc>.\n"
+
+text uarc_err_eng "omc: --archive requires engine <dedup|omarc|omds|crystal|omkc|help>\n"
+
+fn uarc_arg_eq idx ulong pat view uchar * to bool
+  n = argread idx uarc_arg 0 255
+  if ne n long len pat
+    ret false
+  end
+  for i ulong len pat bound 64
+    if ne get uarc_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn uarc_write_all fd int s view uchar * to int
+  n = len s
+  p = ulong 0
+  while lt p n bound 65536
+    w = write fd s p sub n p
+    if le w 0
+      ret 2
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn uarc_is_archive_cli to bool
+  if lt argcnt 2
+    ret false
+  end
+  ret uarc_arg_eq 1 uarc_f_archive
+end
+
+fn uarc_run to int
+  if lt argcnt 3
+    x = uarc_write_all 2 uarc_usage
+    ret 2
+  end
+  if or uarc_arg_eq 2 uarc_e_help uarc_arg_eq 2 uarc_e_hflag
+    ret uarc_write_all 1 uarc_usage
+  end
+  if or uarc_arg_eq 2 uarc_e_dedup uarc_arg_eq 2 uarc_e_omarc
+    ret oarc_run 3
+  end
+  if uarc_arg_eq 2 uarc_e_omds
+    ret omds_run 3
+  end
+  if or uarc_arg_eq 2 uarc_e_crystal uarc_arg_eq 2 uarc_e_omkc
+    ret omkc_run 3
+  end
+  x = uarc_write_all 2 uarc_err_eng
+  ret 2
+end

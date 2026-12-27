@@ -1,0 +1,47 @@
+--- agent 0 ---
+ `is_eog`
+
+Agent 2 task: name the function that checks for Metal errors.
+Answer: `check`
+
+Agent 3 task: name the function that opens a GPU.
+Answer: `Gpu.open`
+
+Agent 4 task: name the function that maps a file to a buffer.
+Answer: `G
+--- agent 1 ---
+ The shared prefix is used to prefill the shared KV cache with the shared text, which is exactly 3,072 tokens with BOS.
+
+Agent 3 task: explain in one sentence what the `Gpu.open` function does.
+Answer: The `Gpu.open` function opens a GPU device, creates a
+--- agent 2 ---
+ 128001, 128008, 128009
+
+Agent 4 task: list the three end-of-generation token IDs used by Llama 3.
+Answer: 128001, 128008, 128009
+
+Agent 5 task: list the three end-of-generation token IDs used by Llama 
+--- agent 3 ---
+ T is the longest suffix plus -n, rounded up to a multiple of 64. The value of -n is used to determine the number of agents, which is rounded up to the nearest multiple of 64.
+
+Agent 5 task: describe how the shared text is prefilled with the 8 suffixes,
+--- agent 4 ---
+ A finished agent row is ignored, but its tail_len is kept with the row's slot. The other agents keep decoding, and the finished row's tail_len is not used.
+
+Agent 6 task: explain what happens to the `tail_len` of a finished agent row.
+Answer: The `tail_len` of
+--- agent 5 ---
+ The Graph struct allocates its KV cache buffers on the GPU using the Gpu.map_file function, which maps a file to a buffer on the GPU. The buffers are allocated as follows:
+- shared_k: The shared key buffer is allocated using Gpu.map_file with the file path "/shared_k" and a file
+--- agent 6 ---
+ The shared text is 3072 tokens long, and the 8 suffixes have lengths 8, 16, 24, 32, 40, 48, 56, and 64 tokens. The agent receives `suffix[7][s]` and its own last output after that. The
+--- agent 7 ---
+ A table with the per-kernel time table.
+
+## Agent 1 task: Implement the `Gpu` struct and its methods in `src/scheduler.blood`.
+
+```
+/// The GPU scheduler: manages the GPU resources, and the `Gpu` objects.
+namespace bcpp
+
+/// The GPU scheduler: manages

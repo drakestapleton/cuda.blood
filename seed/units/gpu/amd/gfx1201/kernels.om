@@ -1,0 +1,73 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Built-in tables are shared by the compiler and the direct-KFD qualification program.
+note The raw .isa path remains available for other gfx1201 kernels.
+const RD_VADD ulong 1
+const RD_MATMUL ulong 2
+const RD_BF16 ulong 3
+const RD_FP8 ulong 4
+const RD_I4 ulong 5
+text rd_vadd_name "vadd_f32"
+text rd_matmul_name "matmul_f32"
+text rd_bf16_name "wmma_bf16"
+text rd_fp8_name "wmma_fp8"
+text rd_i4_name "gemv_i4"
+
+fn rd_equal u_in view uchar * u_n ulong u_name view uchar * to bool
+  if or ne u_n len u_name gt u_n len u_in
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    if ne get u_in u_i get u_name u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rd_op u_in view uchar * u_n ulong to ulong
+  if rd_equal u_in u_n rd_vadd_name
+    ret RD_VADD
+  end
+  if rd_equal u_in u_n rd_matmul_name
+    ret RD_MATMUL
+  end
+  if rd_equal u_in u_n rd_bf16_name
+    ret RD_BF16
+  end
+  if rd_equal u_in u_n rd_fp8_name
+    ret RD_FP8
+  end
+  if rd_equal u_in u_n rd_i4_name
+    ret RD_I4
+  end
+  ret 0
+end
+
+fn rd_table u_table view uchar * to ulong
+  hs_ens_in add len u_table 1
+  for u_i ulong len u_table bound 1000000
+    put hs_in u_i get u_table u_i
+  end
+  put hs_in_len 0 len u_table
+  ret hs_run_in_arch HS_ARCH_GFX1201
+end
+
+fn rd_emit u_op ulong to ulong
+  if eq u_op RD_VADD
+    ret rd_table rd_vadd_table
+  end
+  if eq u_op RD_MATMUL
+    ret rd_table rd_matmul_table
+  end
+  if eq u_op RD_BF16
+    ret rd_table rd_bf16_table
+  end
+  if eq u_op RD_FP8
+    ret rd_table rd_fp8_table
+  end
+  if eq u_op RD_I4
+    ret rd_table rd_i4_table
+  end
+  ret 2
+end

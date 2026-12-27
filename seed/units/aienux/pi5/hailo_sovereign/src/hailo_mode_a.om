@@ -1,0 +1,266 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note aienux/pi5/hailo_sovereign/src/hailo_mode_a.om:
+note Track 1 Clean Zero-Reboot Mode A Hailo Doctor, Sovereign VDMA/HEF Selftest,
+note and Live OMML01 Fabric Bridge (zero reboot, zero kernel module replacement).
+note Composes after: protocol/memlend/src/memlend_core.om, protocol/memlend/src/memlend_linux_rt.om,
+note and aienux/pi5/hailo_sovereign/src/hailo_vdma.om. dit=0 ARMv8.2 Pi 5 safe.
+
+global hma_arg uchar 128
+global hma_a2 uchar 128
+global hma_a3 uchar 128
+global hma_a4 uchar 128
+global hma_a5 uchar 128
+global hma_a6 uchar 128
+global hma_buf uchar 256
+
+text hma_dev0 "/dev/hailo0"
+text hma_s_self "--selftest"
+text hma_s_doc "doctor"
+text hma_s_join "join"
+text hma_s_usage "usage: hailo-sovereign --selftest | doctor | join <spark_ip> <port> <my_ip> <my_port> <my_mb>\n"
+text hma_s_pass "HAILO_SOVEREIGN_SELFTEST PASS\n"
+text hma_s_fail "HAILO_SOVEREIGN_SELFTEST FAIL code="
+text hma_s_d1 "HAILO_MODE_A_DOCTOR tier="
+text hma_s_d2 " dram_mb="
+text hma_s_d3 " dev_hailo0="
+text hma_s_d4 " lendable_dram_mb="
+text hma_s_jok "HAILO_MODE_A_JOIN PASS spark_pool_mb="
+text hma_s_jerr "HAILO_MODE_A_JOIN FAIL\n"
+text hma_s_nl "\n"
+
+fn hma_wstr s view uchar * to void
+  r = write 1 s 0 len s
+end
+
+fn hma_wdec v ulong to void
+  n = ml_fmt_u64 v
+  if gt n 0
+    r = write 1 ml_numbuf 0 n
+  end
+end
+
+fn hma_eq a view uchar * n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 128
+    if ne get a i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn hma_fail code ulong to int
+  hma_wstr hma_s_fail
+  hma_wdec code
+  hma_wstr hma_s_nl
+  ret int code
+end
+
+fn hma_test_regs_and_vdma to int
+  if or ne hs_classify_pci 7776 10340 HS_TIER_H8 ne hs_classify_pci 7776 17860 HS_TIER_H10H
+    ret 1
+  end
+  if or ne hs_classify_pci 7776 17314 HS_TIER_H15L ne hs_classify_pci 4318 17860 HS_TIER_NONE
+    ret 2
+  end
+  if or ne hs_atr_reg_offset 0 1792 ne hs_atr_reg_offset 3 1888
+    ret 3
+  end
+  if ge hs_atr_reg_offset 4 0
+    ret 4
+  end
+  if not hs_atr_build HS_H10H_BOOT_STATUS
+    ret 5
+  end
+  if hs_atr_build add HS_H10H_BOOT_STATUS 1
+    ret 6
+  end
+  if or ne hs_vdma_chan_off 0 0 0 0 ne hs_vdma_chan_off 5 1 8 184
+    ret 7
+  end
+  if ge hs_vdma_chan_off 32 0 0 0
+    ret 8
+  end
+  cw = hs_vdma_ctrl_pack 1 0 8 64
+  if ne cw 4210689
+    ret 9
+  end
+  if not hs_vdma_desclist_addr_valid 65536
+    ret 10
+  end
+  if hs_vdma_desclist_addr_valid 4096
+    ret 11
+  end
+  if not hs_ring_reset 4096 64
+    ret 12
+  end
+  n1 = hs_ring_program_transfer 1048576 10000 1
+  if ne n1 3
+    ret 13
+  end
+  if ge hs_ring_program_transfer 1048577 4096 0 0
+    ret 14
+  end
+  ret 0
+end
+
+fn hma_test_fw_soc_hef_dram to int
+  for i ulong 128
+    put hma_buf i 0
+  end
+  put hma_buf 0 171
+  put hma_buf 1 218
+  put hma_buf 2 5
+  put hma_buf 3 233
+  put hma_buf 20 80
+  if not hs_fw_hdr_validate hma_buf 128 HS_TIER_H10H 262144
+    ret 21
+  end
+  put hma_buf 0 172
+  if hs_fw_hdr_validate hma_buf 128 HS_TIER_H10H 262144
+    ret 22
+  end
+  if not hs_soc_req_pack HS_SOC_CONNECT 14318
+    ret 23
+  end
+  if hs_soc_req_pack 99 0
+    ret 24
+  end
+  for i ulong 32
+    put hma_buf i 0
+  end
+  put hma_buf 0 70
+  put hma_buf 1 69
+  put hma_buf 2 72
+  put hma_buf 3 1
+  put hma_buf 4 2
+  put hma_buf 8 24
+  if ne hs_hef_validate hma_buf 32 24
+    ret 25
+  end
+  put hma_buf 0 71
+  if ge hs_hef_validate hma_buf 32 0
+    ret 26
+  end
+  if not hs_plan_dram_lending HS_TIER_H10H 4096
+    ret 27
+  end
+  if ne get hs_dram_plan 1 4294967296
+    ret 28
+  end
+  if hs_plan_dram_lending HS_TIER_H8 1024
+    ret 29
+  end
+  if hs_plan_dram_lending HS_TIER_H10H 8000
+    ret 30
+  end
+  ret 0
+end
+
+fn hma_selftest to int
+  r1 = hma_test_regs_and_vdma
+  if ne r1 0
+    ret hma_fail ulong r1
+  end
+  r2 = hma_test_fw_soc_hef_dram
+  if ne r2 0
+    ret hma_fail ulong r2
+  end
+  hma_wstr hma_s_pass
+  ret 0
+end
+
+fn hma_doctor to int
+  hp = ml_probe_local_hailo
+  tier = ml_hailo_tier hp
+  dmb = ml_hailo_mb hp
+  has_dev = ulong 0
+  dfd = fopen hma_dev0 0 len hma_dev0 0 0
+  if ge dfd 0
+    has_dev = ulong 1
+    c = fclose int dfd
+  end
+  lend_mb = ulong 0
+  if eq tier HS_TIER_H10H
+    if hs_plan_dram_lending HS_TIER_H10H 4096
+      lend_mb = ulong 4096
+    end
+  end
+  hma_wstr hma_s_d1
+  hma_wdec tier
+  hma_wstr hma_s_d2
+  hma_wdec dmb
+  hma_wstr hma_s_d3
+  hma_wdec has_dev
+  hma_wstr hma_s_d4
+  hma_wdec lend_mb
+  hma_wstr hma_s_nl
+  ret 0
+end
+
+fn hma_join to int
+  n2 = argread 2 hma_a2 0 120
+  n3 = argread 3 hma_a3 0 120
+  n4 = argread 4 hma_a4 0 120
+  n5 = argread 5 hma_a5 0 120
+  n6 = argread 6 hma_a6 0 120
+  if or le n2 0 or le n3 0 or le n4 0 or le n5 0 le n6 0
+    ret 2
+  end
+  sip = ml_parse_ipv4 hma_a2 ulong n2
+  sport = ml_parse_u64 hma_a3 0 ulong n3
+  mip = ml_parse_ipv4 hma_a4 ulong n4
+  mport = ml_parse_u64 hma_a5 0 ulong n5
+  mmb = ml_parse_u64 hma_a6 0 ulong n6
+  if or lt sip 0 or le sport 0 or lt mip 0 or le mport 0 le mmb 0
+    ret 2
+  end
+  fd = ml_connect ulong sip ulong sport
+  if lt fd 0
+    hma_wstr hma_s_jerr
+    ret 3
+  end
+  hp = ml_probe_local_hailo
+  rc1 = ml_peer_reg fd ulong mip ulong mport ulong mmb hp
+  rc2 = ml_stat fd
+  ml_close fd
+  if or ne rc1 0 ne rc2 0
+    hma_wstr hma_s_jerr
+    ret 4
+  end
+  hma_wstr hma_s_jok
+  hma_wdec div get ml_stat_out 0 1048576
+  hma_wstr hma_s_nl
+  ret 0
+end
+
+fn main to int
+  ac = ulong argcnt
+  if lt ac 2
+    hma_wstr hma_s_usage
+    ret 2
+  end
+  n1 = argread 1 hma_arg 0 120
+  if le n1 0
+    hma_wstr hma_s_usage
+    ret 2
+  end
+  if hma_eq hma_arg ulong n1 hma_s_self
+    ret hma_selftest
+  end
+  if hma_eq hma_arg ulong n1 hma_s_doc
+    ret hma_doctor
+  end
+  if hma_eq hma_arg ulong n1 hma_s_join
+    if lt ac 7
+      hma_wstr hma_s_usage
+      ret 2
+    end
+    ret hma_join
+  end
+  hma_wstr hma_s_usage
+  ret 2
+end

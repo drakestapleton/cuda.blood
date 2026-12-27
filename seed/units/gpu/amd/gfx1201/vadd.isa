@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+# RDNA 4 gfx1201 Wave32. One-dimensional groups of 32 lanes.
+# vadd_f32(a: f32*, b: f32*, dst: f32*, n: u32). Use n <= 2^30.
+# TTMP9 holds the workgroup X index. V0 starts with the local X index.
+# See AMD RDNA4 ISA, compute shader inputs and GLOBAL memory addressing.
+K vadd_f32 28 8 0 0 11 3 0 32 32 0 0xe00f0000 0x84 0x408
+A a 0 8 0
+A b 8 8 0
+A dst 16 8 0
+A n 24 4 1
+
+# Single-dword instructions and two-dword scalar loads.
+F 1 1
+D 1 0 0 0 32
+F 2 2
+D 2 0 0 0 32
+D 2 1 1 0 32
+# GLOBAL_LOAD_B32 vdst, v0, s[saddr:saddr+1], immediate offset 0.
+F 3 3
+B 3 0 8 24 0xee0500
+D 3 0 0 0 7
+D 3 1 1 0 8
+B 3 2 0 32 0
+# GLOBAL_STORE_B32 v0, v1, s[8:9], immediate offset 0.
+F 4 3
+B 4 0 0 32 0xee068008
+B 4 1 0 32 0x00800000
+D 4 0 2 0 32
+
+# s_load_b128 s[4:7], s[0:1], 0
+# s_load_b64 s[8:9], s[0:1], 16
+# s_load_b32 s10, s[0:1], 24
+I 2 0xf4004100 0xf8000000
+I 2 0xf4002200 0xf8000010
+I 2 0xf4000280 0xf8000018
+# i = (ttmp9 << 5) + v0. Wait for kernargs, mask i >= n, scale to bytes.
+I 1 0x84028575
+I 1 0x4a000002
+I 1 0xbfc70000
+I 1 0x7d98000a
+I 1 0x30000082
+# Load a[i] and b[i], wait for both loads and add in FP32.
+I 3 4 1
+I 3 6 2
+I 1 0xbfc00000
+I 1 0x06020501
+# Store dst[i], wait for stores and end the wave.
+I 4 0
+I 1 0xbfc10000
+I 1 0xbfb00000

@@ -1,0 +1,17 @@
+# Omega 2.1 vs blood.cpp Video Metrics (KEY<TAB>VALUE)
+# blood_* = verified Apple M2 blood.cpp baseline (#11); omega_* = PLACEHOLDER TEST TARGETS until Milestone 5 M2 final lock!
+# Drop real Apple M2 results into examples/macos/omega-vs-blood/metrics.tsv (without data_badge) to re-render in ~10s.
+blood_kb	667
+omega_kb	330
+attn_blood_ms	9.51
+attn_omega_ms	4.74
+compile_blood_ms	4582
+compile_omega_ms	79
+toks_blood	243
+toks_omega	288
+demo_toks	228
+demo_ms_step	35.1
+chip_name	Apple M2
+repo_url	github.com/drakestapleton/omega-compiler
+omega_ver	Omega 2.1
+data_badge	PREVIEW · PLACEHOLDER OMEGA METRICS

@@ -1,0 +1,139 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note One bounded projection. Files are frozen in private maps before choosing a device.
+note Per-row output always leaves a guard word on the one-page readback buffer.
+global qi_dims ulong 3
+global qi_data long 2
+global qi_gold ulong 1024
+global qi_wa uchar 66
+global qi_xb uchar 66
+global qi_result uchar 4096
+text qi_file_usage "omega-rdna replay gemv_i4 HSACO WEIGHTS VECTOR NEW_OUTPUT\nomega-rdna run|run-vram gemv_i4 HSACO NODE REPEATS WEIGHTS VECTOR NEW_OUTPUT\n"
+text qi_shape_error "omega-rdna invalid INT4 shape or scale, expected 1..1023 rows and 1..128 blocks per row\n"
+text qi_dims_text "OMEGA gemv_i4 rows="
+text qi_k " columns="
+
+fn qi_fail to void
+  emitfd 2 qi_shape_error
+  exit 65
+end
+
+fn qi_rows to ulong
+  if eq get qi_dims 0 0
+    ret 3
+  end
+  ret get qi_dims 0
+end
+
+fn qi_blocks to ulong
+  if eq get qi_dims 0 0
+    ret 2
+  end
+  ret get qi_dims 1
+end
+
+fn qi_len which ulong to ulong
+  n = mul qi_blocks 66
+  if eq which 0
+    ret mul qi_rows n
+  end
+  ret n
+end
+
+fn qi_factor p view uchar * to f32
+  b = add ulong get p 64 shl ulong get p 65 8
+  if or eq b 0 ge b 0x7f80
+    qi_fail
+  end
+  ret bitcast f32 uint shl b 16
+end
+
+note Byte-by-byte dot product with no GPU lane indexing or instruction decoding.
+fn qi_scalar row ulong to ulong
+  acc = ulong 0
+  for j ulong qi_blocks bound 128
+    off = mul add mul row qi_blocks j 66
+    r = checked mapread get qi_data 0 off qi_wa 0 66
+    r = checked mapread get qi_data 1 mul j 66 qi_xb 0 66
+    scale = ulong bitcast uint mul qi_factor qi_wa qi_factor qi_xb
+    if or eq scale 0 ge scale 0x7f800000
+      qi_fail
+    end
+    dot = int 0
+    for k ulong 64
+      a = ulong get qi_wa k
+      b = ulong get qi_xb k
+      dot = add dot mul qi_signed a 4 qi_signed b 4
+      dot = add dot mul qi_signed shr a 4 4 qi_signed shr b 4 4
+    end
+    acc = fpfma scale ulong bitcast uint f32 dot acc
+    if ge and acc 0x7fffffff 0x7f800000
+      qi_fail
+    end
+  end
+  ret acc
+end
+
+fn qi_files first ulong to void
+  a = argfile first 0
+  b = argfile add first 1 0
+  n = filesize b
+  m = filesize a
+  if or eq n 0 or ne rem n 66 0 gt n mul ulong 128 66
+    qi_fail
+  end
+  if or eq m 0 or ne rem m n 0 gt div m n 1023
+    qi_fail
+  end
+  put qi_dims 0 div m n
+  put qi_dims 1 div n 66
+  put qi_dims 2 add first 2
+  put qi_data 0 checked mapnew -1 0 roundup m 4096 3 34
+  put qi_data 1 checked mapnew -1 0 roundup n 4096 3 34
+  filecopy a 0 get qi_data 0 0 m
+  filecopy b 0 get qi_data 1 0 n
+  r = checked fclose a
+  r = checked fclose b
+  for i ulong qi_rows bound 1023
+    put qi_gold i qi_scalar i
+  end
+  emit qi_dims_text
+  printnum qi_rows
+  emit qi_k
+  printnum mul qi_blocks 128
+  emit newline
+end
+
+fn qi_transfer which ulong dst long to void
+  p = ulong 0
+  size = qi_len which
+  while lt p size bound 4096
+    n = sub size p
+    if gt n len chunk
+      n = len chunk
+    end
+    r = checked mapread get qi_data which p chunk 0 n
+    r = checked mapwrite dst p chunk 0 n
+    p = add p n
+  end
+end
+
+fn qi_save to void
+  if eq get qi_dims 0 0
+    ret
+  end
+  r = checked mapdrop get qi_data 0
+  r = checked mapdrop get qi_data 1
+  note Linux O_WRONLY | O_CREAT | O_EXCL. Existing files are never truncated.
+  fd = argfile get qi_dims 2 193
+  p = ulong 0
+  size = mul qi_rows 4
+  while lt p size bound 4096
+    n = checked write fd qi_result p sub size p
+    if eq n 0
+      exit 74
+    end
+    p = add p ulong n
+  end
+  r = checked fclose fd
+end

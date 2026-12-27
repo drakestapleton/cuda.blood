@@ -1,0 +1,512 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Linux direct-KFD qualification. Only exact built-ins can reach the device.
+note Each run is a new process with a fresh VM and one explicitly named node.
+text rq_usage "omega-rdna selftest | discover | topology PROPERTIES | check OP HSACO | replay OP HSACO | run OP HSACO NODE [REPEATS] | run-vram OP HSACO NODE [REPEATS] | convert-fnuz\n"
+text rq_self "selftest"
+text rq_disc "discover"
+text rq_prop "topology"
+text rq_check "check"
+text rq_replay "replay"
+text rq_run "run"
+text rq_vram "run-vram"
+text rq_convert "convert-fnuz"
+text rq_hostok "OMEGA gfx1201 host=PASS fp8_inputs=256 packet=Wave32 ring=64 hardware=NOT_RUN\n"
+text rq_nokfd "OMEGA gfx1201 device=absent hardware=NOT_RUN\n"
+text rq_mismatch "OMEGA gfx1201 object differs from embedded kernel\n"
+text rq_badnode "OMEGA gfx1201 incompatible or missing node properties\n"
+text rq_goodobj "OMEGA gfx1201 object=PASS bytes="
+text rq_ngpu "OMEGA gfx1201 matching_nodes="
+text rq_top "OMEGA gfx1201 topology=accepted device_id="
+text rq_loc " location_id="
+text rq_domain " domain="
+text rq_live " cwsr_bytes="
+text rq_ctl " control_bytes="
+text rq_diff "OMEGA gfx1201 result mismatch index="
+text rq_want " expected_bits="
+text rq_got " observed_bits="
+text rq_hardware "OMEGA gfx1201 hardware=PASS op="
+text rq_count " values="
+text rq_num " repeats="
+text rq_gtt " data=GTT\n"
+text rq_local " data=VRAM\n"
+
+fn rq_mode s view uchar * to bool
+  n = patharg 1
+  ret rd_equal pathbuf n s
+end
+
+fn rq_topology to void
+  ctxsizes
+  emit rq_top
+  printnum get dev 17
+  emit rq_domain
+  printnum get dev 19
+  emit rq_loc
+  printnum get dev 18
+  emit rq_live
+  printnum get dev 8
+  emit rq_ctl
+  printnum get dev 9
+  emit newline
+end
+
+fn rq_pin node ulong to void
+  if gt node 65535
+    exit 64
+  end
+  put nodenum 0 node
+  n = len nodes
+  for i ulong n bound 4096
+    put nodepath i get nodes i
+  end
+  digits = new uchar 5 0
+  p = ulong 5
+  while true bound 5
+    p = sub p 1
+    put digits p uchar add 48 rem node 10
+    node = div node 10
+    if eq node 0
+      break
+    end
+  end
+  while lt p 5 bound 5
+    put nodepath n get digits p
+    n = add n 1
+    p = add p 1
+  end
+  put noden 0 n
+  if not nodecheck
+    emitfd 2 rq_badnode
+    exit 66
+  end
+  rq_topology
+end
+
+fn rq_equal_file fd int to bool
+  n = get hs_out_len 0
+  if ne filesize fd n
+    ret false
+  end
+  p = ulong 0
+  while lt p n bound 1000000
+    m = sub n p
+    if gt m len chunk
+      m = len chunk
+    end
+    got = pread fd chunk 0 m long p
+    if le got 0
+      ret false
+    end
+    for i ulong ulong got bound 4096
+      if ne get chunk i get hs_out add p i
+        ret false
+      end
+    end
+    p = add p ulong got
+  end
+  ret true
+end
+
+fn rq_object op ulong to void
+  if ne rd_emit op 0
+    exit 65
+  end
+  fd = argfile 3 0
+  if not rq_equal_file fd
+    emitfd 2 rq_mismatch
+    exit 65
+  end
+  n = patharg 2
+  parseopen fd n
+  if or ne get el 6 512 ne get el 7 get hs_out_len 0
+    objectrefuse 31
+  end
+  if or ne get el 8 get hs_cfg 2 ne get el 9 0
+    objectrefuse 32
+  end
+  emit rq_goodobj
+  printnum get el 7
+  emit newline
+end
+
+note Shape cases include a partial wave and a second column tile.
+fn rq_size op ulong to ulong
+  if eq op RD_I4
+    ret qi_rows
+  end
+  if eq op RD_VADD
+    ret 257
+  end
+  if eq op RD_MATMUL
+    ret mul ulong 3 37
+  end
+  ret 256
+end
+
+fn rq_groups op ulong to ulong
+  if eq op RD_VADD
+    ret div add rq_size op 31 32
+  end
+  if eq op RD_I4
+    ret qi_rows
+  end
+  if eq op RD_MATMUL
+    ret 3
+  end
+  ret 1
+end
+
+fn rq_float x ulong to ulong
+  ret ulong bitcast uint f32 int x
+end
+
+note Small integers produce exact FP32 dot products for either evaluation order.
+fn rq_a row ulong k ulong to ulong
+  ret rem add add mul 3 row k div row 4 5
+end
+
+fn rq_b k ulong col ulong to ulong
+  ret rem add add mul 2 col mul 3 k div col 7 5
+end
+
+fn rq_bits op ulong x ulong to ulong
+  if eq op RD_BF16
+    ret shr rq_float x 16
+  end
+  if eq op RD_FP8
+    note OCP E4M3 encodings of 0, 1, 2, 3 and 4. Never pass FNUZ payloads here.
+    if eq x 0
+      ret 0
+    end
+    if eq x 1
+      ret 0x38
+    end
+    if eq x 2
+      ret 0x40
+    end
+    if eq x 3
+      ret 0x44
+    end
+    ret 0x48
+  end
+  ret rq_float x
+end
+
+fn rq_expected op ulong i ulong to ulong
+  if ge i rq_size op
+    ret 0x7fc00000
+  end
+  if eq op RD_I4
+    if ne get qi_dims 0 0
+      ret get qi_gold i
+    end
+    ret qi_expected i
+  end
+  if eq op RD_VADD
+    ret rq_float add i add 1 rem i 7
+  end
+  n = ulong 16
+  depth = ulong 16
+  if eq op RD_MATMUL
+    n = ulong 37
+    depth = ulong 5
+  end
+  v = ulong 0
+  for k ulong depth bound 16
+    v = add v mul rq_a div i n k rq_b k rem i n
+  end
+  ret rq_float v
+end
+
+fn rq_inputs op ulong a long b long c long to void
+  for i ulong 1024
+    r = checked mapset c mul i 4 4 0x7fc00000
+  end
+  if eq op RD_I4
+    if eq get qi_dims 0 0
+      qi_fill a b
+    else
+      qi_transfer 0 a
+      qi_transfer 1 b
+    end
+    ret
+  end
+  if eq op RD_VADD
+    for i ulong 257
+      r = checked mapset a mul i 4 4 rq_float i
+      r = checked mapset b mul i 4 4 rq_float add 1 rem i 7
+    end
+    ret
+  end
+  if eq op RD_MATMUL
+    for i ulong 15
+      r = checked mapset a mul i 4 4 rq_float rq_a div i 5 rem i 5
+    end
+    for j ulong 185
+      r = checked mapset b mul j 4 4 rq_float rq_b div j 37 rem j 37
+    end
+    ret
+  end
+  rq_packed_inputs op a b
+end
+
+fn rq_packed_inputs op ulong a long b long to void
+  note mapset accepts aligned 32-bit and 64-bit writes only. Pack adjacent values.
+  bits = ulong 8
+  if eq op RD_BF16
+    bits = ulong 16
+  end
+  perword = div ulong 32 bits
+  for i ulong div ulong 256 perword bound 128
+    av = ulong 0
+    bv = ulong 0
+    for j ulong perword bound 4
+      x = add mul i perword j
+      av = or av shl rq_bits op rq_a div x 16 rem x 16 mul j bits
+      bv = or bv shl rq_bits op rq_b rem x 16 div x 16 mul j bits
+    end
+    r = checked mapset a mul i 4 4 av
+    r = checked mapset b mul i 4 4 bv
+  end
+end
+
+fn rq_readback op ulong c long to bool
+  for i ulong 1024
+    got = mapget c mul i 4 4
+    want = rq_expected op i
+    if ne got want
+      emit rq_diff
+      printnum i
+      emit rq_want
+      printnum want
+      emit rq_got
+      printnum got
+      emit newline
+      ret false
+    end
+  end
+  if ne get qi_dims 0 0
+    r = checked mapread c 0 qi_result 0 mul qi_rows 4
+  end
+  ret true
+end
+
+fn rq_allocation op ulong which ulong to ulong
+  if eq op RD_I4
+    ret roundup qi_len which 4096
+  end
+  ret 4096
+end
+
+fn rq_prepare op ulong localdata bool to void
+  note Records 0..7 serve the launcher, 8 and 9 hold inputs, 10 holds EOP.
+  put launch 0 ulong checked mapnew -1 0 mul ulong 11 24 3 34
+  put launch 1 3
+  put launch 3 10000000000
+  put launch 4 mul rq_size op 4
+  put launch 5 rq_groups op
+  put launch 6 1
+  put launch 10 64
+  code = allocate 0 get el 7 0xe6000002
+  stepbegin stload get el 7
+  note Load our checked in-memory image. Never reread a mutable object at dispatch.
+  p = ulong 0
+  while lt p get el 7 bound 1000000
+    n = sub get el 7 p
+    if gt n len chunk
+      n = len chunk
+    end
+    for i ulong n bound 4096
+      put chunk i get hs_out add p i
+    end
+    r = checked mapwrite code p chunk 0 n
+    p = add p n
+  end
+  stepend
+  args = allocate 1 get el 8 0xa6000002
+  flags = ulong 0xa6000002
+  if localdata
+    flags = ulong 0xb0000001
+  end
+  c = allocate 2 4096 flags
+  a = allocate 8 rq_allocation op 0 flags
+  b = allocate 9 rq_allocation op 1 flags
+  rq_inputs op a b c
+  r = checked mapset args 0 8 mapaddr a
+  r = checked mapset args 8 8 mapaddr b
+  r = checked mapset args 16 8 mapaddr c
+  if eq op RD_I4
+    r = checked mapset args 24 4 qi_blocks
+  end
+  if eq op RD_VADD
+    r = checked mapset args 24 4 rq_size op
+  end
+  if eq op RD_MATMUL
+    r = checked mapset args 24 4 3
+    r = checked mapset args 28 4 37
+    r = checked mapset args 32 4 5
+  end
+  cpufence
+end
+
+fn rq_host to int
+  if not qi_selftest
+    ret 89
+  end
+  if not rd_fp8_test
+    ret 81
+  end
+  put launch 10 64
+  if or ne packetslot 63 4032 ne packetslot 64 0
+    ret 82
+  end
+  put launch 6 1
+  for i ulong RD_I4
+    op = add i 1
+    if ne rd_emit op 0
+      ret 83
+    end
+    put launch 5 rq_groups op
+    zerohdr
+    packetshape
+    if or ne packethead 0x11502 or ne hget 4 2 32 ne hget 2 2 1
+      ret 84
+    end
+    if ne hget 12 4 mul rq_groups op 32
+      ret 85
+    end
+    if ne rq_expected op rq_size op 0x7fc00000
+      ret 86
+    end
+    if not rp_replay op
+      ret 88
+    end
+  end
+  emit rq_hostok
+  ret 0
+end
+
+fn rq_invocation dry bool replay bool to bool
+  if dry
+    ret or eq argcnt 4 and replay eq argcnt 7
+  end
+  if or rq_mode rq_run rq_mode rq_vram
+    ret or eq argcnt 5 or eq argcnt 6 eq argcnt 9
+  end
+  ret false
+end
+
+fn main to int
+  elf_set_expected_mach 0x4e
+  if ge argcnt 2
+    if rq_mode rb_command
+      ret rb_main
+    end
+  end
+  if eq argcnt 2
+    if rq_mode rq_self
+      ret rq_host
+    end
+    if rq_mode rq_convert
+      ret rd_convert_stream
+    end
+    if rq_mode rq_disc
+      fd = fopen nodes 0 len nodes 0 0
+      if eq fd -2
+        emit rq_nokfd
+        ret 77
+      end
+      r = checked fclose int checked fd
+      count = kfdnodes true
+      emit rq_ngpu
+      printnum count
+      emit newline
+      if eq count 0
+        ret 77
+      end
+      ret 0
+    end
+    ret qi_command
+  end
+  if eq argcnt 3
+    if rq_mode rq_prop
+      fd = argfile 2 0
+      ok = nodeproperties fd
+      r = checked fclose fd
+      if not ok
+        emitfd 2 rq_badnode
+        ret 66
+      end
+      rq_topology
+      ret 0
+    end
+  end
+  if and ge argcnt 4 le argcnt 9
+    replay = rq_mode rq_replay
+    dry = or rq_mode rq_check replay
+    localdata = rq_mode rq_vram
+    if rq_invocation dry replay
+      n = patharg 2
+      op = rd_op pathbuf n
+      if eq op 0
+        ret 64
+      end
+      if and gt argcnt 6 ne op RD_I4
+        ret 64
+      end
+      rq_object op
+      if gt argcnt 6
+        qi_files sub ulong argcnt 3
+      end
+      if dry
+        r = checked fclose int get el 0
+        if replay
+          if not rp_replay op
+            ret 76
+          end
+        end
+        ret 0
+      end
+      count = ulong 1
+      if ge argcnt 6
+        count = argnum 5
+      end
+      if or eq count 0 gt count 65536
+        ret 64
+      end
+      put launch 2 count
+      rq_pin argnum 4
+      connectkfd
+      rq_prepare op localdata
+      queueinit
+      dispatch
+      stepbegin streadback get launch 4
+      ok = rq_readback op lh 2
+      stepend
+      teardown
+      if not ok
+        ret 76
+      end
+      qi_save
+      emit rq_hardware
+      n = patharg 2
+      emit part pathbuf 0 n
+      emit rq_count
+      printnum rq_size op
+      emit rq_num
+      printnum count
+      if localdata
+        emit rq_local
+      else
+        emit rq_gtt
+      end
+      ret 0
+    end
+  end
+  emitfd 2 rq_usage
+  emitfd 2 rb_usage
+  emitfd 2 qi_file_usage
+  emitfd 2 qi_usage
+  ret 64
+end

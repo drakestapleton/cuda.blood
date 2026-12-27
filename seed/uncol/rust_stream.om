@@ -1,0 +1,1525 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note Streaming Rust subset. One lexical pass, no unit-sized token or AST pool.
+note Entry IDs index a collision-checked dictionary. Local bindings expire by epoch.
+note Targets are absolute addresses of completed procedures in the ELF image.
+const RSX_BASE ulong 4194304
+const RSX_ID ulong 256
+const RSX_NUM ulong 257
+const RSX_ARROW ulong 258
+const RSX_EQ ulong 259
+const RSX_NE ulong 260
+global rsx_input uchar 1048577
+global rsx_cursor ulong 1
+global rsx_limit ulong 1
+global rsx_eof ulong 1
+global rsx_line ulong 1
+global rsx_tok ulong 1
+global rsx_val ulong 1
+global rsx_failcode ulong 1
+global rsx_digits uchar 24
+global rsx_names uchar *
+global rsx_used ulong 1
+global rsx_sym ulong *
+global rsx_index ulong *
+global rsx_count ulong 1
+global rsx_kw ulong 9
+global rsx_body uchar *
+global rsx_pc ulong 1
+global rsx_disk ulong 1
+global rsx_fd int 1
+global rsx_moffs ulong *
+global rsx_path uchar 1040
+global rsx_created ulong 1
+text rsx_suffix ".records"
+text rsx_merror "omc: cannot create new .records companion file\n"
+global rsx_entry ulong 1
+global rsx_epoch ulong 1
+global rsx_depth ulong 1
+global rsx_ops ulong *
+global rsx_prec uchar 256
+global rsx_class uchar 256
+global rsx_head uchar 120
+global rsx_is_main ulong 1
+text rsx_bad "omc: --stream: unsupported or invalid scalar Rust at line "
+text rsx_io "omc: --stream: input, allocation or output error at line "
+text rsx_usage "omc: use --mode rust --stream [--target a64linux|x86linux|a64macos] --out FILE\n"
+text rsx_kpub "pub"
+text rsx_kfn "fn"
+text rsx_klet "let"
+text rsx_kif "if"
+text rsx_kret "return"
+text rsx_ku32 "u32"
+text rsx_ku8 "u8"
+text rsx_kmain "main"
+text rsx_forbidden " as async await break const continue crate dyn else enum extern false for impl in loop match mod move mut ref self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv typeof unsized virtual yield try _ "
+
+note Typed IR for straight-line u32 expressions. Values use W0, the
+note operand stack, or named local slots. Conditional returns are terminal
+note on the taken path. Literals and callee records are kept separately.
+const RSX_LITERAL ulong 1
+const RSX_PUSH ulong 2
+const RSX_CALL ulong 3
+const RSX_BIND ulong 4
+const RSX_RET ulong 5
+const RSX_IFEQ ulong 6
+const RSX_IFNE ulong 7
+const RSX_LOAD ulong 256
+global rsx_ir ulong *
+global rsx_ip ulong 1
+global rsx_hv ulong 1
+global rsx_templates ulong *
+global rsx_chains ulong *
+global rsx_tn ulong 1
+global rsx_codes ulong *
+global rsx_cn ulong 1
+
+note Turing profile 1, compile-time policy generated from paired observations.
+const TS_NARROW ulong 8
+global ts_span ulong *
+global ts_saved ulong *
+global ts_count ulong 1
+global ts_may ulong 1
+global ts_start ulong 1
+global ts_first ulong 1
+global ts_end ulong 1
+global ts_fresh ulong 1
+global ts_lastline ulong 1
+global ts_ref ulong 1
+global ts_size ulong 1
+global ts_lines ulong 1
+global ts_n ulong 1
+global ts_pc ulong 1
+const TS_MIN ulong 3
+
+fn rsx_error why ulong to void
+  if eq get rsx_failcode 0 0
+    put rsx_failcode 0 why
+    put rsx_tok 0 0
+  end
+end
+
+fn rsx_report to int
+  if eq get rsx_failcode 0 74
+    a = write 2 rsx_io 0 len rsx_io
+  else
+    a = write 2 rsx_bad 0 len rsx_bad
+  end
+  p = ulong 23
+  put rsx_digits 23 10
+  n = get rsx_line 0
+  while true bound 20
+    p = sub p 1
+    put rsx_digits p uchar add ulong 48 rem n 10
+    n = div n 10
+    if eq n 0
+      break
+    end
+  end
+  a = write 2 rsx_digits p sub ulong 24 p
+  ret int get rsx_failcode 0
+end
+
+note Keep the final partial token contiguous. At EOF a zero sentinel
+note distinguishes the end of a token from the end of the file.
+fn rsx_fill to void
+  put ts_fresh 0 0
+  put ts_pc 0 0
+  p = get rsx_cursor 0
+  n = sub get rsx_limit 0 p
+  for j ulong n bound 1048576
+    put rsx_input j get rsx_input add p j
+  end
+  put rsx_cursor 0 0
+  while lt n 1048576 bound 1048576
+    r = read 0 rsx_input n sub ulong 1048576 n
+    if le r 0
+      if lt r 0
+        rsx_error 74
+      end
+      put rsx_eof 0 1
+      break
+    end
+    n = add n ulong r
+  end
+  put rsx_limit 0 n
+  put rsx_input n 0
+end
+
+fn rsx_rehash to bool
+  old = len rsx_index
+  cap = add mul old 2 1024
+  grow = enlarge rsx_index cap
+  if lt grow 0
+    ret false
+  end
+  for i ulong cap bound 9223372036854775807
+    put rsx_index i 0
+  end
+  for j ulong get rsx_count 0 bound 9223372036854775807
+    id = mul add j 1 6
+    b = rem get rsx_sym id cap
+    while ne get rsx_index b 0 bound 9223372036854775807
+      b = rem add b 1 cap
+    end
+    put rsx_index b id
+  end
+  ret true
+end
+
+fn rsx_same start ulong n ulong s ulong to bool
+  if ne n get rsx_sym add s 2
+    ret false
+  end
+  k = get rsx_sym add s 1
+  for j ulong n bound 9223372036854775807
+    if ne get rsx_names add k j get rsx_input add start j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rsx_intern start ulong n ulong hash ulong to ulong
+  if ge mul get rsx_count 0 2 len rsx_index
+    if not rsx_rehash
+      rsx_error 74
+      ret 0
+    end
+  end
+  b = rem hash len rsx_index
+  while true bound 9223372036854775807
+    s = get rsx_index b
+    if eq s 0
+      break
+    end
+    if eq get rsx_sym s hash
+      if rsx_same start n s
+        ret s
+      end
+    end
+    b = rem add b 1 len rsx_index
+  end
+  s = mul add get rsx_count 0 1 6
+  if gt add s 6 len rsx_sym
+    grow = enlarge rsx_sym add mul s 2 6144
+    if lt grow 0
+      rsx_error 74
+      ret 0
+    end
+  end
+  k = get rsx_used 0
+  if gt add k n len rsx_names
+    grow = enlarge rsx_names add mul add k n 2 65536
+    if lt grow 0
+      rsx_error 74
+      ret 0
+    end
+  end
+  for j ulong n bound 9223372036854775807
+    put rsx_names add k j get rsx_input add start j
+  end
+  put rsx_used 0 add k n
+  put rsx_count 0 add get rsx_count 0 1
+  put rsx_sym s hash
+  put rsx_sym add s 1 k
+  put rsx_sym add s 2 n
+  put rsx_sym add s 3 0
+  put rsx_sym add s 4 0
+  put rsx_sym add s 5 0
+  put rsx_index b s
+  ret s
+end
+
+fn rsx_word word view uchar * to ulong
+  h = ulong 0
+  for j ulong len word bound 1048576
+    put rsx_input j get word j
+    h = add mul h 65599 ulong get word j
+  end
+  ret rsx_intern 0 len word h
+end
+
+fn rsx_init to void
+  put rsx_line 0 1
+  put rsx_kw 0 rsx_word view rsx_kpub
+  put rsx_kw 1 rsx_word view rsx_kfn
+  put rsx_kw 2 rsx_word view rsx_klet
+  put rsx_kw 3 rsx_word view rsx_kif
+  put rsx_kw 4 rsx_word view rsx_kret
+  put rsx_kw 5 rsx_word view rsx_ku32
+  put rsx_kw 6 rsx_word view rsx_ku8
+  put rsx_kw 7 rsx_word view rsx_kmain
+  n = ulong 0
+  for i ulong len rsx_forbidden bound 4096
+    c = get rsx_forbidden i
+    if eq c 32
+      if gt n 0
+        hh = ulong 0
+        for k ulong n bound 4096
+          hh = add mul hh 65599 ulong get rsx_input k
+        end
+        put rsx_kw 8 rsx_intern 0 n hh
+        n = 0
+      end
+    else
+      put rsx_input n c
+      n = add n 1
+    end
+  end
+  for j ulong 26 bound 26
+    put rsx_class add j 65 1
+    put rsx_class add j 97 1
+  end
+  put rsx_class 95 1
+  for d ulong 10 bound 10
+    put rsx_class add d 48 2
+  end
+  put rsx_prec 124 1
+  put rsx_prec 94 2
+  put rsx_prec 38 3
+  put rsx_prec 43 4
+  put rsx_prec 45 4
+  put rsx_prec 42 5
+  put rsx_prec 37 5
+  put rsx_prec 47 5
+end
+
+fn rsx_next to void
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  p = get rsx_cursor 0
+  c = ulong 0
+  while true bound 9223372036854775807
+    if ge add p 64 get rsx_limit 0
+      if eq get rsx_eof 0 0
+        put rsx_cursor 0 p
+        rsx_fill
+        p = 0
+      end
+      if ge p get rsx_limit 0
+        put rsx_tok 0 0
+        ret
+      end
+    end
+    c = ulong get rsx_input p
+    if gt c 32
+      break
+    end
+    if eq c 10
+      put rsx_line 0 add get rsx_line 0 1
+    else
+      if and ne c 32 and ne c 9 ne c 13
+        rsx_error 61
+        ret
+      end
+    end
+    p = add p 1
+  end
+  put ts_start 0 p
+  j = add p 1
+  kind = get rsx_class c
+  if eq kind 1
+    h = c
+    while ne get rsx_class ulong get rsx_input j 0 bound 64
+      if ge sub j p 63
+        rsx_error 61
+        ret
+      end
+      h = add mul h 65599 ulong get rsx_input j
+      j = add j 1
+    end
+    c = RSX_ID
+    put rsx_val 0 rsx_intern p sub j p h
+  else
+    if eq kind 2
+      v = sub c 48
+      while eq get rsx_class ulong get rsx_input j 2 bound 64
+        v = add mul v 10 sub ulong get rsx_input j 48
+        if or gt v 4294967295 ge sub j p 63
+          rsx_error 61
+          ret
+        end
+        j = add j 1
+      end
+      if eq get rsx_class ulong get rsx_input j 1
+        rsx_error 61
+        ret
+      end
+      c = RSX_NUM
+      put rsx_val 0 v
+    else
+      d = get rsx_input j
+      if and eq c 45 eq d 62
+        c = RSX_ARROW
+        j = add j 1
+      else
+        if and eq d 61 or eq c 33 eq c 61
+          c = RSX_EQ
+          if eq get rsx_input p 33
+            c = RSX_NE
+          end
+          j = add j 1
+        end
+      end
+    end
+  end
+  put rsx_cursor 0 j
+  if eq get rsx_failcode 0 0
+    put rsx_tok 0 c
+  end
+end
+
+fn rsx_op op ulong to void
+  i = get rsx_ip 0
+  if ge i len rsx_ir
+    g = enlarge rsx_ir add mul i 2 1024
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  put rsx_ir i op
+  put rsx_ip 0 add i 1
+  put rsx_hv 0 add mul get rsx_hv 0 65599 op
+end
+
+note The only persistent output buffer holds complete records plus the
+note current function. Write in large batches, handling short writes.
+fn rsx_flush to void
+  p = ulong 0
+  n = get rsx_pc 0
+  while lt p n bound 9223372036854775807
+    r = write get rsx_fd 0 rsx_body p sub n p
+    if le r 0
+      rsx_error 74
+      ret
+    end
+    p = add p ulong r
+  end
+  put rsx_disk 0 add get rsx_disk 0 n
+  put rsx_pc 0 0
+end
+
+fn rsx_here to ulong
+  ret add RSX_BASE add get rsx_disk 0 get rsx_pc 0
+end
+
+fn rsx_patch p ulong v uint to void
+  put rsx_body p uchar and v 255
+  put rsx_body add p 1 uchar and shr v 8 255
+  put rsx_body add p 2 uchar and shr v 16 255
+  put rsx_body add p 3 uchar and shr v 24 255
+end
+
+fn rsx_emit v uint to void
+  p = get rsx_pc 0
+  if gt add p 4 len rsx_body
+    g = enlarge rsx_body add mul p 2 1048576
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  rsx_patch p v
+  put rsx_pc 0 add p 4
+end
+
+fn rsx_data64 v ulong to void
+  rsx_emit uint and v 4294967295
+  rsx_emit uint shr v 32
+end
+
+note Opcode lowering for Linux AArch64. X19 points to per-invocation
+note operands, X1 to a callee record, X2 to its code. All pointers are
+note 64 bit. Calls use BLR so image size is independent of BL displacement.
+fn rsx_mov2 v ulong to void
+  rsx_emit or uint 0xd2800002 shl uint and v 65535 5
+  rsx_emit or uint 0xf2a00002 shl uint and shr v 16 65535 5
+  rsx_emit or uint 0xf2c00002 shl uint and shr v 32 65535 5
+  rsx_emit or uint 0xf2e00002 shl uint shr v 48 5
+end
+
+note Darwin invocation
+note Mach-O uses a read-only mapping of the record file on fd 0. Every
+note code address is selected from the signed image. A record contains a
+note one-based template index and never executable bytes. X20 is the data
+note base, X21 the end of the code table, X22 its count, X23 last valid offset.
+fn rsx_minvoke to void
+  note Strip the record address bias, check the read and fetch its index.
+  rsx_emit 0xd1500021
+  rsx_emit 0xeb17003f
+  rsx_emit 0x54000049
+  rsx_emit 0xd4200000
+  rsx_emit 0x8b010281
+  rsx_emit 0xf8408422
+  note Reject zero and indices beyond the signed table.
+  rsx_emit 0xd1000442
+  rsx_emit 0xeb16005f
+  rsx_emit 0x54000043
+  rsx_emit 0xd4200000
+  rsx_emit 0xaa2203e2
+  rsx_emit 0xf8627aa2
+  rsx_emit 0xcb0202a2
+  rsx_emit 0xd63f0040
+end
+
+fn rsx_invoke to void
+  if eq get uc_st 0 UC_TGT_A64MACOS
+    rsx_minvoke
+    ret
+  end
+  rsx_emit 0xf8408422
+  rsx_emit 0xd63f0040
+end
+
+fn rsx_binary op ulong to void
+  rsx_emit 0xb84107e1
+  if eq op 43
+    rsx_emit 0x0b000020
+  else
+    if eq op 45
+      rsx_emit 0x4b000020
+    else
+      if eq op 42
+        rsx_emit 0x1b007c20
+      else
+        if eq op 94
+          rsx_emit 0x4a000020
+        else
+          if eq op 38
+            rsx_emit 0x0a000020
+          else
+            if eq op 124
+              rsx_emit 0x2a000020
+            else
+              rsx_emit 0x35000040
+              rsx_emit 0xd4200000
+              if eq op 47
+                rsx_emit 0x1ac00820
+              else
+                rsx_emit 0x1ac00822
+                rsx_emit 0x1b008440
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn rsx_epilogue slots ulong to void
+  while gt slots 0 bound 9223372036854775807
+    n = slots
+    if gt n 255
+      n = 255
+    end
+    rsx_emit or uint 0x910003ff shl uint n 14
+    slots = sub slots n
+  end
+  rsx_emit 0xa8c17bf3
+  rsx_emit 0xd65f03c0
+end
+
+note AMD64 stream lowering
+note Linux AMD64 private calling convention. EAX carries the u32 result
+note or argument. RSI points past the code address. RBX preserves the
+note operand cursor across calls. Use full 64-bit addresses in every record.
+fn rsx_xinvoke to void
+  note mov rdx,[rsi] / add rsi,8 / call rdx
+  rsx_emit 0x48168b48
+  rsx_emit 0xff08c683
+  rsx_emit 0x909090d2
+end
+
+fn rsx_xbinary op ulong to void
+  note pop rcx, evaluate ecx OP eax into eax
+  if eq op 43
+    rsx_emit 0x90c80159
+    ret
+  end
+  if eq op 45
+    rsx_emit 0x89c12959
+    rsx_emit 0x909090c8
+    ret
+  end
+  if eq op 42
+    rsx_emit 0xc1af0f59
+    ret
+  end
+  if eq op 94
+    rsx_emit 0x90c83159
+    ret
+  end
+  if eq op 38
+    rsx_emit 0x90c82159
+    ret
+  end
+  if eq op 124
+    rsx_emit 0x90c80959
+    ret
+  end
+  note pop rcx / mov esi,eax / mov eax,ecx / xor edx,edx / div esi
+  rsx_emit 0x89c68959
+  rsx_emit 0xf7d231c8
+  if eq op 47
+    rsx_emit 0x909090f6
+  else
+    rsx_emit 0x90d089f6
+  end
+end
+
+fn rsx_xadd amount ulong stack bool to void
+  while gt amount 0 bound 9223372036854775807
+    stride = amount
+    if gt stride 2147483647
+      stride = 2147483640
+    end
+    if stack
+      rsx_emit 0xc4814890
+    else
+      rsx_emit 0xc3814890
+    end
+    rsx_emit uint stride
+    amount = sub amount stride
+  end
+end
+
+fn rsx_xnative to void
+  note push rbx / mov rbx,rsi
+  rsx_emit 0xf3894853
+  slots = ulong 0
+  loc = ulong 0
+  skipdata = ulong 0
+  for i ulong get rsx_ip 0 bound 9223372036854775807
+    if ne get rsx_failcode 0 0
+      ret
+    end
+    op = get rsx_ir i
+    if ge op RSX_LOAD
+      disp = mul sub op RSX_LOAD 8
+      if le disp 127
+        rsx_emit or uint 0x0024448b shl uint disp 24
+      else
+        if le disp 2147483647
+          rsx_emit 0x24848b90
+          rsx_emit uint disp
+        else
+          rsx_emit 0xb9489090
+          rsx_data64 disp
+          rsx_emit 0x900c048b
+        end
+      end
+      continue
+    end
+    if eq op TS_NARROW
+      skipdata = add skipdata 2
+      rsx_emit 0x4803b70f
+      rsx_emit 0x9002c383
+      continue
+    end
+    if eq op RSX_LITERAL
+      skipdata = add skipdata 4
+      rsx_emit 0x8348038b
+      rsx_emit 0x909004c3
+      continue
+    end
+    if eq op RSX_CALL
+      skipdata = add skipdata 8
+      rsx_emit 0x48338b48
+      rsx_emit 0x9008c383
+      rsx_xinvoke
+      continue
+    end
+    if or eq op RSX_PUSH eq op RSX_BIND
+      if eq op RSX_BIND
+        slots = add slots 1
+      end
+      rsx_emit 0x90909050
+      continue
+    end
+    if or eq op RSX_IFEQ eq op RSX_IFNE
+      rsx_emit 0x90c13959
+      if eq op RSX_IFEQ
+        rsx_emit 0x850f9090
+      else
+        rsx_emit 0x840f9090
+      end
+      loc = get rsx_pc 0
+      skipdata = 0
+      rsx_emit 0
+      continue
+    end
+    if eq op RSX_RET
+      rsx_xadd mul slots 8 true
+      rsx_emit 0x9090c35b
+      if ne loc 0
+        delta = sub get rsx_pc 0 add loc 4
+        if gt delta 2147483647
+          rsx_error 61
+          ret
+        end
+        rsx_patch loc uint delta
+        rsx_xadd skipdata false
+        loc = 0
+      end
+      continue
+    end
+    rsx_xbinary op
+  end
+end
+
+fn rsx_xentry to void
+  note movabs rsi,record / call main / mov edi,eax / mov eax,60 / syscall
+  rsx_emit 0xbe489090
+  rsx_data64 get rsx_entry 0
+  rsx_xinvoke
+  rsx_emit 0xb890c789
+  rsx_emit 60
+  rsx_emit 0x9090050f
+end
+
+fn rsx_native to void
+  if eq get uc_st 0 UC_TGT_X86LINUX
+    rsx_xnative
+    ret
+  end
+  rsx_emit 0xa9bf7bf3
+  rsx_emit 0xaa0103f3
+  slots = ulong 0
+  loc = ulong 0
+  cond = uint 0
+  skipdata = ulong 0
+  for i ulong get rsx_ip 0 bound 9223372036854775807
+    if ne get rsx_failcode 0 0
+      ret
+    end
+    op = get rsx_ir i
+    if ge op RSX_LOAD
+      index = sub op RSX_LOAD
+      if le index 1023
+        rsx_emit or uint 0xb94003e0 shl uint index 12
+      else
+        rsx_mov2 mul index 16
+        rsx_emit 0xb8626be0
+      end
+      continue
+    end
+    if eq op TS_NARROW
+      skipdata = add skipdata 2
+      rsx_emit 0x78402660
+      continue
+    end
+    if eq op RSX_LITERAL
+      skipdata = add skipdata 4
+      rsx_emit 0xb8404660
+      continue
+    end
+    if eq op RSX_CALL
+      skipdata = add skipdata 8
+      rsx_emit 0xf8408661
+      rsx_invoke
+      continue
+    end
+    if or eq op RSX_PUSH eq op RSX_BIND
+      if eq op RSX_BIND
+        slots = add slots 1
+      end
+      rsx_emit 0xb81f0fe0
+      continue
+    end
+    if or eq op RSX_IFEQ eq op RSX_IFNE
+      rsx_emit 0xb84107e1
+      rsx_emit 0x6b00003f
+      loc = get rsx_pc 0
+      skipdata = 0
+      cond = 0x54000000
+      if eq op RSX_IFEQ
+        cond = 0x54000001
+      end
+      rsx_emit 0
+      continue
+    end
+    if eq op RSX_RET
+      rsx_epilogue slots
+      if ne loc 0
+        delta = sub get rsx_pc 0 loc
+        if ge delta 1048576
+          rsx_error 61
+          ret
+        end
+        rsx_patch loc or cond shl uint delta 3
+        note Advance the instance operand pointer past the untaken return.
+        while gt skipdata 0 bound 9223372036854775807
+          stride = skipdata
+          if gt stride 4095
+            stride = 4092
+          end
+          rsx_emit or uint 0x91000273 shl uint stride 10
+          skipdata = sub skipdata stride
+        end
+        loc = 0
+      end
+      continue
+    end
+    rsx_binary op
+  end
+end
+
+note Darwin output
+note Move each new native template into the existing Mach-O output arena.
+note The record stream itself may be larger than LC_CODE_SIGNATURE.dataoff.
+fn rsx_mcopy start ulong to void
+  p = get oc 0
+  n = sub get rsx_pc 0 start
+  a_ogrow add p n
+  for j ulong n bound 9223372036854775807
+    a_bput 1 add p j get rsx_body add start j
+  end
+  put oc 0 add p n
+  put rsx_pc 0 start
+end
+
+fn rsx_mbody id ulong to void
+  if ge id len rsx_moffs
+    g = enlarge rsx_moffs add mul id 2 64
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  put rsx_moffs id get oc 0
+  start = get rsx_pc 0
+  rsx_native
+  if eq get rsx_failcode 0 0
+    rsx_mcopy start
+  end
+end
+
+fn rsx_mentry to void
+  rsx_emit 0x10000015
+  rsx_mov2 get rsx_tn 0
+  rsx_emit 0xaa0203f6
+  rsx_mov2 get rsx_disk 0
+  rsx_emit 0xaa0203f7
+  note Darwin lseek(0, 0, SEEK_END) must equal the compiled record length.
+  rsx_emit 0xd2800000
+  rsx_emit 0xd2800001
+  rsx_emit 0xd2800042
+  rsx_emit 0xd28018f0
+  rsx_emit 0xd4001001
+  rsx_emit 0x54000043
+  rsx_emit 0xd4200000
+  rsx_emit 0xeb17001f
+  rsx_emit 0x54000040
+  rsx_emit 0xd4200000
+  note mmap(NULL, size, PROT_READ, MAP_PRIVATE, 0, 0). No executable mapping.
+  rsx_emit 0xd2800000
+  rsx_emit 0xaa1703e1
+  rsx_emit 0xd2800022
+  rsx_emit 0xd2800043
+  rsx_emit 0xd2800004
+  rsx_emit 0xd2800005
+  rsx_emit 0xd28018b0
+  rsx_emit 0xd4001001
+  rsx_emit 0x54000043
+  rsx_emit 0xd4200000
+  rsx_emit 0xaa0003f4
+  rsx_emit 0xd10022f7
+  rsx_mov2 get rsx_entry 0
+  rsx_emit 0xaa0203e1
+  rsx_minvoke
+  rsx_emit 0xd2800030
+  rsx_emit 0xd4001001
+  rsx_emit 0xd4200000
+end
+
+fn rsx_mfinish to void
+  rsx_flush
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  n = get rsx_tn 0
+  entry = add get oc 0 mul n 8
+  for i ulong n bound 9223372036854775807
+    rsx_data64 sub entry get rsx_moffs sub n i
+  end
+  rsx_mentry
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  rsx_mcopy 0
+  last = get oc 0
+  fl = and add last 16383 not ulong 16383
+  so = add fl 16
+  pages = div add so 4095 4096
+  sl = add 112 mul pages 32
+  a_ogrow sub add so sl 1
+  mhdr fl last 16384 entry sl
+  msig fl so pages sl
+  if eq omc_a_out_orig 1 1 0 add so sl 0
+    rsx_error 74
+  end
+end
+
+note Template entries: hash, op count, starting op, address, next.
+note Hashes only narrow the search. Compare the complete typed operation
+note sequence, including all stack offsets, before sharing native code.
+fn rsx_code to ulong
+  h = get rsx_hv 0
+  n = get rsx_ip 0
+  top = get rsx_tn 0
+  if ge mul top 2 len rsx_chains
+    cap = add mul top 4 1024
+    g = enlarge rsx_chains cap
+    if lt g 0
+      rsx_error 74
+      ret 0
+    end
+    for i ulong cap bound 9223372036854775807
+      put rsx_chains i 0
+    end
+    for j ulong top bound 9223372036854775807
+      x = mul add j 1 5
+      b = rem get rsx_templates x cap
+      put rsx_templates add x 4 get rsx_chains b
+      put rsx_chains b x
+    end
+  end
+  b = rem h len rsx_chains
+  x = get rsx_chains b
+  while ne x 0 bound 9223372036854775807
+    hashkey = get rsx_templates x
+    countkey = get rsx_templates add x 1
+    if and eq hashkey h eq countkey n
+      k = get rsx_templates add x 2
+      i = ulong 0
+      while lt i n bound 9223372036854775807
+        if ne get rsx_codes add k i get rsx_ir i
+          break
+        end
+        i = add i 1
+      end
+      if eq i n
+        ret get rsx_templates add x 3
+      end
+    end
+    x = get rsx_templates add x 4
+  end
+  x = mul add top 1 5
+  if gt add x 5 len rsx_templates
+    g = enlarge rsx_templates add mul x 2 128
+    if lt g 0
+      rsx_error 74
+      ret 0
+    end
+  end
+  k = get rsx_cn 0
+  if gt add k n len rsx_codes
+    g = enlarge rsx_codes add mul k 2 add n 2048
+    if lt g 0
+      rsx_error 74
+      ret 0
+    end
+  end
+  for j ulong n bound 9223372036854775807
+    put rsx_codes add k j get rsx_ir j
+  end
+  put rsx_cn 0 add k n
+  put rsx_templates x h
+  put rsx_templates add x 1 n
+  put rsx_templates add x 2 k
+  put rsx_templates add x 3 rsx_here
+  put rsx_templates add x 4 get rsx_chains b
+  put rsx_chains b x
+  put rsx_tn 0 add top 1
+  if eq get uc_st 0 UC_TGT_A64MACOS
+    put rsx_templates add x 3 add top 1
+    rsx_mbody add top 1
+    ret add top 1
+  end
+  rsx_native
+  ret get rsx_templates add x 3
+end
+
+fn rsx_take t ulong to void
+  if ne get rsx_tok 0 t
+    rsx_error 61
+    ret
+  end
+  rsx_next
+end
+
+fn rsx_is k ulong to bool
+  keytag = get rsx_kw k
+  v = get rsx_val 0
+  ret and eq get rsx_tok 0 RSX_ID eq v keytag
+end
+
+fn rsx_need k ulong to void
+  if not rsx_is k
+    rsx_error 61
+    ret
+  end
+  rsx_next
+end
+
+fn rsx_identifier to ulong
+  s = get rsx_val 0
+  lastkey = get rsx_kw 8
+  if or ne get rsx_tok 0 RSX_ID le s lastkey
+    rsx_error 61
+    ret 0
+  end
+  rsx_next
+  ret s
+end
+
+fn rsx_bind s ulong to void
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  d = add get rsx_depth 0 1
+  put rsx_sym add s 3 get rsx_epoch 0
+  put rsx_sym add s 4 d
+  put rsx_depth 0 d
+  rsx_op RSX_BIND
+end
+
+fn rsx_stack i ulong op ulong to void
+  if ge i len rsx_ops
+    g = enlarge rsx_ops add mul i 2 64
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  put rsx_ops i op
+end
+
+note Iterative precedence parser. An opening parenthesis saves either
+note a group marker or the 64-bit callee address. No recursive descent.
+note Collect only spans from numeric expression tokens. The ordinary parser
+note still validates identifiers, call targets and u32 grammar on every miss.
+fn ts_literal to void
+  if eq get ts_may 0 0
+    ret
+  end
+  if gt get rsx_val 0 65535
+    put ts_may 0 0
+    ret
+  end
+  n = get ts_count 0
+  k = mul n 2
+  if ge add k 1 len ts_span
+    g = enlarge ts_span add mul k 2 256
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  put ts_span k get ts_start 0
+  put ts_span add k 1 get rsx_cursor 0
+  put ts_count 0 add n 1
+end
+
+note Select a encoding for the entire helper. The 16-bit load zero extends.
+note Round the record up to four bytes so following instructions stay aligned.
+fn ts_pack rec ulong to bool
+  if eq get ts_may 0 0
+    ret false
+  end
+  n = get ts_count 0
+  if lt shr n 1 TS_MIN
+    ret false
+  end
+  p = add rec 8
+  if ne get rsx_pc 0 add p mul n 4
+    rsx_error 74
+    ret false
+  end
+  for i ulong n bound 9223372036854775807
+    src = add p mul i 4
+    dst = add p mul i 2
+    put rsx_body dst get rsx_body src
+    put rsx_body add dst 1 get rsx_body add src 1
+  end
+  last = add p mul n 2
+  if ne and n 1 0
+    put rsx_body last 0
+    put rsx_body add last 1 0
+    last = add last 2
+  end
+  put rsx_pc 0 last
+  h = ulong 0
+  for i ulong get rsx_ip 0 bound 9223372036854775807
+    op = get rsx_ir i
+    if eq op RSX_LITERAL
+      op = TS_NARROW
+      put rsx_ir i op
+    end
+    h = add mul h 65599 op
+  end
+  put rsx_hv 0 h
+  ret true
+end
+
+note This cache refers to validated text within the current read window only.
+note Function names are always parsed and checked outside this text.
+fn ts_save target ulong to void
+  if eq get ts_fresh 0 0
+    ret
+  end
+  n = get ts_count 0
+  if gt mul n 2 len ts_saved
+    g = enlarge ts_saved add mul n 4 256
+    if lt g 0
+      rsx_error 74
+      ret
+    end
+  end
+  for j ulong mul n 2 bound 9223372036854775807
+    put ts_saved j get ts_span j
+  end
+  put ts_n 0 n
+  put ts_ref 0 get ts_first 0
+  put ts_size 0 sub get ts_end 0 get ts_first 0
+  put ts_lines 0 get ts_lastline 0
+  put ts_pc 0 target
+end
+
+note Compare every byte outside literal spans. Each substituted span
+note must be the same width, all decimal and safely representable. No
+note parser state advances on failure. Speculative stores are uncommitted.
+fn ts_match pos ulong d ulong to bool
+  ref = get ts_ref 0
+  delta = sub pos ref
+  n = get ts_n 0
+  for j ulong n bound 9223372036854775807
+    k = mul j 2
+    a = get ts_saved k
+    while lt ref a bound 1048576
+      if ne get rsx_input ref get rsx_input add ref delta
+        ret false
+      end
+      ref = add ref 1
+    end
+    b = get ts_saved add k 1
+    v = ulong 0
+    while lt ref b bound 64
+      digit = ulong get rsx_input add ref delta
+      if or lt digit 48 gt digit 57
+        ret false
+      end
+      v = add mul v 10 sub digit 48
+      if gt v 65535
+        ret false
+      end
+      ref = add ref 1
+    end
+    put rsx_body d uchar and v 255
+    put rsx_body add d 1 uchar shr v 8
+    d = add d 2
+  end
+  stop = add get ts_ref 0 get ts_size 0
+  while lt ref stop bound 1048576
+    if ne get rsx_input ref get rsx_input add ref delta
+      ret false
+    end
+    ref = add ref 1
+  end
+  if ne and n 1 0
+    put rsx_body d 0
+    put rsx_body add d 1 0
+    d = add d 2
+  end
+  put rsx_pc 0 d
+  ret true
+end
+
+fn ts_reuse rec ulong to bool
+  if or eq get ts_pc 0 0 ne get rsx_tok 0 40
+    ret false
+  end
+  pos = get rsx_cursor 0
+  stop = add pos get ts_size 0
+  if gt stop get rsx_limit 0
+    ret false
+  end
+  if gt add add rec 12 mul get ts_n 0 2 len rsx_body
+    ret false
+  end
+  if not ts_match pos add rec 8
+    ret false
+  end
+  target = get ts_pc 0
+  rsx_patch rec uint and target 4294967295
+  rsx_patch add rec 4 uint shr target 32
+  put rsx_cursor 0 stop
+  put rsx_line 0 add get rsx_line 0 get ts_lines 0
+  rsx_next
+  ret true
+end
+
+fn rsx_expr to void
+  spx = ulong 0
+  operand = true
+  while eq get rsx_failcode 0 0 bound 9223372036854775807
+    t = get rsx_tok 0
+    if operand
+      if eq t 40
+        rsx_stack spx 40
+        spx = add spx 1
+        rsx_next
+        continue
+      end
+      if eq t RSX_NUM
+        ts_literal
+        rsx_emit uint get rsx_val 0
+        rsx_op RSX_LITERAL
+        rsx_next
+      else
+        s = rsx_identifier
+        if eq s 0
+          ret
+        end
+        if eq get rsx_sym add s 3 get rsx_epoch 0
+          rsx_op add RSX_LOAD sub get rsx_depth 0 get rsx_sym add s 4
+        else
+          put ts_may 0 0
+          addr = get rsx_sym add s 5
+          if eq addr 0
+            rsx_error 61
+            ret
+          end
+          rsx_take 40
+          rsx_stack spx addr
+          spx = add spx 1
+          continue
+        end
+      end
+      operand = false
+      continue
+    end
+    pr = uchar 0
+    if lt t 256
+      pr = get rsx_prec t
+    end
+    while gt spx 0 bound 9223372036854775807
+      op = get rsx_ops sub spx 1
+      if or eq op 40 ge op RSX_BASE
+        break
+      end
+      if lt get rsx_prec op pr
+        break
+      end
+      rsx_op op
+      put rsx_depth 0 sub get rsx_depth 0 1
+      spx = sub spx 1
+    end
+    if ne pr 0
+      rsx_op RSX_PUSH
+      put rsx_depth 0 add get rsx_depth 0 1
+      rsx_stack spx t
+      spx = add spx 1
+      operand = true
+      rsx_next
+      continue
+    end
+    if eq spx 0
+      ret
+    end
+    if ne t 41
+      rsx_error 61
+      ret
+    end
+    spx = sub spx 1
+    callee = get rsx_ops spx
+    if ne callee 40
+      rsx_data64 callee
+      rsx_op RSX_CALL
+    end
+    rsx_next
+  end
+end
+
+fn rsx_return to void
+  rsx_need 4
+  if ne get rsx_is_main 0 0
+    value = get rsx_val 0
+    if or ne get rsx_tok 0 RSX_NUM gt value 255
+      rsx_error 61
+      ret
+    end
+    rsx_emit uint get rsx_val 0
+    rsx_op RSX_LITERAL
+    rsx_next
+  else
+    rsx_expr
+  end
+  rsx_take 59
+  rsx_op RSX_RET
+end
+
+fn rsx_statements to void
+  while eq get rsx_failcode 0 0 bound 9223372036854775807
+    if rsx_is 2
+      rsx_next
+      s = rsx_identifier
+      rsx_take 58
+      rsx_need 5
+      rsx_take 61
+      rsx_expr
+      rsx_take 59
+      rsx_bind s
+      continue
+    end
+    if rsx_is 3
+      rsx_next
+      rsx_expr
+      k = get rsx_tok 0
+      if and ne k RSX_NE ne k RSX_EQ
+        rsx_error 61
+        ret
+      end
+      rsx_op RSX_PUSH
+      put rsx_depth 0 add get rsx_depth 0 1
+      rsx_next
+      rsx_expr
+      put rsx_depth 0 sub get rsx_depth 0 1
+      if eq k RSX_NE
+        rsx_op RSX_IFNE
+      else
+        rsx_op RSX_IFEQ
+      end
+      rsx_take 123
+      rsx_return
+      rsx_take 125
+      if eq get rsx_tok 0 59
+        rsx_next
+      end
+      continue
+    end
+    rsx_return
+    put ts_end 0 get rsx_cursor 0
+    put ts_lastline 0 sub get rsx_line 0 get ts_lastline 0
+    rsx_take 125
+    ret
+  end
+end
+
+fn rsx_function to void
+  if ge get rsx_pc 0 1048576
+    rsx_flush
+  end
+  if rsx_is 0
+    rsx_next
+  end
+  rsx_need 1
+  put rsx_depth 0 0
+  put rsx_epoch 0 add get rsx_epoch 0 1
+  put rsx_hv 0 0
+  put rsx_ip 0 0
+  put ts_count 0 0
+  put ts_may 0 0
+  rec = get rsx_pc 0
+  addr = rsx_here
+  rsx_data64 0
+  s = ulong 0
+  if rsx_is 7
+    if ne get rsx_entry 0 0
+      rsx_error 61
+      ret
+    end
+    put rsx_is_main 0 1
+    rsx_next
+    rsx_take 40
+    rsx_take 41
+    rsx_take RSX_ARROW
+    rsx_need 6
+  else
+    put rsx_is_main 0 0
+    s = rsx_identifier
+    if eq s 0
+      ret
+    end
+    if ne get rsx_sym add s 5 0
+      rsx_error 61
+      ret
+    end
+    if ts_reuse rec
+      put rsx_sym add s 5 addr
+      ret
+    end
+    put ts_may 0 1
+    put ts_fresh 0 1
+    put ts_first 0 get rsx_cursor 0
+    put ts_lastline 0 get rsx_line 0
+    rsx_take 40
+    argid = rsx_identifier
+    rsx_take 58
+    rsx_need 5
+    rsx_take 41
+    rsx_take RSX_ARROW
+    rsx_need 5
+    rsx_bind argid
+  end
+  rsx_take 123
+  rsx_statements
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  packed = ts_pack rec
+  targetpc = rsx_code
+  if packed
+    ts_save targetpc
+  end
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  rsx_patch rec uint and targetpc 4294967295
+  rsx_patch add rec 4 uint shr targetpc 32
+  if eq s 0
+    put rsx_entry 0 addr
+  else
+    put rsx_sym add s 5 addr
+  end
+end
+
+note Single read/execute PT_LOAD. The entry stub is written last.
+note Patch ELF metadata only after all records and functions succeeded.
+fn rsx_header p ulong v ulong width ulong to void
+  for i ulong width bound 8
+    put rsx_head add p i uchar and v 255
+    v = shr v 8
+  end
+end
+
+fn rsx_finish to void
+  if eq get uc_st 0 UC_TGT_A64MACOS
+    rsx_mfinish
+    ret
+  end
+  start = rsx_here
+  if eq get uc_st 0 UC_TGT_X86LINUX
+    rsx_xentry
+  else
+    rsx_mov2 get rsx_entry 0
+    rsx_emit 0xaa0203e1
+    rsx_invoke
+    rsx_emit 0xd2800ba8
+    rsx_emit 0xd4000001
+  end
+  rsx_flush
+  if ne get rsx_failcode 0 0
+    ret
+  end
+  rsx_header 0 0x00010102464c457f 8
+  rsx_header 16 2 2
+  if eq get uc_st 0 UC_TGT_X86LINUX
+    rsx_header 18 62 2
+  else
+    rsx_header 18 183 2
+  end
+  rsx_header 20 1 4
+  rsx_header 24 start 8
+  rsx_header 32 64 8
+  rsx_header 52 64 2
+  rsx_header 54 56 2
+  rsx_header 56 1 2
+  rsx_header 64 1 4
+  rsx_header 68 5 4
+  rsx_header 80 RSX_BASE 8
+  rsx_header 88 RSX_BASE 8
+  rsx_header 96 get rsx_disk 0 8
+  rsx_header 104 get rsx_disk 0 8
+  rsx_header 112 65536 8
+  r = pwrite 1 rsx_head 0 120 0
+  if ne r 120
+    rsx_error 74
+  end
+end
+
+note stderr: total functions, compact misses, compact hits, pair threshold
+fn rsx_compile to int
+  rsx_init
+  if eq get uc_st 0 UC_TGT_A64MACOS
+    a_init
+    put oc 0 16384
+  else
+    put rsx_fd 0 1
+    for i ulong 30 bound 30
+      rsx_emit 0
+    end
+  end
+  rsx_next
+  while ne get rsx_tok 0 0 bound 9223372036854775807
+    if ne get rsx_failcode 0 0
+      break
+    end
+    rsx_function
+  end
+  if ne get rsx_failcode 0 0
+    ret rsx_report
+  end
+  if eq get rsx_entry 0 0
+    rsx_error 61
+    ret rsx_report
+  end
+  rsx_finish
+  if ne get rsx_failcode 0 0
+    ret rsx_report
+  end
+  ret 0
+end
+
+note Only create new companion files. Reject an existing path and leave
+note both prior outputs untouched on any failure before commit.
+fn rsx_mopen to bool
+  n = get uc_st 4
+  if gt add n len rsx_suffix len rsx_path
+    ret false
+  end
+  for i ulong n bound 1024
+    put rsx_path i get uc_out i
+  end
+  for i ulong len rsx_suffix bound 16
+    put rsx_path add n i get rsx_suffix i
+  end
+  bytes = add n len rsx_suffix
+  fd = fopen rsx_path 0 bytes 193 292
+  if lt fd 0
+    ret false
+  end
+  put rsx_fd 0 int fd
+  put rsx_created 0 bytes
+  ret true
+end
+
+fn rsx_mdiscard to void
+  n = get rsx_created 0
+  if ne n 0
+    r = unlink rsx_path 0 n
+    put rsx_created 0 0
+  end
+end
+
+fn rsx_run to int
+  if ne get uc_st 0 UC_TGT_A64MACOS
+    ret rsx_compile
+  end
+  if not rsx_mopen
+    ret int uc_fail rsx_merror
+  end
+  result = rsx_compile
+  closed = fclose get rsx_fd 0
+  if or ne result 0 lt closed 0
+    rsx_mdiscard
+    if eq result 0
+      ret 74
+    end
+  end
+  ret result
+end

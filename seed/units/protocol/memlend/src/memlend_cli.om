@@ -1,0 +1,400 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note protocol/memlend/src/memlend_cli.om: Portable Pure Seeded OM-2 Network Memory Lending CLI.
+note Composes identically on Linux (a64linux/x86linux via memlend_linux_rt.om) AND
+note Apple Silicon macOS (a64macos Mach-O via memlend_macos_rt.om).
+
+global mlc_a1 uchar 128
+global mlc_a2 uchar 128
+global mlc_a3 uchar 128
+global mlc_a4 uchar 128
+global mlc_a5 uchar 128
+global mlc_a6 uchar 128
+global mlc_tx uchar 65536
+global mlc_st ulong 4
+
+text mlc_s_self "--selftest"
+text mlc_s_stat "stat"
+text mlc_s_bench "bench"
+text mlc_s_peers "peers"
+text mlc_s_reg "reg"
+text mlc_s_usage "usage: memlend-cli --selftest | stat <ip> [port] | bench <ip> [port] [mb] | peers <ip> [port] | reg <ip> <port> <my_ip> <my_port> <my_mb>\n"
+text mlc_s_pass "MEMLEND_CLI_SELFTEST PASS\n"
+text mlc_s_fail "MEMLEND_CLI_SELFTEST FAIL\n"
+text mlc_s_conn_err "memlend-cli: connect failed\n"
+text mlc_s_rpc_err "memlend-cli: rpc failed\n"
+text mlc_s_ok_stat "OMML01 STAT total_mb="
+text mlc_s_free " free_mb="
+text mlc_s_slabs " slabs="
+text mlc_s_pcnt " peers="
+text mlc_s_hailo " hailo_tier="
+text mlc_s_hmb " hailo_mb="
+text mlc_s_bok "OMML01 BENCH PASS mb="
+text mlc_s_us " elapsed_us="
+text mlc_s_mbs " mb_per_s="
+text mlc_s_cas " cas=PASS stale_gen=REJECTED ca_dedup=PASS\n"
+text mlc_s_regok "OMML01 PEER_REG OK\n"
+text mlc_s_phdr "OMML01 PEERS count="
+text mlc_s_prow "  peer ip="
+text mlc_s_colon ":"
+text mlc_s_mb " mb="
+text mlc_s_dot "."
+text mlc_s_nl "\n"
+
+fn mlc_wstr s view uchar * to void
+  r = write 1 s 0 len s
+end
+
+fn mlc_wdec v ulong to void
+  n = ml_fmt_u64 v
+  if gt n 0
+    r = write 1 ml_numbuf 0 n
+  end
+end
+
+fn mlc_wip ip ulong to void
+  mlc_wdec and shr ip 24 255
+  mlc_wstr mlc_s_dot
+  mlc_wdec and shr ip 16 255
+  mlc_wstr mlc_s_dot
+  mlc_wdec and shr ip 8 255
+  mlc_wstr mlc_s_dot
+  mlc_wdec and ip 255
+end
+
+fn mlc_eq a view uchar * n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 128
+    if ne get a i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn mlc_selftest to int
+  ml_key_init
+  for i ulong 64
+    put mlc_tx i uchar and add mul i 17 3 255
+  end
+  fnv = ml_fnv64 mlc_tx 0 64
+  ml_req_set ML_OP_PUT 0 7 42
+  ml_req_span 128 64 11 22
+  ml_hdr_pack_tx fnv
+  if not ml_hdr_unpack ml_txhdr fnv
+    mlc_wstr mlc_s_fail
+    ret 1
+  end
+  if ne get ml_hfields 0 ML_OP_PUT
+    mlc_wstr mlc_s_fail
+    ret 2
+  end
+  if or ne get ml_hfields 3 7 ne get ml_hfields 4 42
+    mlc_wstr mlc_s_fail
+    ret 2
+  end
+  orig = get ml_txhdr 20
+  put ml_txhdr 20 uchar add orig 1
+  if ml_hdr_unpack ml_txhdr fnv
+    mlc_wstr mlc_s_fail
+    ret 3
+  end
+  put ml_txhdr 20 orig
+  if ml_hdr_unpack ml_txhdr add fnv 1
+    mlc_wstr mlc_s_fail
+    ret 4
+  end
+  if ne ml_classify_hailo 7776 10340 ML_HAILO_8
+    mlc_wstr mlc_s_fail
+    ret 5
+  end
+  if ne ml_classify_hailo 7776 17860 ML_HAILO_10H
+    mlc_wstr mlc_s_fail
+    ret 6
+  end
+  if ne ml_classify_hailo 4318 10340 ML_HAILO_NONE
+    mlc_wstr mlc_s_fail
+    ret 7
+  end
+  mlc_wstr mlc_s_pass
+  ret 0
+end
+
+fn mlc_cmd_stat ip ulong port ulong to int
+  fd = ml_connect ip port
+  if lt fd 0
+    mlc_wstr mlc_s_conn_err
+    ret 2
+  end
+  rc = ml_stat fd
+  ml_close fd
+  if ne rc 0
+    mlc_wstr mlc_s_rpc_err
+    ret 3
+  end
+  mlc_wstr mlc_s_ok_stat
+  mlc_wdec div get ml_stat_out 0 1048576
+  mlc_wstr mlc_s_free
+  mlc_wdec div get ml_stat_out 1 1048576
+  mlc_wstr mlc_s_slabs
+  mlc_wdec get ml_stat_out 2
+  mlc_wstr mlc_s_pcnt
+  mlc_wdec get ml_stat_out 3
+  mlc_wstr mlc_s_hailo
+  mlc_wdec get ml_stat_out 4
+  mlc_wstr mlc_s_hmb
+  mlc_wdec get ml_stat_out 5
+  mlc_wstr mlc_s_nl
+  ret 0
+end
+
+fn mlc_bench_io fd int mb ulong to int
+  for i ulong 65536
+    put mlc_tx i uchar and add mul i 13 91 255
+  end
+  sid = get mlc_st 0
+  gen = get mlc_st 1
+  ml_use sid gen
+  chunks = mul mb 16
+  put mlc_st 2 ml_now_ns
+  c = ulong 0
+  while lt c chunks bound 32768
+    off = mul c 65536
+    put mlc_tx 0 uchar and c 255
+    if ne ml_put fd off mlc_tx 0 65536 0
+      ret 4
+    end
+    if ne ml_get_chunk fd sid gen off 65536 0
+      ret 5
+    end
+    if ne get ml_chunk 0 get mlc_tx 0
+      ret 6
+    end
+    if ne get ml_chunk 65535 get mlc_tx 65535
+      ret 6
+    end
+    c = add c 1
+  end
+  put mlc_st 3 ml_now_ns
+  ret 0
+end
+
+fn mlc_bench_controls fd int to int
+  sid = get mlc_st 0
+  gen = get mlc_st 1
+  if ne ml_get_chunk fd sid gen 0 8 0
+    ret 7
+  end
+  want0 = ml_le64_get ml_chunk 0
+  if ne ml_cas fd sid gen 0 want0 123456789 0
+    ret 7
+  end
+  if ne ml_cas fd sid gen 0 want0 999 long ML_ST_CAS_MISMATCH
+    ret 8
+  end
+  k1 = ml_ca_put fd mlc_tx 0 256
+  k2 = ml_ca_put fd mlc_tx 0 256
+  if le k1 0
+    ret 9
+  end
+  if ne k1 k2
+    ret 9
+  end
+  if ne ml_ca_get_chunk fd ulong k1 256 256
+    ret 10
+  end
+  if ne ml_yield fd sid gen 0
+    ret 11
+  end
+  if ne ml_get_chunk fd sid gen 0 64 long ML_ST_STALE_GEN
+    ret 12
+  end
+  ret 0
+end
+
+fn mlc_cmd_bench ip ulong port ulong mb ulong to int
+  if or eq mb 0 gt mb 1024
+    ret 2
+  end
+  fd = ml_connect ip port
+  if lt fd 0
+    mlc_wstr mlc_s_conn_err
+    ret 2
+  end
+  sid = ml_alloc fd mul mb 1048576 0
+  if le sid 0
+    ml_close fd
+    mlc_wstr mlc_s_rpc_err
+    ret 3
+  end
+  put mlc_st 0 ulong sid
+  put mlc_st 1 ml_last_gen
+  r1 = mlc_bench_io fd mb
+  if ne r1 0
+    ml_close fd
+    ret r1
+  end
+  r2 = mlc_bench_controls fd
+  ml_close fd
+  if ne r2 0
+    ret r2
+  end
+  t0 = get mlc_st 2
+  t1 = get mlc_st 3
+  el_ns = ulong 1
+  if gt t1 t0
+    el_ns = sub t1 t0
+  end
+  el_us = div el_ns 1000
+  if eq el_us 0
+    el_us = ulong 1
+  end
+  mbs = div mul mul mb 2 1000000 el_us
+  mlc_wstr mlc_s_bok
+  mlc_wdec mb
+  mlc_wstr mlc_s_us
+  mlc_wdec el_us
+  mlc_wstr mlc_s_mbs
+  mlc_wdec mbs
+  mlc_wstr mlc_s_nl
+  mlc_wstr mlc_s_cas
+  ret 0
+end
+
+fn mlc_cmd_peers ip ulong port ulong to int
+  fd = ml_connect ip port
+  if lt fd 0
+    mlc_wstr mlc_s_conn_err
+    ret 2
+  end
+  rc = ml_peer_list fd
+  ml_close fd
+  if ne rc 0
+    mlc_wstr mlc_s_rpc_err
+    ret 3
+  end
+  cnt = get ml_peer_cnt 0
+  mlc_wstr mlc_s_phdr
+  mlc_wdec cnt
+  mlc_wstr mlc_s_nl
+  for i ulong cnt bound 16
+    base = mul i 24
+    ipp = ml_le64_get ml_peer_buf base
+    pmb = ml_le64_get ml_peer_buf add base 8
+    hp = ml_le64_get ml_peer_buf add base 16
+    mlc_wstr mlc_s_prow
+    mlc_wip shr ipp 16
+    mlc_wstr mlc_s_colon
+    mlc_wdec and ipp 65535
+    mlc_wstr mlc_s_mb
+    mlc_wdec pmb
+    mlc_wstr mlc_s_hailo
+    mlc_wdec ml_hailo_tier hp
+    mlc_wstr mlc_s_hmb
+    mlc_wdec ml_hailo_mb hp
+    mlc_wstr mlc_s_nl
+  end
+  ret 0
+end
+
+fn mlc_cmd_reg ip ulong port ulong to int
+  n4 = argread 4 mlc_a4 0 120
+  n5 = argread 5 mlc_a5 0 120
+  n6 = argread 6 mlc_a6 0 120
+  if or le n4 0 or le n5 0 le n6 0
+    ret 2
+  end
+  mip = ml_parse_ipv4 mlc_a4 ulong n4
+  mport = ml_parse_u64 mlc_a5 0 ulong n5
+  mmb = ml_parse_u64 mlc_a6 0 ulong n6
+  if or lt mip 0 or le mport 0 le mmb 0
+    ret 2
+  end
+  fd = ml_connect ip port
+  if lt fd 0
+    mlc_wstr mlc_s_conn_err
+    ret 2
+  end
+  rc = ml_peer_reg fd ulong mip ulong mport ulong mmb ml_probe_local_hailo
+  ml_close fd
+  if ne rc 0
+    mlc_wstr mlc_s_rpc_err
+    ret 3
+  end
+  mlc_wstr mlc_s_regok
+  ret 0
+end
+
+fn mlc_read_port ac ulong to ulong
+  if lt ac 4
+    ret 18860
+  end
+  n3 = argread 3 mlc_a3 0 120
+  if le n3 0
+    ret 18860
+  end
+  pv = ml_parse_u64 mlc_a3 0 ulong n3
+  if le pv 0
+    ret 18860
+  end
+  ret ulong pv
+end
+
+fn main to int
+  ac = ulong argcnt
+  if lt ac 2
+    mlc_wstr mlc_s_usage
+    ret 2
+  end
+  n1 = argread 1 mlc_a1 0 120
+  if le n1 0
+    mlc_wstr mlc_s_usage
+    ret 2
+  end
+  if mlc_eq mlc_a1 ulong n1 mlc_s_self
+    ret mlc_selftest
+  end
+  if lt ac 3
+    mlc_wstr mlc_s_usage
+    ret 2
+  end
+  n2 = argread 2 mlc_a2 0 120
+  if le n2 0
+    ret 2
+  end
+  ip = ml_parse_ipv4 mlc_a2 ulong n2
+  if lt ip 0
+    ret 2
+  end
+  port = mlc_read_port ac
+  if mlc_eq mlc_a1 ulong n1 mlc_s_stat
+    ret mlc_cmd_stat ulong ip port
+  end
+  if mlc_eq mlc_a1 ulong n1 mlc_s_peers
+    ret mlc_cmd_peers ulong ip port
+  end
+  if mlc_eq mlc_a1 ulong n1 mlc_s_bench
+    mb = ulong 4
+    if ge ac 5
+      n4 = argread 4 mlc_a4 0 120
+      if gt n4 0
+        mv = ml_parse_u64 mlc_a4 0 ulong n4
+        if gt mv 0
+          mb = ulong mv
+        end
+      end
+    end
+    ret mlc_cmd_bench ulong ip port mb
+  end
+  if mlc_eq mlc_a1 ulong n1 mlc_s_reg
+    if lt ac 7
+      mlc_wstr mlc_s_usage
+      ret 2
+    end
+    ret mlc_cmd_reg ulong ip port
+  end
+  mlc_wstr mlc_s_usage
+  ret 2
+end

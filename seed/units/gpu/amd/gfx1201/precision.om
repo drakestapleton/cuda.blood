@@ -1,0 +1,84 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note E4M3 only. Bias 8 FNUZ has one NaN (80). OCP E4M3 uses bias 7, signed
+note zero, NaNs 7f/ff and a minimum nonzero magnitude twice as large.
+fn rd_fnuz_to_ocp x uchar to uchar
+  if eq x 128
+    ret 127
+  end
+  mag = and ulong x 127
+  sign = and ulong x 128
+  if ge mag 16
+    ret uchar or sign sub mag 8
+  end
+  note Subnormal and smallest normal inputs need rounding to nearest, ties to even.
+  y = shr mag 1
+  if eq and mag 3 3
+    y = add y 1
+  end
+  ret uchar or sign y
+end
+
+note A stream contains payload bytes only. Never convert headers or scale factors.
+fn rd_convert_stream to int
+  while true bound 9223372036854775807
+    got = read 0 chunk 0 len chunk
+    if eq got 0
+      ret 0
+    end
+    if lt got 0
+      ret 74
+    end
+    for i ulong ulong got bound 4096
+      put chunk i rd_fnuz_to_ocp get chunk i
+    end
+    off = ulong 0
+    while lt off ulong got bound 4096
+      n = write 1 chunk off sub ulong got off
+      if le n 0
+        ret 74
+      end
+      off = add off ulong n
+    end
+  end
+  ret 74
+end
+
+note Exact finite magnitude in units of 2^-10. The caller excludes the NaN codes.
+fn rd_fp8_units mag ulong ocp bool to ulong
+  e = shr mag 3
+  v = and mag 7
+  if ne e 0
+    v = shl add v 8 sub e 1
+  end
+  if ocp
+    ret mul v 2
+  end
+  ret v
+end
+
+fn rd_fp8_test to bool
+  if or ne rd_fnuz_to_ocp 64 56 ne rd_fnuz_to_ocp 128 127
+    ret false
+  end
+  if or ne rd_fnuz_to_ocp 1 0 ne rd_fnuz_to_ocp 129 128
+    ret false
+  end
+  for i ulong 256
+    if ne i 128
+      y = ulong rd_fnuz_to_ocp uchar i
+      if or ne and i 128 and y 128 eq and y 127 127
+        ret false
+      end
+      a = rd_fp8_units and i 127 false
+      b = rd_fp8_units and y 127 true
+      if or gt a add b 1 gt b add a 1
+        ret false
+      end
+      if and ne a b ne and y 1 0
+        ret false
+      end
+    end
+  end
+  ret true
+end

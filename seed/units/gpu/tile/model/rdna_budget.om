@@ -1,0 +1,224 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Capacity model for equally sharded dense weights and grouped-query KV state.
+note Inputs are explicit counts and measured free MiB per device. No hardware probe,
+note P2P link, allocator or inference runtime is implied by a successful sizing pass.
+note CLI uses argnum/emit from gpu/amd/kfd/cli.om and printnum from the launcher.
+const RB_MAX ulong 9223372036854775807
+const RB_MIB ulong 1048576
+const RB_PAGE ulong 4096
+global rb_cap ulong 8
+global rb_host ulong 8
+global rb_plan ulong 8
+note Plan: ranks, fixed bytes per device, packed weight bytes per shard,
+note KV bytes/token/shard, host limit, selected context, aligned KV bytes, host bytes.
+text rb_command "plan"
+text rb_usage "omega-rdna plan PARAMS KV_LAYERS KV_HEADS HEAD_DIM WEIGHT_BITS KV_BITS TOKENS BATCH RESERVE_MIB WORKSPACE_MIB HOST_LIMIT_MIB FREE_MIB...\n"
+text rb_invalid "OMEGA plan invalid shape, precision or device count\n"
+text rb_overflow "OMEGA plan byte count exceeds signed 64-bit range\n"
+text rb_exhausted "OMEGA plan insufficient capacity for even one token\n"
+text rb_header "OMEGA plan=estimate devices="
+text rb_request " requested_tokens="
+text rb_context " context_tokens="
+text rb_step " kv_bytes_per_token_per_rank="
+text rb_host_total " host_weight_bytes="
+text rb_rank "rank="
+text rb_free " free_bytes="
+text rb_weight " resident_weight_bytes="
+text rb_kv " kv_bytes="
+text rb_fixed " reserved_and_workspace_bytes="
+text rb_room " remaining_bytes="
+text rb_offload " offload_bytes="
+
+fn rb_fail to void
+  emitfd 2 rb_overflow
+  exit 75
+end
+
+fn rb_add a ulong b ulong to ulong
+  if gt a RB_MAX
+    rb_fail
+  end
+  if gt b sub RB_MAX a
+    rb_fail
+  end
+  ret add a b
+end
+
+fn rb_mul a ulong b ulong to ulong
+  if ne a 0
+    if gt b div RB_MAX a
+      rb_fail
+    end
+  end
+  ret mul a b
+end
+
+fn rb_divup a ulong b ulong to ulong
+  q = div a b
+  if eq rem a b 0
+    ret q
+  end
+  ret rb_add q 1
+end
+
+fn rb_align n ulong to ulong
+  ret rb_mul rb_divup n RB_PAGE RB_PAGE
+end
+
+fn rb_width v ulong to bool
+  ret or eq v 4 or eq v 8 eq v 16
+end
+
+note Dense 16-bit or packed signed 4/8-bit with one 16-bit scale per group.
+fn rb_packed n ulong bits ulong group ulong to ulong
+  if eq bits 16
+    ret rb_mul n 2
+  end
+  note A partial last group occupies a full codec block, including its scale.
+  payload = div group div ulong 8 bits
+  ret rb_mul rb_divup n group rb_add payload 2
+end
+
+fn rb_fit tokens ulong to bool
+  kv = rb_align rb_mul get rb_plan 3 tokens
+  host = ulong 0
+  fixed = get rb_plan 1
+  weights = get rb_plan 2
+  for i ulong get rb_plan 0 bound 8
+    freebytes = get rb_cap i
+    if lt freebytes fixed
+      ret false
+    end
+    spare = sub freebytes fixed
+    if lt spare kv
+      ret false
+    end
+    available = sub spare kv
+    put rb_host i 0
+    if gt weights available
+      need = sub weights available
+      if gt need sub get rb_plan 4 host
+        ret false
+      end
+      host = rb_add host need
+      put rb_host i need
+    end
+  end
+  put rb_plan 5 tokens
+  put rb_plan 6 kv
+  put rb_plan 7 host
+  ret true
+end
+
+fn rb_shape layers ulong heads ulong dim ulong batch ulong kb ulong to bool
+  ranks = get rb_plan 0
+  if not or eq ranks 1 or eq ranks 2 or eq ranks 4 eq ranks 8
+    ret false
+  end
+  if or eq layers 0 or eq heads 0 eq dim 0
+    ret false
+  end
+  if or eq batch 0 or ne rem heads ranks 0 not rb_width kb
+    ret false
+  end
+  vectors = rb_mul rb_mul layers div heads ranks rb_mul batch 2
+  put rb_plan 3 rb_mul vectors rb_packed dim kb 32
+  ret true
+end
+
+fn rb_size params ulong wb ulong tokens ulong to int
+  if or eq params 0 or eq tokens 0 not rb_width wb
+    ret 64
+  end
+  if or gt tokens RB_MAX gt params RB_MAX
+    rb_fail
+  end
+  shard = rb_divup params get rb_plan 0
+  put rb_plan 2 rb_align rb_packed shard wb 128
+  if rb_fit tokens
+    ret 0
+  end
+  if not rb_fit 1
+    ret 72
+  end
+  note Fit the largest whole context against every device and the shared host limit.
+  lo = ulong 1
+  hi = tokens
+  while gt sub hi lo 1 bound 64
+    mid = add lo div sub hi lo 2
+    if rb_fit mid
+      lo = mid
+    else
+      hi = mid
+    end
+  end
+  if not rb_fit lo
+    ret 72
+  end
+  ret 0
+end
+
+fn rb_main to int
+  if or lt argcnt 14 gt argcnt 21
+    emitfd 2 rb_usage
+    ret 64
+  end
+  ranks = sub ulong argcnt 13
+  put rb_plan 0 ranks
+  workspace = argnum 11
+  if and eq workspace 0 ne argnum 12 0
+    emitfd 2 rb_invalid
+    ret 64
+  end
+  put rb_plan 1 rb_mul rb_add argnum 10 workspace RB_MIB
+  put rb_plan 4 rb_mul argnum 12 RB_MIB
+  for i ulong ranks bound 8
+    put rb_cap i rb_mul argnum add 13 i RB_MIB
+  end
+  requested = argnum 8
+  if not rb_shape argnum 3 argnum 4 argnum 5 argnum 9 argnum 7
+    emitfd 2 rb_invalid
+    ret 64
+  end
+  rc = rb_size argnum 2 argnum 6 requested
+  if eq rc 64
+    emitfd 2 rb_invalid
+    ret rc
+  end
+  if ne rc 0
+    emitfd 2 rb_exhausted
+    ret rc
+  end
+  emit rb_header
+  printnum ranks
+  emit rb_request
+  printnum requested
+  emit rb_context
+  printnum get rb_plan 5
+  emit rb_step
+  printnum get rb_plan 3
+  emit rb_host_total
+  printnum get rb_plan 7
+  emit newline
+  for i ulong ranks bound 8
+    w = sub get rb_plan 2 get rb_host i
+    room = sub sub sub get rb_cap i get rb_plan 1 get rb_plan 6 w
+    emit rb_rank
+    printnum i
+    emit rb_free
+    printnum get rb_cap i
+    emit rb_weight
+    printnum w
+    emit rb_kv
+    printnum get rb_plan 6
+    emit rb_fixed
+    printnum get rb_plan 1
+    emit rb_room
+    printnum room
+    emit rb_offload
+    printnum get rb_host i
+    emit newline
+  end
+  ret 0
+end

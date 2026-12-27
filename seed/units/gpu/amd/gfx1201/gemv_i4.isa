@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+# Wave32 GEMV for signed four-bit weights and activations.
+# One group per row. K = 128 * blocks. Keep rows * blocks * 66 <= 2^32.
+# Each block stores 64 bytes low nibble first, then a little-endian BF16 scale.
+K gemv_i4 28 8 0 0 15 12 0 32 32 0 0xe00f0001 0x84 0x408
+A weights 0 8 0
+A x 8 8 0
+A dst 16 8 0
+A blocks 24 4 1
+F 1 1
+D 1 0 0 0 32
+F 2 2
+D 2 0 0 0 32
+D 2 1 1 0 32
+F 3 3
+D 3 0 0 0 32
+D 3 1 1 0 32
+D 3 2 2 0 32
+F 4 1
+B 4 0 16 16 0xbfa2
+D 4 0 0 0 16
+# v_xor_b32 v5, byte_distance, v2 (inline integer selector 128 + distance).
+F 5 1
+B 5 0 8 24 0x3a0a04
+D 5 0 0 0 8
+
+# s[4:9] weight/input/output pointers. s10 is the block count.
+I 2 0xf4004100 0xf8000000
+I 2 0xf4002200 0xf8000010
+I 2 0xf4000280 0xf8000018
+# s3 = row * 4, s14 = 66, s13 = 0, v1 = lane * 2, v2 = lane * 4, v11 = 0.
+I 1 0x84038275
+I 1 0x840e81a1
+I 1 0xbe8d0080
+I 1 0x30020081
+I 1 0x30040082
+I 1 0x7e160280
+I 1 0xbfc70000
+I 1 0xbf06800a
+I 4 @2
+# s12 = row * blocks * 66.
+I 1 0x960b0e0a
+I 1 0x960c750b
+T 1
+I 1 0x4a06020c
+I 1 0x4a08020d
+I 1 0x7e0a020c
+I 1 0x7e0c020d
+# Each lane takes four values and both block scales via zero-extending 16-bit loads.
+I 3 0xee048004 0x00000007 0x00000003
+I 3 0xee048006 0x00000008 0x00000004
+I 3 0xee048004 0x00000009 0x00004005
+I 3 0xee048006 0x0000000a 0x00004006
+I 1 0xbfc00000
+# v_dot8_i32_iu4 v7, v7, v8, 0 with both inputs signed. Upper nibbles are zero.
+I 2 0xcc184007 0x7a021107
+# XOR lane distances 16, 8, 4, 2, 1. Wait for each DS exchange before use.
+I 5 192
+I 2 0xdacc0000 0x06000705
+I 1 0xbfc60000
+I 1 0x4a0e0f06
+I 5 160
+I 2 0xdacc0000 0x06000705
+I 1 0xbfc60000
+I 1 0x4a0e0f06
+I 5 144
+I 2 0xdacc0000 0x06000705
+I 1 0xbfc60000
+I 1 0x4a0e0f06
+I 5 136
+I 2 0xdacc0000 0x06000705
+I 1 0xbfc60000
+I 1 0x4a0e0f06
+I 5 132
+I 2 0xdacc0000 0x06000705
+I 1 0xbfc60000
+I 1 0x4a0e0f06
+# FP32 accumulation using the product of the two BF16 scales.
+I 1 0x7e0e0b07
+I 1 0x30121290
+I 1 0x30141490
+I 1 0x10121509
+I 1 0x56160f09
+I 1 0x800c0e0c
+I 1 0x800d0e0d
+I 1 0x808a810a
+I 1 0xbf07800a
+I 4 @1
+# Only lane zero writes the row result.
+I 1 0x7d940080
+I 1 0x7e020203
+I 3 0xee068008 0x05800000 0x00000001
+I 1 0xbfc10000
+T 2
+I 1 0xbfb00000

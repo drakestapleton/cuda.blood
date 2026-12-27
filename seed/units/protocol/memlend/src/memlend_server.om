@@ -1,0 +1,1710 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note protocol/memlend/src/memlend_server.om: Pure Seeded OM-2 Network Memory Lender Daemon.
+note Composes after memlend_core.om. dit=0 ARMv8.2 Pi 5 & DGX Spark & x86-64 safe.
+note Multiplexes 3 protocols over one demand-paged anonymous RAM arena (mapnew mode=34):
+note   1. OMML01 binary memory-lending protocol (default :18860) with 128-bit Goldilocks Poseidon2 MAC,
+note      generation fencing, human-first yield, atomic 64-bit CAS, content-addressed CA_PUT/CA_GET,
+note      peer registry (PEER_REG/PEER_LIST), and Hailo AI HAT+ PCIe auto-detection.
+note   2. Built-in WebDAV / HTTP RAM-Drive (default :18861) for zero-sudo macOS mount_webdav + JSON status.
+note   3. Built-in Linux NBD fixed-newstyle server (default :10809) for real Pi 5 Linux network RAM swap.
+
+const MLS_MAX_SLABS ulong 64
+const MLS_MAX_PEERS ulong 16
+const MLS_MAX_FILES ulong 64
+const MLS_MAX_CLIENTS ulong 8
+const MLS_DAV_MAX_CAP ulong 268435456
+const MLS_MAX_FILE_SZ ulong 4194304
+
+const MLS_NBD_MAGIC ulong 5639144782019643715
+const MLS_NBD_IHAVEOPT ulong 5280542401877725268
+const MLS_NBD_OPT_REP ulong 1100100111001001
+const MLS_NBD_REQ_MAGIC ulong 627086611
+const MLS_NBD_REP_MAGIC ulong 1732535960
+
+global mls_cfg ulong 10
+global mls_arena ulong 12
+global mls_ra ulong 4
+global mls_dreq ulong 6
+
+global mls_s_used uchar 64
+global mls_s_base ulong 64
+global mls_s_len ulong 64
+global mls_s_gen ulong 64
+global mls_s_fl ulong 64
+global mls_s_key ulong 64
+
+global mls_p_cnt ulong 1
+global mls_p_ipp ulong 16
+global mls_p_mb ulong 16
+global mls_p_hailo ulong 16
+
+global mls_f_used uchar 64
+global mls_f_base ulong 64
+global mls_f_cap ulong 64
+global mls_f_len ulong 64
+global mls_f_nlen ulong 64
+global mls_f_name uchar 8192
+
+global mls_lfd int 4
+global mls_cfd int 8
+global mls_nbd_fd int 1
+global mls_pfd uchar 128
+global mls_saddr uchar 16
+global mls_opt uchar 4
+global mls_io uchar 65536
+global mls_http uchar 65536
+global mls_hresp uchar 65536
+global mls_hpos ulong 1
+global mls_wire uchar 4096
+global mls_tmp8 uchar 8
+global mls_arg uchar 128
+global mls_pdir uchar 4096
+global mls_ppath uchar 256
+global mls_pval uchar 32
+
+text mls_sys_pci "/sys/bus/pci/devices"
+text mls_s_vend "/vendor"
+text mls_s_dev "/device"
+text mls_a_self "--selftest"
+text mls_a_mb "--mb"
+text mls_a_port "--port"
+text mls_a_dav "--dav-port"
+text mls_a_nbd "--nbd-port"
+text mls_a_lo "--bind-loopback"
+text mls_a_max "--max-reqs"
+text mls_a_k0 "--key0"
+text mls_a_k1 "--key1"
+text mls_t_pass "MEMLEND_SELFTEST PASS\n"
+text mls_t_fail "MEMLEND_SELFTEST FAIL\n"
+text mls_t_ready "MEMLEND_READY pool_mb="
+text mls_t_mp " omml01="
+text mls_t_dp " webdav="
+text mls_t_np " nbd="
+text mls_t_ht " hailo_tier="
+text mls_t_hm " hailo_mb="
+text mls_t_nl "\n"
+
+text mls_h_opt "HTTP/1.1 200 OK\nDAV: 1,2\nAllow: OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL\nMS-Author-Via: DAV\nContent-Length: 0\nConnection: close\n\n"
+text mls_h_201 "HTTP/1.1 201 Created\nContent-Length: 0\nConnection: close\n\n"
+text mls_h_204 "HTTP/1.1 204 No Content\nConnection: close\n\n"
+text mls_h_404 "HTTP/1.1 404 Not Found\nContent-Length: 0\nConnection: close\n\n"
+text mls_h_400 "HTTP/1.1 400 Bad Request\nContent-Length: 0\nConnection: close\n\n"
+text mls_h_507 "HTTP/1.1 507 Insufficient Storage\nContent-Length: 0\nConnection: close\n\n"
+text mls_h_200_bin "HTTP/1.1 200 OK\nContent-Type: application/octet-stream\nContent-Length: "
+text mls_h_200_json "HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: "
+text mls_h_207_xml "HTTP/1.1 207 Multi-Status\nContent-Type: application/xml; charset=utf-8\nContent-Length: "
+text mls_h_end "\nConnection: close\n\n"
+text mls_xml_top "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+text mls_xml_r1 "<D:response><D:href>/"
+text mls_xml_r2 "</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>"
+text mls_xml_r3 "</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+text mls_xml_bot "</D:multistatus>"
+text mls_st_path "_memlend/status"
+text mls_js_1 "{\"protocol\":\"OMML01\",\"pool_mb\":"
+text mls_js_2 ",\"slab_free_bytes\":"
+text mls_js_3 ",\"active_slabs\":"
+text mls_js_4 ",\"dav_files\":"
+text mls_js_5 ",\"peers\":"
+text mls_js_6 ",\"hailo_tier\":"
+text mls_js_7 ",\"hailo_mb\":"
+text mls_js_8 "}\n"
+
+fn mls_wstr s view uchar * to void
+  r = write 1 s 0 len s
+end
+
+fn mls_wdec v ulong to void
+  n = ml_fmt_u64 v
+  r = write 1 ml_numbuf 0 n
+end
+
+fn mls_eq a view uchar * n ulong pat view uchar * to bool
+  if ne n len pat
+    ret false
+  end
+  for i ulong n bound 128
+    if ne get a i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn mls_io_le64 off ulong v ulong to void
+  for k ulong 8
+    put mls_io add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn mls_io_be16 off ulong v ulong to void
+  put mls_io off uchar and shr v 8 255
+  put mls_io add off 1 uchar and v 255
+end
+
+fn mls_io_be32 off ulong v ulong to void
+  mls_io_be16 off shr v 16
+  mls_io_be16 add off 2 v
+end
+
+fn mls_io_be64 off ulong v ulong to void
+  mls_io_be32 off shr v 32
+  mls_io_be32 add off 4 v
+end
+
+fn mls_tx_be32 off ulong v ulong to void
+  put ml_txhdr off uchar and shr v 24 255
+  put ml_txhdr add off 1 uchar and shr v 16 255
+  put ml_txhdr add off 2 uchar and shr v 8 255
+  put ml_txhdr add off 3 uchar and v 255
+end
+
+fn mls_tx_be64 off ulong v ulong to void
+  mls_tx_be32 off shr v 32
+  mls_tx_be32 add off 4 v
+end
+
+fn mls_send_all fd int buf view uchar * off ulong n ulong to long
+  sent = ulong 0
+  while lt sent n bound 131072
+    w = send fd buf add off sent sub n sent 16384
+    if le w 0
+      ret -1
+    end
+    sent = add sent ulong w
+  end
+  ret long sent
+end
+
+fn mls_send_crlf fd int s view uchar * to long
+  n = len s
+  opos = ulong 0
+  for i ulong n bound 2000
+    c = get s i
+    if eq c 10
+      put mls_wire opos 13
+      opos = add opos 1
+    end
+    put mls_wire opos c
+    opos = add opos 1
+  end
+  ret mls_send_all fd mls_wire 0 opos
+end
+
+fn mls_recv_rxhdr fd int off ulong n ulong to long
+  got = ulong 0
+  while lt got n bound 128
+    w = waitio fd 1 5000000000
+    if or lt w 0 eq and w 1 0
+      ret -2
+    end
+    r = recv fd ml_rxhdr add off got sub n got 0
+    if le r 0
+      ret -1
+    end
+    got = add got ulong r
+  end
+  ret long got
+end
+
+fn mls_recv_io fd int off ulong n ulong to long
+  got = ulong 0
+  while lt got n bound 131072
+    w = waitio fd 1 5000000000
+    if or lt w 0 eq and w 1 0
+      ret -2
+    end
+    r = recv fd mls_io add off got sub n got 0
+    if le r 0
+      ret -1
+    end
+    got = add got ulong r
+  end
+  ret long got
+end
+
+fn mls_pci_hex ns ulong dlen ulong sfx view uchar * to long
+  p = ulong 0
+  for i ulong len mls_sys_pci bound 64
+    put mls_ppath p get mls_sys_pci i
+    p = add p 1
+  end
+  put mls_ppath p 47
+  p = add p 1
+  for i ulong dlen bound 64
+    put mls_ppath p get mls_pdir add ns i
+    p = add p 1
+  end
+  for i ulong len sfx bound 32
+    put mls_ppath p get sfx i
+    p = add p 1
+  end
+  fd = fopen mls_ppath 0 p 0 0
+  if lt fd 0
+    ret -1
+  end
+  n = read int fd mls_pval 0 24
+  c = fclose int fd
+  if le n 0
+    ret -1
+  end
+  k = ulong n
+  while gt k 0 bound 32
+    ch = get mls_pval sub k 1
+    if or eq ch 10 or eq ch 13 eq ch 32
+      k = sub k 1
+    else
+      break
+    end
+  end
+  ret ml_parse_hex mls_pval 0 k
+end
+
+fn mls_probe_hailo to ulong
+  dfd = fopen mls_sys_pci 0 len mls_sys_pci 65536 0
+  if lt dfd 0
+    ret 0
+  end
+  best = ulong 0
+  n = getdnts int dfd mls_pdir 0 4096
+  while gt n 0 bound 64
+    pos = ulong 0
+    lim = ulong n
+    while lt pos lim bound 512
+      reclen = ml_le16_get mls_pdir add pos 16
+      if lt reclen 20
+        break
+      end
+      ns = add pos 19
+      nl = ulong 0
+      while lt nl 60 bound 64
+        if ge add ns nl lim
+          break
+        end
+        if eq get mls_pdir add ns nl 0
+          break
+        end
+        nl = add nl 1
+      end
+      if gt nl 2
+        vid = mls_pci_hex ns nl mls_s_vend
+        if eq vid 7776
+          did = mls_pci_hex ns nl mls_s_dev
+          if ge did 0
+            tier = ml_classify_hailo ulong vid ulong did
+            if gt tier best
+              best = tier
+            end
+          end
+        end
+      end
+      pos = add pos reclen
+    end
+    n = getdnts int dfd mls_pdir 0 4096
+  end
+  c = fclose int dfd
+  if eq best ML_HAILO_10H
+    ret ml_hailo_pack ML_HAILO_10H 8192
+  end
+  if eq best ML_HAILO_8
+    ret ml_hailo_pack ML_HAILO_8 0
+  end
+  ret 0
+end
+
+fn mls_arena_init pool_mb ulong to bool
+  if or eq pool_mb 0 gt pool_mb 65536
+    ret false
+  end
+  total = mul pool_mb 1048576
+  h = mapnew neg int 1 0 total 3 34
+  if le h 0
+    ret false
+  end
+  dav_cap = div total 8
+  if gt dav_cap MLS_DAV_MAX_CAP
+    dav_cap = MLS_DAV_MAX_CAP
+  end
+  dav_cap = and dav_cap 18446744073709547520
+  nbd_cap = and div total 4 18446744073709547520
+  slab_cap = sub sub total dav_cap nbd_cap
+  put mls_arena 0 ulong h
+  put mls_arena 1 total
+  put mls_arena 2 slab_cap
+  put mls_arena 3 0
+  put mls_arena 4 slab_cap
+  put mls_arena 5 dav_cap
+  put mls_arena 6 0
+  put mls_arena 7 add slab_cap dav_cap
+  put mls_arena 8 nbd_cap
+  put mls_arena 9 1
+  put mls_arena 10 0
+  for i ulong MLS_MAX_SLABS
+    put mls_s_used i 0
+    put mls_s_base i 0
+    put mls_s_len i 0
+    put mls_s_gen i 0
+    put mls_s_fl i 0
+    put mls_s_key i 0
+  end
+  for i ulong MLS_MAX_FILES
+    put mls_f_used i 0
+    put mls_f_base i 0
+    put mls_f_cap i 0
+    put mls_f_len i 0
+    put mls_f_nlen i 0
+  end
+  put mls_p_cnt 0 0
+  ret true
+end
+
+fn mls_arena_drop to void
+  h = long get mls_arena 0
+  if gt h 0
+    r = mapdrop h
+    put mls_arena 0 0
+  end
+end
+
+fn mls_slab_free_bytes to ulong
+  used = ulong 0
+  for i ulong MLS_MAX_SLABS
+    if ne get mls_s_used i 0
+      used = add used get mls_s_len i
+    end
+  end
+  cap = get mls_arena 2
+  if gt used cap
+    ret 0
+  end
+  ret sub cap used
+end
+
+fn mls_slab_alloc req_sz ulong flags ulong key ulong to ulong
+  if eq req_sz 0
+    ret 0
+  end
+  sz = and add req_sz 4095 18446744073709547520
+  if gt sz get mls_arena 2
+    ret 0
+  end
+  best_i = MLS_MAX_SLABS
+  for i ulong MLS_MAX_SLABS
+    if eq get mls_s_used i 0
+      if ge get mls_s_len i sz
+        best_i = i
+        break
+      end
+    end
+  end
+  if lt best_i MLS_MAX_SLABS
+    gen = get mls_arena 9
+    put mls_arena 9 add gen 1
+    put mls_s_used best_i 1
+    put mls_s_gen best_i gen
+    put mls_s_fl best_i flags
+    put mls_s_key best_i key
+    put mls_arena 10 add get mls_arena 10 1
+    ret add best_i 1
+  end
+  slot = MLS_MAX_SLABS
+  for i ulong MLS_MAX_SLABS
+    if eq get mls_s_used i 0
+      if eq get mls_s_len i 0
+        slot = i
+        break
+      end
+    end
+  end
+  if eq slot MLS_MAX_SLABS
+    ret 0
+  end
+  bump = get mls_arena 3
+  if gt add bump sz get mls_arena 2
+    ret 0
+  end
+  gen = get mls_arena 9
+  put mls_arena 9 add gen 1
+  put mls_s_used slot 1
+  put mls_s_base slot bump
+  put mls_s_len slot sz
+  put mls_s_gen slot gen
+  put mls_s_fl slot flags
+  put mls_s_key slot key
+  put mls_arena 3 add bump sz
+  put mls_arena 10 add get mls_arena 10 1
+  ret add slot 1
+end
+
+fn mls_slab_check sid ulong gen ulong to ulong
+  if or eq sid 0 gt sid MLS_MAX_SLABS
+    ret ML_ST_NOT_FOUND
+  end
+  idx = sub sid 1
+  if eq get mls_s_used idx 0
+    if ne get mls_s_gen idx 0
+      ret ML_ST_STALE_GEN
+    end
+    ret ML_ST_NOT_FOUND
+  end
+  if ne get mls_s_gen idx gen
+    ret ML_ST_STALE_GEN
+  end
+  ret ML_ST_OK
+end
+
+fn mls_ca_find key ulong to ulong
+  for i ulong MLS_MAX_SLABS
+    if ne get mls_s_used i 0
+      if ne and get mls_s_fl i ML_FL_IMMUTABLE 0
+        if eq get mls_s_key i key
+          ret add i 1
+        end
+      end
+    end
+  end
+  ret 0
+end
+
+fn mls_peer_upsert ipp ulong mb ulong hp ulong to void
+  cnt = get mls_p_cnt 0
+  for i ulong cnt bound 16
+    if eq get mls_p_ipp i ipp
+      put mls_p_mb i mb
+      put mls_p_hailo i hp
+      ret
+    end
+  end
+  if lt cnt MLS_MAX_PEERS
+    put mls_p_ipp cnt ipp
+    put mls_p_mb cnt mb
+    put mls_p_hailo cnt hp
+    put mls_p_cnt 0 add cnt 1
+  end
+end
+
+fn mls_set_ra ln ulong a0 ulong a1 ulong to void
+  put mls_ra 0 ln
+  put mls_ra 1 a0
+  put mls_ra 2 a1
+end
+
+fn mls_send_rep fd int op ulong st ulong sid ulong gen ulong to long
+  put ml_hfields 0 op
+  put ml_hfields 1 st
+  put ml_hfields 2 ML_FL_REPLY
+  put ml_hfields 3 sid
+  put ml_hfields 4 gen
+  put ml_hfields 5 0
+  put ml_hfields 6 get mls_ra 0
+  put ml_hfields 7 get mls_ra 1
+  put ml_hfields 8 get mls_ra 2
+  ml_hdr_pack_tx 0
+  ret mls_send_all fd ml_txhdr 0 ML_HDR_LEN
+end
+
+fn mls_op_get fd int sid ulong gen ulong off ulong ln ulong to long
+  st = mls_slab_check sid gen
+  if ne st ML_ST_OK
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_GET st sid gen
+  end
+  idx = sub sid 1
+  if or gt ln ML_MAX_CHUNK gt add off ln get mls_s_len idx
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_GET ML_ST_BOUNDS sid gen
+  end
+  h = long get mls_arena 0
+  if gt ln 0
+    if ne mapread h add get mls_s_base idx off mls_io 0 ln long ln
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd ML_OP_GET ML_ST_BOUNDS sid gen
+    end
+  end
+  pfnv = ulong 0
+  if gt ln 0
+    pfnv = ml_fnv64 mls_io 0 ln
+  end
+  put ml_hfields 0 ML_OP_GET
+  put ml_hfields 1 ML_ST_OK
+  put ml_hfields 2 ML_FL_REPLY
+  put ml_hfields 3 sid
+  put ml_hfields 4 gen
+  put ml_hfields 5 0
+  put ml_hfields 6 ln
+  put ml_hfields 7 0
+  put ml_hfields 8 pfnv
+  ml_hdr_pack_tx pfnv
+  if lt mls_send_all fd ml_txhdr 0 ML_HDR_LEN 0
+    ret -1
+  end
+  if gt ln 0
+    ret mls_send_all fd mls_io 0 ln
+  end
+  ret 0
+end
+
+fn mls_op_cas fd int sid ulong gen ulong off ulong to long
+  st = mls_slab_check sid gen
+  if ne st ML_ST_OK
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_CAS st sid gen
+  end
+  idx = sub sid 1
+  if or ne and off 7 0 gt add off 8 get mls_s_len idx
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_CAS ML_ST_BOUNDS sid gen
+  end
+  h = long get mls_arena 0
+  if ne mapread h add get mls_s_base idx off mls_tmp8 0 8 8
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_CAS ML_ST_BOUNDS sid gen
+  end
+  cur = ml_le64_get mls_tmp8 0
+  if ne cur get ml_hfields 7
+    mls_set_ra 0 cur 0
+    ret mls_send_rep fd ML_OP_CAS ML_ST_CAS_MISMATCH sid gen
+  end
+  want = get ml_hfields 6
+  for k ulong 8
+    put mls_tmp8 k uchar and shr want mul k 8 255
+  end
+  if ne mapwrite h add get mls_s_base idx off mls_tmp8 0 8 8
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_CAS ML_ST_BOUNDS sid gen
+  end
+  mls_set_ra 0 cur 0
+  ret mls_send_rep fd ML_OP_CAS ML_ST_OK sid gen
+end
+
+fn mls_op_peer_list fd int to long
+  cnt = get mls_p_cnt 0
+  plen = mul cnt 24
+  for i ulong cnt bound 16
+    b = mul i 24
+    mls_io_le64 b get mls_p_ipp i
+    mls_io_le64 add b 8 get mls_p_mb i
+    mls_io_le64 add b 16 get mls_p_hailo i
+  end
+  pfnv = ulong 0
+  if gt plen 0
+    pfnv = ml_fnv64 mls_io 0 plen
+  end
+  put ml_hfields 0 ML_OP_PEER_LIST
+  put ml_hfields 1 ML_ST_OK
+  put ml_hfields 2 ML_FL_REPLY
+  put ml_hfields 3 cnt
+  put ml_hfields 4 0
+  put ml_hfields 5 0
+  put ml_hfields 6 plen
+  put ml_hfields 7 0
+  put ml_hfields 8 0
+  ml_hdr_pack_tx pfnv
+  if lt mls_send_all fd ml_txhdr 0 ML_HDR_LEN 0
+    ret -1
+  end
+  if gt plen 0
+    ret mls_send_all fd mls_io 0 plen
+  end
+  ret 0
+end
+
+fn mls_op_ca fd int op ulong sid ulong ln ulong to long
+  h = long get mls_arena 0
+  if eq op ML_OP_CA_PUT
+    if or eq ln 0 gt ln ML_MAX_CHUNK
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd op ML_ST_BOUNDS 0 0
+    end
+    ex = mls_ca_find sid
+    if gt ex 0
+      mls_set_ra 0 ex 0
+      ret mls_send_rep fd op ML_ST_OK sid 0
+    end
+    ns = mls_slab_alloc ln ML_FL_IMMUTABLE sid
+    if eq ns 0
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd op ML_ST_OOM 0 0
+    end
+    idx = sub ns 1
+    if ne mapwrite h get mls_s_base idx mls_io 0 ln long ln
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd op ML_ST_BOUNDS 0 0
+    end
+    put mls_s_fl idx or ML_FL_IMMUTABLE shl ln 16
+    mls_set_ra 0 ns 0
+    ret mls_send_rep fd op ML_ST_OK sid 0
+  end
+  ex = mls_ca_find sid
+  if eq ex 0
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd op ML_ST_NOT_FOUND sid 0
+  end
+  idx = sub ex 1
+  dlen = shr get mls_s_fl idx 16
+  if or eq dlen 0 gt dlen ln
+    mls_set_ra 0 dlen 0
+    ret mls_send_rep fd op ML_ST_BOUNDS sid 0
+  end
+  if ne mapread h get mls_s_base idx mls_io 0 dlen long dlen
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd op ML_ST_BOUNDS sid 0
+  end
+  pfnv = ml_fnv64 mls_io 0 dlen
+  put ml_hfields 0 op
+  put ml_hfields 1 ML_ST_OK
+  put ml_hfields 2 or ML_FL_REPLY ML_FL_IMMUTABLE
+  put ml_hfields 3 sid
+  put ml_hfields 4 0
+  put ml_hfields 5 0
+  put ml_hfields 6 dlen
+  put ml_hfields 7 0
+  put ml_hfields 8 pfnv
+  ml_hdr_pack_tx pfnv
+  if lt mls_send_all fd ml_txhdr 0 ML_HDR_LEN 0
+    ret -1
+  end
+  ret mls_send_all fd mls_io 0 dlen
+end
+
+fn mls_op_put fd int sid ulong gen ulong off ulong ln ulong to long
+  st = mls_slab_check sid gen
+  if ne st ML_ST_OK
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_PUT st sid gen
+  end
+  idx = sub sid 1
+  if or gt ln ML_MAX_CHUNK gt add off ln get mls_s_len idx
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd ML_OP_PUT ML_ST_BOUNDS sid gen
+  end
+  if gt ln 0
+    h = long get mls_arena 0
+    if ne mapwrite h add get mls_s_base idx off mls_io 0 ln long ln
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd ML_OP_PUT ML_ST_BOUNDS sid gen
+    end
+  end
+  mls_set_ra 0 ln 0
+  ret mls_send_rep fd ML_OP_PUT ML_ST_OK sid gen
+end
+
+fn mls_handle_op fd int to long
+  op = get ml_hfields 0
+  sid = get ml_hfields 3
+  gen = get ml_hfields 4
+  off = get ml_hfields 5
+  ln = get ml_hfields 6
+  if eq op ML_OP_STAT
+    mls_set_ra get mls_cfg 7 get mls_arena 1 mls_slab_free_bytes
+    ret mls_send_rep fd op ML_ST_OK get mls_arena 10 get mls_p_cnt 0
+  end
+  if eq op ML_OP_ALLOC
+    ns = mls_slab_alloc off get ml_hfields 2 0
+    if eq ns 0
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd op ML_ST_OOM 0 0
+    end
+    idx = sub ns 1
+    mls_set_ra 0 get mls_s_len idx 0
+    ret mls_send_rep fd op ML_ST_OK ns get mls_s_gen idx
+  end
+  if eq op ML_OP_PUT
+    ret mls_op_put fd sid gen off ln
+  end
+  if eq op ML_OP_GET
+    ret mls_op_get fd sid gen off ln
+  end
+  if eq op ML_OP_CAS
+    ret mls_op_cas fd sid gen off
+  end
+  if eq op ML_OP_YIELD
+    st = mls_slab_check sid gen
+    if ne st ML_ST_OK
+      mls_set_ra 0 0 0
+      ret mls_send_rep fd op st sid gen
+    end
+    put mls_s_used sub sid 1 0
+    if gt get mls_arena 10 0
+      put mls_arena 10 sub get mls_arena 10 1
+    end
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd op ML_ST_OK sid gen
+  end
+  if eq op ML_OP_PEER_REG
+    mls_peer_upsert sid gen get ml_hfields 7
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd op ML_ST_OK get mls_p_cnt 0 0
+  end
+  if eq op ML_OP_PEER_LIST
+    ret mls_op_peer_list fd
+  end
+  if or eq op ML_OP_CA_PUT eq op ML_OP_CA_GET
+    ret mls_op_ca fd op sid ln
+  end
+  mls_set_ra 0 0 0
+  ret mls_send_rep fd op ML_ST_BAD_OP 0 0
+end
+
+fn mls_handle_ml_frame fd int to long
+  r = recv fd ml_rxhdr 0 ML_HDR_LEN 0
+  if le r 0
+    ret -1
+  end
+  got = ulong r
+  if lt got ML_HDR_LEN
+    if lt mls_recv_rxhdr fd got sub ML_HDR_LEN got 0
+      ret -1
+    end
+  end
+  if not ml_hdr_valid_magic ml_rxhdr
+    mls_set_ra 0 0 0
+    c = mls_send_rep fd 0 ML_ST_AUTH_DENY 0 0
+    ret -1
+  end
+  op = ml_le16_get ml_rxhdr 8
+  ln = ml_le64_get ml_rxhdr 40
+  pfnv = ulong 0
+  if or eq op ML_OP_PUT eq op ML_OP_CA_PUT
+    if gt ln ML_MAX_CHUNK
+      mls_set_ra 0 0 0
+      c = mls_send_rep fd op ML_ST_BOUNDS 0 0
+      ret -1
+    end
+    if gt ln 0
+      if lt mls_recv_io fd 0 ln 0
+        ret -1
+      end
+      pfnv = ml_fnv64 mls_io 0 ln
+    end
+  end
+  if not ml_hdr_unpack ml_rxhdr pfnv
+    mls_set_ra 0 0 0
+    ret mls_send_rep fd op ML_ST_AUTH_DENY 0 0
+  end
+  put mls_cfg 6 add get mls_cfg 6 1
+  ret mls_handle_op fd
+end
+
+note ---- Built-in WebDAV / HTTP RAM-Drive ----
+
+fn mls_hp_push s view uchar * to void
+  p = get mls_hpos 0
+  n = len s
+  if gt add p n 65000
+    ret
+  end
+  for i ulong n bound 4096
+    put mls_hresp add p i get s i
+  end
+  put mls_hpos 0 add p n
+end
+
+fn mls_hp_push_buf b view uchar * off ulong n ulong to void
+  p = get mls_hpos 0
+  if gt add p n 65000
+    ret
+  end
+  for i ulong n bound 4096
+    put mls_hresp add p i get b add off i
+  end
+  put mls_hpos 0 add p n
+end
+
+fn mls_hp_push_dec v ulong to void
+  n = ml_fmt_u64 v
+  mls_hp_push_buf ml_numbuf 0 n
+end
+
+fn mls_dav_find name view uchar * off ulong nlen ulong to long
+  for i ulong MLS_MAX_FILES
+    if ne get mls_f_used i 0
+      if eq get mls_f_nlen i nlen
+        base = mul i 128
+        ok = true
+        for j ulong nlen bound 120
+          if ne get mls_f_name add base j get name add off j
+            ok = false
+            break
+          end
+        end
+        if ok
+          ret long i
+        end
+      end
+    end
+  end
+  ret -1
+end
+
+fn mls_dav_count to ulong
+  c = ulong 0
+  for i ulong MLS_MAX_FILES
+    if ne get mls_f_used i 0
+      c = add c 1
+    end
+  end
+  ret c
+end
+
+fn mls_dav_put_http ps ulong nlen ulong doff ulong dlen ulong to long
+  if or eq nlen 0 or gt nlen 118 gt dlen MLS_MAX_FILE_SZ
+    ret -1
+  end
+  h = long get mls_arena 0
+  idx = mls_dav_find mls_http ps nlen
+  if ge idx 0
+    if ge get mls_f_cap ulong idx dlen
+      if gt dlen 0
+        if ne mapwrite h get mls_f_base ulong idx mls_http doff dlen long dlen
+          ret -2
+        end
+      end
+      put mls_f_len ulong idx dlen
+      ret 204
+    end
+    put mls_f_used ulong idx 0
+  end
+  slot = MLS_MAX_FILES
+  for i ulong MLS_MAX_FILES
+    if eq get mls_f_used i 0
+      slot = i
+      break
+    end
+  end
+  if eq slot MLS_MAX_FILES
+    ret -3
+  end
+  al = and add dlen 4095 18446744073709547520
+  if eq al 0
+    al = ulong 4096
+  end
+  bump = get mls_arena 6
+  if gt add bump al get mls_arena 5
+    ret -4
+  end
+  fbase = add get mls_arena 4 bump
+  if gt dlen 0
+    if ne mapwrite h fbase mls_http doff dlen long dlen
+      ret -2
+    end
+  end
+  put mls_arena 6 add bump al
+  put mls_f_used slot 1
+  put mls_f_base slot fbase
+  put mls_f_cap slot al
+  put mls_f_len slot dlen
+  put mls_f_nlen slot nlen
+  nbase = mul slot 128
+  for j ulong nlen bound 120
+    put mls_f_name add nbase j get mls_http add ps j
+  end
+  ret 201
+end
+
+fn mls_http_find_hdr_end n ulong to long
+  if lt n 4
+    ret -1
+  end
+  lim = sub n 3
+  i = ulong 0
+  while lt i lim bound 65536
+    if eq get mls_http i 13
+      if eq get mls_http add i 1 10
+        if eq get mls_http add i 2 13
+          if eq get mls_http add i 3 10
+            ret long add i 4
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret -1
+end
+
+fn mls_http_parse_cl hend ulong to ulong
+  i = ulong 0
+  while lt i hend bound 16384
+    at_sol = false
+    if eq i 0
+      at_sol = true
+    else
+      if eq get mls_http sub i 1 10
+        at_sol = true
+      end
+    end
+    if at_sol
+      if lt add i 15 hend
+        c0 = get mls_http i
+        c1 = get mls_http add i 8
+        c2 = get mls_http add i 14
+        if and or eq c0 67 eq c0 99 and or eq c1 76 eq c1 108 eq c2 58
+          p = add i 15
+          while lt p hend bound 32
+            if ne get mls_http p 32
+              break
+            end
+            p = add p 1
+          end
+          v = ulong 0
+          while lt p hend bound 32
+            ch = ulong get mls_http p
+            if or lt ch 48 gt ch 57
+              break
+            end
+            v = add mul v 10 sub ch 48
+            p = add p 1
+          end
+          ret v
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn mls_dav_eq_st ps ulong plen ulong to bool
+  if ne plen len mls_st_path
+    ret false
+  end
+  for i ulong plen bound 32
+    if ne get mls_http add ps i get mls_st_path i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn mls_dav_send_propfind fd int to void
+  put mls_hpos 0 0
+  mls_hp_push mls_xml_top
+  for i ulong MLS_MAX_FILES
+    if ne get mls_f_used i 0
+      mls_hp_push mls_xml_r1
+      mls_hp_push_buf mls_f_name mul i 128 get mls_f_nlen i
+      mls_hp_push mls_xml_r2
+      mls_hp_push_dec get mls_f_len i
+      mls_hp_push mls_xml_r3
+    end
+  end
+  mls_hp_push mls_xml_bot
+  blen = get mls_hpos 0
+  c = mls_send_crlf fd mls_h_207_xml
+  dn = ml_fmt_u64 blen
+  c = mls_send_all fd ml_numbuf 0 dn
+  c = mls_send_crlf fd mls_h_end
+  c = mls_send_all fd mls_hresp 0 blen
+end
+
+fn mls_dav_send_status fd int is_head bool to void
+  put mls_hpos 0 0
+  mls_hp_push mls_js_1
+  mls_hp_push_dec get mls_cfg 0
+  mls_hp_push mls_js_2
+  mls_hp_push_dec mls_slab_free_bytes
+  mls_hp_push mls_js_3
+  mls_hp_push_dec get mls_arena 10
+  mls_hp_push mls_js_4
+  mls_hp_push_dec mls_dav_count
+  mls_hp_push mls_js_5
+  mls_hp_push_dec get mls_p_cnt 0
+  mls_hp_push mls_js_6
+  mls_hp_push_dec ml_hailo_tier get mls_cfg 7
+  mls_hp_push mls_js_7
+  mls_hp_push_dec ml_hailo_mb get mls_cfg 7
+  mls_hp_push mls_js_8
+  jlen = get mls_hpos 0
+  c = mls_send_crlf fd mls_h_200_json
+  dn = ml_fmt_u64 jlen
+  c = mls_send_all fd ml_numbuf 0 dn
+  c = mls_send_crlf fd mls_h_end
+  if not is_head
+    c = mls_send_all fd mls_hresp 0 jlen
+  end
+end
+
+fn mls_dav_send_file fd int idx ulong is_head bool to void
+  flen = get mls_f_len idx
+  c = mls_send_crlf fd mls_h_200_bin
+  dn = ml_fmt_u64 flen
+  c = mls_send_all fd ml_numbuf 0 dn
+  c = mls_send_crlf fd mls_h_end
+  if or is_head eq flen 0
+    ret
+  end
+  h = long get mls_arena 0
+  pos = ulong 0
+  fbase = get mls_f_base idx
+  while lt pos flen bound 256
+    ch = sub flen pos
+    if gt ch ML_MAX_CHUNK
+      ch = ML_MAX_CHUNK
+    end
+    if ne mapread h add fbase pos mls_io 0 ch long ch
+      break
+    end
+    if lt mls_send_all fd mls_io 0 ch 0
+      break
+    end
+    pos = add pos ch
+  end
+end
+
+fn mls_dav_read_req fd int to bool
+  w = waitio fd 1 1500000000
+  if or lt w 0 eq and w 1 0
+    ret false
+  end
+  r = recv fd mls_http 0 65536 0
+  if le r 0
+    ret false
+  end
+  tot = ulong r
+  he = mls_http_find_hdr_end tot
+  while lt tot 65536 bound 32
+    if ge he 0
+      break
+    end
+    w2 = waitio fd 1 1000000000
+    if or lt w2 0 eq and w2 1 0
+      break
+    end
+    r2 = recv fd mls_http tot sub 65536 tot 0
+    if le r2 0
+      break
+    end
+    tot = add tot ulong r2
+    he = mls_http_find_hdr_end tot
+  end
+  if lt he 0
+    c = mls_send_crlf fd mls_h_400
+    ret false
+  end
+  hend = ulong he
+  cl = mls_http_parse_cl hend
+  if gt cl 57344
+    c = mls_send_crlf fd mls_h_507
+    ret false
+  end
+  want = add hend cl
+  while lt tot want bound 64
+    w3 = waitio fd 1 2000000000
+    if or lt w3 0 eq and w3 1 0
+      break
+    end
+    r3 = recv fd mls_http tot sub want tot 0
+    if le r3 0
+      break
+    end
+    tot = add tot ulong r3
+  end
+  put mls_dreq 0 tot
+  put mls_dreq 1 hend
+  put mls_dreq 2 cl
+  ret true
+end
+
+fn mls_dav_dispatch fd int sp1 ulong ps ulong plen ulong to void
+  m0 = get mls_http 0
+  if and eq sp1 7 eq m0 79
+    c = mls_send_crlf fd mls_h_opt
+    ret
+  end
+  if and eq sp1 5 eq m0 77
+    c = mls_send_crlf fd mls_h_201
+    ret
+  end
+  if and eq sp1 8 eq m0 80
+    mls_dav_send_propfind fd
+    ret
+  end
+  if and eq sp1 3 eq m0 80
+    if or eq plen 0 lt get mls_dreq 0 add get mls_dreq 1 get mls_dreq 2
+      c = mls_send_crlf fd mls_h_400
+      ret
+    end
+    pr = mls_dav_put_http ps plen get mls_dreq 1 get mls_dreq 2
+    if eq pr 201
+      c = mls_send_crlf fd mls_h_201
+      ret
+    end
+    if eq pr 204
+      c = mls_send_crlf fd mls_h_204
+      ret
+    end
+    c = mls_send_crlf fd mls_h_507
+    ret
+  end
+  if and eq sp1 6 eq m0 68
+    idx = mls_dav_find mls_http ps plen
+    if lt idx 0
+      c = mls_send_crlf fd mls_h_404
+      ret
+    end
+    put mls_f_used ulong idx 0
+    c = mls_send_crlf fd mls_h_204
+    ret
+  end
+  is_head = and eq sp1 4 eq m0 72
+  if or is_head and eq sp1 3 eq m0 71
+    if mls_dav_eq_st ps plen
+      mls_dav_send_status fd is_head
+      ret
+    end
+    idx = mls_dav_find mls_http ps plen
+    if lt idx 0
+      c = mls_send_crlf fd mls_h_404
+      ret
+    end
+    mls_dav_send_file fd ulong idx is_head
+    ret
+  end
+  c = mls_send_crlf fd mls_h_400
+end
+
+fn mls_handle_dav fd int to void
+  if not mls_dav_read_req fd
+    ret
+  end
+  hend = get mls_dreq 1
+  sp1 = ulong 0
+  while lt sp1 hend bound 32
+    if eq get mls_http sp1 32
+      break
+    end
+    sp1 = add sp1 1
+  end
+  ps = add sp1 1
+  if lt ps hend
+    if eq get mls_http ps 47
+      ps = add ps 1
+    end
+  end
+  pe = ps
+  while lt pe hend bound 256
+    ch = get mls_http pe
+    if or eq ch 32 eq ch 63
+      break
+    end
+    pe = add pe 1
+  end
+  mls_dav_dispatch fd sp1 ps sub pe ps
+end
+
+note ---- Built-in Linux NBD Fixed-Newstyle RAM Block Device ----
+
+fn mls_nbd_handshake fd int to bool
+  mls_io_be64 0 MLS_NBD_MAGIC
+  mls_io_be64 8 MLS_NBD_IHAVEOPT
+  mls_io_be16 16 3
+  if lt mls_send_all fd mls_io 0 18 0
+    ret false
+  end
+  if lt mls_recv_io fd 0 4 0
+    ret false
+  end
+  nbd_sz = get mls_arena 8
+  for step ulong 16
+    if lt mls_recv_io fd 0 16 0
+      ret false
+    end
+    if ne ml_be64_get mls_io 0 MLS_NBD_IHAVEOPT
+      ret false
+    end
+    opt = ml_be32_get mls_io 8
+    olen = ml_be32_get mls_io 12
+    if gt olen 4096
+      ret false
+    end
+    if gt olen 0
+      if lt mls_recv_io fd 16 olen 0
+        ret false
+      end
+    end
+    if eq opt 1
+      for z ulong 134
+        put mls_io z 0
+      end
+      mls_io_be64 0 nbd_sz
+      mls_io_be16 8 1
+      ret ge mls_send_all fd mls_io 0 134 0
+    end
+    if or eq opt 6 eq opt 7
+      mls_io_be64 0 MLS_NBD_OPT_REP
+      mls_io_be32 8 opt
+      mls_io_be32 12 3
+      mls_io_be32 16 12
+      mls_io_be16 20 0
+      mls_io_be64 22 nbd_sz
+      mls_io_be16 30 1
+      if lt mls_send_all fd mls_io 0 32 0
+        ret false
+      end
+      mls_io_be64 0 MLS_NBD_OPT_REP
+      mls_io_be32 8 opt
+      mls_io_be32 12 1
+      mls_io_be32 16 0
+      if lt mls_send_all fd mls_io 0 20 0
+        ret false
+      end
+      if eq opt 7
+        ret true
+      end
+    else
+      if eq opt 2
+        ret false
+      end
+      mls_io_be64 0 MLS_NBD_OPT_REP
+      mls_io_be32 8 opt
+      mls_io_be32 12 2147483649
+      mls_io_be32 16 0
+      if lt mls_send_all fd mls_io 0 20 0
+        ret false
+      end
+    end
+  end
+  ret false
+end
+
+fn mls_nbd_step fd int to long
+  r = recv fd ml_rxhdr 0 28 0
+  if le r 0
+    ret -1
+  end
+  got = ulong r
+  if lt got 28
+    if lt mls_recv_rxhdr fd got sub 28 got 0
+      ret -1
+    end
+  end
+  if ne ml_be32_get ml_rxhdr 0 MLS_NBD_REQ_MAGIC
+    ret -1
+  end
+  cmd = ml_be16_get ml_rxhdr 6
+  cookie = ml_be64_get ml_rxhdr 8
+  off = ml_be64_get ml_rxhdr 16
+  ln = ml_be32_get ml_rxhdr 24
+  if eq cmd 2
+    ret -1
+  end
+  h = long get mls_arena 0
+  nbase = get mls_arena 7
+  err = ulong 0
+  if gt add off ln get mls_arena 8
+    err = ulong 22
+  end
+  if eq cmd 1
+    pos = ulong 0
+    while lt pos ln bound 1024
+      ch = sub ln pos
+      if gt ch ML_MAX_CHUNK
+        ch = ML_MAX_CHUNK
+      end
+      if lt mls_recv_io fd 0 ch 0
+        ret -1
+      end
+      if eq err 0
+        if ne mapwrite h add nbase add off pos mls_io 0 ch long ch
+          err = ulong 5
+        end
+      end
+      pos = add pos ch
+    end
+    mls_tx_be32 0 MLS_NBD_REP_MAGIC
+    mls_tx_be32 4 err
+    mls_tx_be64 8 cookie
+    ret mls_send_all fd ml_txhdr 0 16
+  end
+  if eq cmd 0
+    mls_tx_be32 0 MLS_NBD_REP_MAGIC
+    mls_tx_be32 4 err
+    mls_tx_be64 8 cookie
+    if lt mls_send_all fd ml_txhdr 0 16 0
+      ret -1
+    end
+    if eq err 0
+      pos = ulong 0
+      while lt pos ln bound 1024
+        ch = sub ln pos
+        if gt ch ML_MAX_CHUNK
+          ch = ML_MAX_CHUNK
+        end
+        if ne mapread h add nbase add off pos mls_io 0 ch long ch
+          ret -1
+        end
+        if lt mls_send_all fd mls_io 0 ch 0
+          ret -1
+        end
+        pos = add pos ch
+      end
+    end
+    ret 0
+  end
+  mls_tx_be32 0 MLS_NBD_REP_MAGIC
+  mls_tx_be32 4 err
+  mls_tx_be64 8 cookie
+  ret mls_send_all fd ml_txhdr 0 16
+end
+
+fn mls_listen_tcp port ulong bind_lo ulong to int
+  if eq port 0
+    ret -1
+  end
+  fd = socknew 2 1 0
+  if lt fd 0
+    ret -1
+  end
+  put mls_opt 0 1
+  put mls_opt 1 0
+  put mls_opt 2 0
+  put mls_opt 3 0
+  r0 = sockopt int fd 1 2 mls_opt 0 4
+  for i ulong 16
+    put mls_saddr i 0
+  end
+  put mls_saddr 0 2
+  put mls_saddr 2 uchar and shr port 8 255
+  put mls_saddr 3 uchar and port 255
+  if ne bind_lo 0
+    put mls_saddr 4 127
+    put mls_saddr 7 1
+  end
+  if ne bind int fd mls_saddr 0 16 0
+    c = fclose int fd
+    ret -2
+  end
+  if ne listen int fd 32 0
+    c = fclose int fd
+    ret -3
+  end
+  ret int fd
+end
+
+fn mls_pfd_set slot ulong fd int to void
+  off = mul slot 8
+  if lt fd 0
+    put mls_pfd off 255
+    put mls_pfd add off 1 255
+    put mls_pfd add off 2 255
+    put mls_pfd add off 3 255
+  else
+    v = ulong fd
+    put mls_pfd off uchar and v 255
+    put mls_pfd add off 1 uchar and shr v 8 255
+    put mls_pfd add off 2 uchar and shr v 16 255
+    put mls_pfd add off 3 uchar and shr v 24 255
+  end
+  put mls_pfd add off 4 1
+  put mls_pfd add off 5 0
+  put mls_pfd add off 6 0
+  put mls_pfd add off 7 0
+end
+
+fn mls_selftest to int
+  ml_key_init
+  if not mls_arena_init 16
+    mls_wstr mls_t_fail
+    ret 1
+  end
+  sid = mls_slab_alloc 8192 0 0
+  if eq sid 0
+    mls_arena_drop
+    mls_wstr mls_t_fail
+    ret 2
+  end
+  idx = sub sid 1
+  gen = get mls_s_gen idx
+  for i ulong 64
+    put mls_io i uchar and add mul i 11 5 255
+  end
+  h = long get mls_arena 0
+  if ne mapwrite h get mls_s_base idx mls_io 0 64 64
+    mls_arena_drop
+    ret 3
+  end
+  if ne mapread h get mls_s_base idx mls_http 0 64 64
+    mls_arena_drop
+    ret 4
+  end
+  for i ulong 64
+    if ne get mls_http i get mls_io i
+      mls_arena_drop
+      ret 5
+    end
+  end
+  if ne mls_slab_check sid add gen 1 ML_ST_STALE_GEN
+    mls_arena_drop
+    ret 6
+  end
+  fnv = ml_fnv64 mls_io 0 64
+  put ml_hfields 0 ML_OP_PUT
+  put ml_hfields 1 0
+  put ml_hfields 2 0
+  put ml_hfields 3 sid
+  put ml_hfields 4 gen
+  put ml_hfields 5 0
+  put ml_hfields 6 64
+  put ml_hfields 7 0
+  put ml_hfields 8 0
+  ml_hdr_pack_tx fnv
+  if not ml_hdr_unpack ml_txhdr fnv
+    mls_arena_drop
+    ret 7
+  end
+  put ml_txhdr 65 uchar add get ml_txhdr 65 1
+  if ml_hdr_unpack ml_txhdr fnv
+    mls_arena_drop
+    ret 8
+  end
+  for i ulong 8
+    put mls_http i uchar add 97 i
+  end
+  for i ulong 64
+    put mls_http add 64 i get mls_io i
+  end
+  if ne mls_dav_put_http 0 8 64 64 201
+    mls_arena_drop
+    ret 9
+  end
+  fidx = mls_dav_find mls_http 0 8
+  if lt fidx 0
+    mls_arena_drop
+    ret 10
+  end
+  if ne get mls_f_len ulong fidx 64
+    mls_arena_drop
+    ret 10
+  end
+  if or ne ml_classify_hailo 7776 10340 ML_HAILO_8 ne ml_classify_hailo 7776 17860 ML_HAILO_10H
+    mls_arena_drop
+    ret 11
+  end
+  if ne ml_classify_hailo 4318 17860 ML_HAILO_NONE
+    mls_arena_drop
+    ret 12
+  end
+  mls_arena_drop
+  mls_wstr mls_t_pass
+  ret 0
+end
+
+fn mls_flag_tag n ulong to ulong
+  if mls_eq mls_arg n mls_a_mb
+    ret 1
+  end
+  if mls_eq mls_arg n mls_a_port
+    ret 2
+  end
+  if mls_eq mls_arg n mls_a_dav
+    ret 3
+  end
+  if mls_eq mls_arg n mls_a_nbd
+    ret 4
+  end
+  if mls_eq mls_arg n mls_a_max
+    ret 5
+  end
+  if mls_eq mls_arg n mls_a_k0
+    ret 6
+  end
+  if mls_eq mls_arg n mls_a_k1
+    ret 7
+  end
+  ret 0
+end
+
+fn mls_apply_flag tag ulong v ulong to void
+  if eq tag 1
+    put mls_cfg 0 v
+  end
+  if eq tag 2
+    put mls_cfg 1 v
+  end
+  if eq tag 3
+    put mls_cfg 2 v
+  end
+  if eq tag 4
+    put mls_cfg 3 v
+  end
+  if eq tag 5
+    put mls_cfg 5 v
+  end
+  if eq tag 6
+    put ml_key 0 v
+  end
+  if eq tag 7
+    put ml_key 1 v
+  end
+end
+
+fn mls_parse_args to int
+  put mls_cfg 0 4096
+  put mls_cfg 1 18860
+  put mls_cfg 2 18861
+  put mls_cfg 3 10809
+  put mls_cfg 4 0
+  put mls_cfg 5 0
+  put mls_cfg 6 0
+  ac = ulong argcnt
+  i = ulong 1
+  while lt i ac bound 64
+    n = argread i mls_arg 0 120
+    if le n 0
+      ret 2
+    end
+    if mls_eq mls_arg ulong n mls_a_self
+      ret 100
+    end
+    if mls_eq mls_arg ulong n mls_a_lo
+      put mls_cfg 4 1
+      i = add i 1
+    else
+      if ge add i 1 ac
+        ret 2
+      end
+      tag = mls_flag_tag ulong n
+      if eq tag 0
+        ret 2
+      end
+      n2 = argread add i 1 mls_arg 0 120
+      if le n2 0
+        ret 2
+      end
+      v = ml_parse_u64 mls_arg 0 ulong n2
+      if lt v 0
+        ret 2
+      end
+      mls_apply_flag tag ulong v
+      i = add i 2
+    end
+  end
+  ret 0
+end
+
+fn mls_poll_dispatch to void
+  if ne and ml_le16_get mls_pfd 6 1 0
+    nc = accept get mls_lfd 0 0
+    if ge nc 0
+      placed = false
+      for i ulong MLS_MAX_CLIENTS
+        if lt get mls_cfd i 0
+          put mls_cfd i int nc
+          placed = true
+          break
+        end
+      end
+      if not placed
+        c = fclose int nc
+      end
+    end
+  end
+  if ne and ml_le16_get mls_pfd 14 1 0
+    dc = accept get mls_lfd 1 0
+    if ge dc 0
+      mls_handle_dav int dc
+      c = fclose int dc
+    end
+  end
+  if ne and ml_le16_get mls_pfd 22 1 0
+    bc = accept get mls_lfd 2 0
+    if ge bc 0
+      if ge get mls_nbd_fd 0 0
+        c = fclose get mls_nbd_fd 0
+        put mls_nbd_fd 0 -1
+      end
+      if mls_nbd_handshake int bc
+        put mls_nbd_fd 0 int bc
+      else
+        c = fclose int bc
+      end
+    end
+  end
+  for i ulong MLS_MAX_CLIENTS
+    cfd = get mls_cfd i
+    if ge cfd 0
+      rev = ml_le16_get mls_pfd add mul add 3 i 8 6
+      if ne rev 0
+        if lt mls_handle_ml_frame cfd 0
+          c = fclose cfd
+          put mls_cfd i -1
+        end
+      end
+    end
+  end
+  nfd = get mls_nbd_fd 0
+  if ge nfd 0
+    if ne ml_le16_get mls_pfd 94 0
+      if lt mls_nbd_step nfd 0
+        c = fclose nfd
+        put mls_nbd_fd 0 -1
+      end
+    end
+  end
+end
+
+fn mls_print_ready hp ulong to void
+  mls_wstr mls_t_ready
+  mls_wdec get mls_cfg 0
+  mls_wstr mls_t_mp
+  mls_wdec get mls_cfg 1
+  mls_wstr mls_t_dp
+  mls_wdec get mls_cfg 2
+  mls_wstr mls_t_np
+  mls_wdec get mls_cfg 3
+  mls_wstr mls_t_ht
+  mls_wdec ml_hailo_tier hp
+  mls_wstr mls_t_hm
+  mls_wdec ml_hailo_mb hp
+  mls_wstr mls_t_nl
+end
+
+fn main to int
+  pr = mls_parse_args
+  if eq pr 100
+    ret mls_selftest
+  end
+  if ne pr 0
+    ret pr
+  end
+  ml_key_init
+  hp = mls_probe_hailo
+  put mls_cfg 7 hp
+  if not mls_arena_init get mls_cfg 0
+    ret 3
+  end
+  f0 = mls_listen_tcp get mls_cfg 1 get mls_cfg 4
+  if lt f0 0
+    mls_arena_drop
+    ret 4
+  end
+  put mls_lfd 0 f0
+  put mls_lfd 1 mls_listen_tcp get mls_cfg 2 get mls_cfg 4
+  put mls_lfd 2 mls_listen_tcp get mls_cfg 3 get mls_cfg 4
+  for i ulong MLS_MAX_CLIENTS
+    put mls_cfd i -1
+  end
+  put mls_nbd_fd 0 -1
+  mls_print_ready hp
+  maxr = get mls_cfg 5
+  while true bound 100000000
+    if gt maxr 0
+      if ge get mls_cfg 6 maxr
+        break
+      end
+    end
+    mls_pfd_set 0 get mls_lfd 0
+    mls_pfd_set 1 get mls_lfd 1
+    mls_pfd_set 2 get mls_lfd 2
+    for i ulong MLS_MAX_CLIENTS
+      mls_pfd_set add 3 i get mls_cfd i
+    end
+    mls_pfd_set 11 get mls_nbd_fd 0
+    if gt pollfds mls_pfd 0 96 500000000 0
+      mls_poll_dispatch
+    end
+  end
+  mls_arena_drop
+  ret 0
+end

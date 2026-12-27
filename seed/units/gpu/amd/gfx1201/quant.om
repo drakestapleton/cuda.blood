@@ -1,0 +1,309 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Packed block format for gemv_i4 and independent KV blocks. Input is little-endian f32.
+note Payload is signed symmetric INT4 (low nibble first) or INT8 then a BF16 scale.
+global qi_raw uchar 512
+global qi_codes uchar 130
+text qi_p4 "pack-i4"
+text qi_u4 "unpack-i4"
+text qi_pk4 "pack-kv4"
+text qi_uk4 "unpack-kv4"
+text qi_pk8 "pack-kv8"
+text qi_uk8 "unpack-kv8"
+text qi_usage "omega-rdna pack-i4 | unpack-i4 | pack-kv4 | unpack-kv4 | pack-kv8 | unpack-kv8\n"
+text qi_bad "omega-rdna invalid or incomplete quantization block\n"
+
+fn qi_bits i ulong to ulong
+  w = ulong 0
+  for j ulong 4
+    w = or w shl ulong get qi_raw add mul i 4 j mul j 8
+  end
+  ret w
+end
+
+fn qi_set i ulong w ulong to void
+  for j ulong 4
+    put qi_raw add mul i 4 j uchar and shr w mul j 8 255
+  end
+end
+
+fn qi_scale count ulong limit ulong to ulong
+  peak = ulong 0
+  for i ulong count bound 128
+    v = and qi_bits i 0x7fffffff
+    if gt v peak
+      peak = v
+    end
+  end
+  if ge peak 0x7f800000
+    ret 0
+  end
+  if eq peak 0
+    ret 0x3f80
+  end
+  note Round the positive binary32 scale to nearest BF16 with ties to even.
+  w = ulong bitcast uint div bitcast f32 uint peak f32 int limit
+  s = shr add w add 0x7fff and shr w 16 1 16
+  if eq s 0
+    ret 1
+  end
+  note A rounded-up scale near FLT_MAX may overflow at the highest code.
+  boundbits = ulong bitcast uint mul bitcast f32 uint shl s 16 f32 int limit
+  if ge boundbits 0x7f800000
+    s = sub s 1
+  end
+  ret s
+end
+
+fn qi_round bits ulong scale f64 limit ulong to ulong
+  mag = f64 bitcast f32 uint and bits 0x7fffffff
+  x = div mag scale
+  q = ulong int x
+  frac = sub x f64 int q
+  if or gt frac 0.5f64 and eq frac 0.5f64 ne and q 1 0
+    q = add q 1
+  end
+  if gt q limit
+    q = limit
+  end
+  if ne and bits 0x80000000 0
+    ret and sub ulong 256 q sub mul add limit 1 2 1
+  end
+  ret q
+end
+
+fn qi_pack count ulong bits ulong to bool
+  limit = sub shl ulong 1 sub bits 1 1
+  s = qi_scale count limit
+  if eq s 0
+    ret false
+  end
+  factor = f64 bitcast f32 uint shl s 16
+  per = div ulong 8 bits
+  size = div count per
+  for i ulong size bound 128
+    w = ulong 0
+    for j ulong per bound 2
+      code = qi_round qi_bits add mul i per j factor limit
+      w = or w shl code mul j bits
+    end
+    put qi_codes i uchar w
+  end
+  put qi_codes size uchar and s 255
+  put qi_codes add size 1 uchar shr s 8
+  ret true
+end
+
+fn qi_signed code ulong bits ulong to int
+  sign = shl ulong 1 sub bits 1
+  v = and code sub mul sign 2 1
+  if ge v sign
+    ret sub int v int mul sign 2
+  end
+  ret int v
+end
+
+fn qi_unpack count ulong bits ulong to bool
+  per = div ulong 8 bits
+  size = div count per
+  s = add ulong get qi_codes size shl ulong get qi_codes add size 1 8
+  if or eq s 0 ge s 0x7f80
+    ret false
+  end
+  scale = bitcast f32 uint shl s 16
+  for i ulong count bound 128
+    bytecode = ulong get qi_codes div i per
+    value = qi_signed shr bytecode mul rem i per bits bits
+    w = ulong bitcast uint mul f32 value scale
+    if ge and w 0x7fffffff 0x7f800000
+      ret false
+    end
+    qi_set i w
+  end
+  ret true
+end
+
+fn qi_read decode bool n ulong to int
+  off = ulong 0
+  while lt off n bound 512
+    got = long 0
+    if decode
+      got = read 0 qi_codes off sub n off
+    else
+      got = read 0 qi_raw off sub n off
+    end
+    if lt got 0
+      ret 74
+    end
+    if eq got 0
+      if eq off 0
+        ret 0
+      end
+      ret 65
+    end
+    off = add off ulong got
+  end
+  ret 1
+end
+
+fn qi_write buf view uchar * n ulong to bool
+  off = ulong 0
+  while lt off n bound 512
+    sent = write 1 buf off sub n off
+    if le sent 0
+      ret false
+    end
+    off = add off ulong sent
+  end
+  ret true
+end
+
+fn qi_stream count ulong bits ulong decode bool to int
+  size = add div mul count bits 8 2
+  raw = mul count 4
+  while true bound 9223372036854775807
+    n = raw
+    if decode
+      n = size
+    end
+    rc = qi_read decode n
+    if ne rc 1
+      if eq rc 65
+        emitfd 2 qi_bad
+      end
+      ret rc
+    end
+    if decode
+      if not qi_unpack count bits
+        emitfd 2 qi_bad
+        ret 65
+      end
+      if not qi_write qi_raw raw
+        ret 74
+      end
+    else
+      if not qi_pack count bits
+        emitfd 2 qi_bad
+        ret 65
+      end
+      if not qi_write qi_codes size
+        ret 74
+      end
+    end
+  end
+  ret 74
+end
+
+fn qi_command to int
+  if or rq_mode qi_p4 rq_mode qi_u4
+    ret qi_stream 128 4 rq_mode qi_u4
+  end
+  if or rq_mode qi_pk4 rq_mode qi_uk4
+    ret qi_stream 32 4 rq_mode qi_uk4
+  end
+  if or rq_mode qi_pk8 rq_mode qi_uk8
+    ret qi_stream 32 8 rq_mode qi_uk8
+  end
+  emitfd 2 qi_usage
+  ret 64
+end
+
+fn qi_selftest to bool
+  for i ulong 128
+    qi_set i 0
+  end
+  if not qi_pack 128 4
+    ret false
+  end
+  if or ne get qi_codes 64 128 ne get qi_codes 65 63
+    ret false
+  end
+  qi_set 0 0x40e00000
+  qi_set 1 0xc0e00000
+  qi_set 2 0x3f000000
+  qi_set 3 0x3fc00000
+  qi_set 4 0xc0200000
+  qi_set 5 0x40600000
+  if not qi_pack 128 4
+    ret false
+  end
+  if or ne get qi_codes 0 0x97 or ne get qi_codes 1 0x20 ne get qi_codes 2 0x4e
+    ret false
+  end
+  if not qi_unpack 128 4
+    ret false
+  end
+  if or ne qi_bits 1 0xc0e00000 or ne qi_bits 2 0 ne qi_bits 5 0x40800000
+    ret false
+  end
+  qi_set 0 0x42fe0000
+  qi_set 1 0xc2fe0000
+  if not qi_pack 32 8
+    ret false
+  end
+  if or ne get qi_codes 0 127 ne get qi_codes 1 129
+    ret false
+  end
+  put qi_codes 33 255
+  if qi_unpack 32 8
+    ret false
+  end
+  qi_set 0 0x7f800000
+  if qi_pack 32 4
+    ret false
+  end
+  qi_set 0 0x7fc00000
+  ret not qi_pack 128 4
+end
+
+note Device and replay fixture. Three matrix rows, two blocks, one shared vector.
+note Use both signs and a different power-of-two fraction in the second block.
+fn qi_element row ulong block ulong k ulong to f32
+  mix = add mul k 7 add div k 11 mul block 5
+  x = sub int rem mix 15 7
+  if eq k 0
+    x = int 7
+  end
+  if eq row 3
+    if eq block 1
+      ret mul f32 x 0.5f32
+    end
+    ret f32 x
+  end
+  if eq row 1
+    x = neg x
+  end
+  if eq row 2
+    x = sub int rem add k mul block 4 15 7
+  end
+  ret mul f32 x f32 int add add row 1 mul block 2
+end
+
+note Compute the scalar reference from the original FP32 elements before packing.
+fn qi_expected row ulong to ulong
+  sum = 0.0f32
+  for block ulong 2
+    for k ulong 128
+      sum = add sum mul qi_element row block k qi_element 3 block k
+    end
+  end
+  ret ulong bitcast uint sum
+end
+
+fn qi_fill a long b long to void
+  for row ulong 4
+    for block ulong 2
+      for k ulong 128
+        qi_set k ulong bitcast uint qi_element row block k
+      end
+      if not qi_pack 128 4
+        exit 89
+      end
+      if eq row 3
+        r = checked mapwrite b mul block 66 qi_codes 0 66
+      else
+        r = checked mapwrite a mul add mul row 2 block 66 qi_codes 0 66
+      end
+    end
+  end
+end

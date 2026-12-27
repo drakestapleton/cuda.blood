@@ -1,0 +1,459 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note protocol/memlend/src/memlend_linux_rt.om: Pure Seeded OM-2 Linux (a64linux/x86linux)
+note client runtime for `driver memlend` and `memlend-cli`.
+note Composes after memlend_core.om (no om2 header, no fn main; symbols ml_ / ML_).
+note dit=0 ARMv8.2 Pi 5 safe.
+
+global ml_saddr uchar 16
+global ml_chunk uchar 65536
+global ml_last ulong 8
+global ml_stat_out ulong 8
+global ml_peer_buf uchar 1024
+global ml_peer_cnt ulong 1
+global ml_pci_dir uchar 4096
+global ml_pci_path uchar 256
+global ml_pci_val uchar 32
+
+text ml_sys_pci "/sys/bus/pci/devices"
+text ml_s_vend "/vendor"
+text ml_s_dev "/device"
+
+fn ml_now_ns to ulong
+  ret ulong monons
+end
+
+fn ml_req_set op ulong fl ulong sid ulong gen ulong to void
+  put ml_hfields 0 op
+  put ml_hfields 1 0
+  put ml_hfields 2 fl
+  put ml_hfields 3 sid
+  put ml_hfields 4 gen
+end
+
+fn ml_req_span off ulong ln ulong a0 ulong a1 ulong to void
+  put ml_hfields 5 off
+  put ml_hfields 6 ln
+  put ml_hfields 7 a0
+  put ml_hfields 8 a1
+end
+
+fn ml_send_all fd int buf view uchar * off ulong n ulong to long
+  sent = ulong 0
+  while lt sent n bound 131072
+    w = send fd buf add off sent sub n sent 0
+    if le w 0
+      ret -1
+    end
+    sent = add sent ulong w
+  end
+  ret long sent
+end
+
+fn ml_recv_hdr fd int to long
+  got = ulong 0
+  while lt got ML_HDR_LEN bound 128
+    w = waitio fd 1 5000000000
+    if or lt w 0 eq and w 1 0
+      ret -2
+    end
+    r = recv fd ml_rxhdr got sub ML_HDR_LEN got 0
+    if le r 0
+      ret -1
+    end
+    got = add got ulong r
+  end
+  ret long got
+end
+
+fn ml_recv_chunk fd int n ulong to long
+  got = ulong 0
+  while lt got n bound 131072
+    w = waitio fd 1 5000000000
+    if or lt w 0 eq and w 1 0
+      ret -2
+    end
+    r = recv fd ml_chunk got sub n got 0
+    if le r 0
+      ret -1
+    end
+    got = add got ulong r
+  end
+  ret long got
+end
+
+fn ml_connect ip_be32 ulong port ulong to int
+  fd = socknew 2 1 0
+  if lt fd 0
+    ret -1
+  end
+  for i ulong 16
+    put ml_saddr i 0
+  end
+  put ml_saddr 0 2
+  put ml_saddr 2 uchar and shr port 8 255
+  put ml_saddr 3 uchar and port 255
+  put ml_saddr 4 uchar and shr ip_be32 24 255
+  put ml_saddr 5 uchar and shr ip_be32 16 255
+  put ml_saddr 6 uchar and shr ip_be32 8 255
+  put ml_saddr 7 uchar and ip_be32 255
+  rc = connect int fd ml_saddr 0 16
+  if ne rc 0
+    c = fclose int fd
+    ret -2
+  end
+  ret int fd
+end
+
+fn ml_close fd int to void
+  if ge fd 0
+    c = fclose fd
+  end
+end
+
+fn ml_rpc_send fd int pbuf view uchar * poff ulong plen ulong to long
+  pfnv = ulong 0
+  if gt plen 0
+    pfnv = ml_fnv64 pbuf poff plen
+  end
+  ml_hdr_pack_tx pfnv
+  if lt ml_send_all fd ml_txhdr 0 ML_HDR_LEN 0
+    ret -10
+  end
+  if gt plen 0
+    if lt ml_send_all fd pbuf poff plen 0
+      ret -11
+    end
+  end
+  ret 0
+end
+
+fn ml_rpc_recv fd int max_pay ulong to long
+  if lt ml_recv_hdr fd 0
+    ret -12
+  end
+  if not ml_hdr_valid_magic ml_rxhdr
+    ret -13
+  end
+  if or ne ml_le16_get ml_rxhdr 8 get ml_hfields 0 eq and ml_le32_get ml_rxhdr 12 ML_FL_REPLY 0
+    ret -13
+  end
+  rlen = ml_le64_get ml_rxhdr 40
+  rfnv = ulong 0
+  note STAT carries packed Hailo metadata in length, with no trailing bytes.
+  if and gt rlen 0 ne ml_le16_get ml_rxhdr 8 ML_OP_STAT
+    if or gt rlen max_pay gt rlen ML_MAX_CHUNK
+      ret -14
+    end
+    if lt ml_recv_chunk fd rlen 0
+      ret -15
+    end
+    rfnv = ml_fnv64 ml_chunk 0 rlen
+  end
+  if not ml_hdr_unpack ml_rxhdr rfnv
+    ret -16
+  end
+  put ml_last 0 get ml_hfields 1
+  put ml_last 1 get ml_hfields 3
+  put ml_last 2 get ml_hfields 4
+  put ml_last 3 get ml_hfields 6
+  put ml_last 4 get ml_hfields 7
+  put ml_last 5 get ml_hfields 8
+  ret long get ml_hfields 1
+end
+
+fn ml_stat fd int to long
+  ml_req_set ML_OP_STAT 0 0 0
+  ml_req_span 0 0 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd 0
+  if ne rc 0
+    ret rc
+  end
+  put ml_stat_out 0 get ml_last 4
+  put ml_stat_out 1 get ml_last 5
+  put ml_stat_out 2 get ml_last 1
+  put ml_stat_out 3 get ml_last 2
+  put ml_stat_out 4 ml_hailo_tier get ml_last 3
+  put ml_stat_out 5 ml_hailo_mb get ml_last 3
+  ret 0
+end
+
+fn ml_alloc fd int bytes ulong flags ulong to long
+  ml_req_set ML_OP_ALLOC flags 0 0
+  ml_req_span bytes 0 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd 0
+  if ne rc 0
+    ret neg rc
+  end
+  ret long get ml_last 1
+end
+
+fn ml_last_gen to ulong
+  ret get ml_last 2
+end
+
+fn ml_last_arg0 to ulong
+  ret get ml_last 4
+end
+
+fn ml_last_arg1 to ulong
+  ret get ml_last 5
+end
+
+fn ml_use sid ulong gen ulong to void
+  put ml_last 6 sid
+  put ml_last 7 gen
+end
+
+fn ml_put fd int off ulong buf view uchar * boff ulong n ulong to long
+  sid = get ml_last 6
+  gen = get ml_last 7
+  pos = ulong 0
+  while lt pos n bound 1048576
+    ch = sub n pos
+    if gt ch ML_MAX_CHUNK
+      ch = ML_MAX_CHUNK
+    end
+    ml_req_set ML_OP_PUT 0 sid gen
+    ml_req_span add off pos ch 0 0
+    sr = ml_rpc_send fd buf add boff pos ch
+    if lt sr 0
+      ret sr
+    end
+    rc = ml_rpc_recv fd 0
+    if ne rc 0
+      ret rc
+    end
+    pos = add pos ch
+  end
+  ret 0
+end
+
+fn ml_get fd int off ulong dst edit uchar * doff ulong n ulong to long
+  sid = get ml_last 6
+  gen = get ml_last 7
+  pos = ulong 0
+  while lt pos n bound 1048576
+    ch = sub n pos
+    if gt ch ML_MAX_CHUNK
+      ch = ML_MAX_CHUNK
+    end
+    ml_req_set ML_OP_GET 0 sid gen
+    ml_req_span add off pos ch 0 0
+    sr = ml_rpc_send fd ml_chunk 0 0
+    if lt sr 0
+      ret sr
+    end
+    rc = ml_rpc_recv fd ch
+    if ne rc 0
+      ret rc
+    end
+    if ne get ml_last 3 ch
+      ret -17
+    end
+    for i ulong ch bound 65536
+      put dst add add doff pos i get ml_chunk i
+    end
+    pos = add pos ch
+  end
+  ret 0
+end
+
+fn ml_get_chunk fd int sid ulong gen ulong off ulong n ulong to long
+  if or eq n 0 gt n ML_MAX_CHUNK
+    ret -17
+  end
+  ml_req_set ML_OP_GET 0 sid gen
+  ml_req_span off n 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd n
+  if ne rc 0
+    ret rc
+  end
+  if ne get ml_last 3 n
+    ret -17
+  end
+  ret 0
+end
+
+fn ml_cas fd int sid ulong gen ulong off ulong expect ulong want ulong to long
+  ml_req_set ML_OP_CAS 0 sid gen
+  ml_req_span off want expect 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  ret ml_rpc_recv fd 0
+end
+
+fn ml_yield fd int sid ulong gen ulong to long
+  ml_req_set ML_OP_YIELD ML_FL_YIELD sid gen
+  ml_req_span 0 0 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  ret ml_rpc_recv fd 0
+end
+
+fn ml_ca_put fd int buf view uchar * boff ulong n ulong to long
+  if or eq n 0 gt n ML_MAX_CHUNK
+    ret -18
+  end
+  key = and ml_fnv64 buf boff n 9223372036854775807
+  if eq key 0
+    key = ulong 1
+  end
+  ml_req_set ML_OP_CA_PUT ML_FL_IMMUTABLE key 0
+  ml_req_span 0 n 0 0
+  sr = ml_rpc_send fd buf boff n
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd 0
+  if ne rc 0
+    ret neg rc
+  end
+  ret long get ml_last 1
+end
+
+fn ml_ca_get_chunk fd int key ulong maxn ulong to long
+  ml_req_set ML_OP_CA_GET ML_FL_IMMUTABLE key 0
+  ml_req_span 0 maxn 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd maxn
+  if ne rc 0
+    ret neg rc
+  end
+  ret long get ml_last 3
+end
+
+fn ml_peer_reg fd int ip_be32 ulong port ulong total_mb ulong hailo_packed ulong to long
+  ip_port = or shl ip_be32 16 and port 65535
+  ml_req_set ML_OP_PEER_REG 0 ip_port total_mb
+  ml_req_span 0 0 hailo_packed 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  ret ml_rpc_recv fd 0
+end
+
+fn ml_peer_list fd int to long
+  ml_req_set ML_OP_PEER_LIST 0 0 0
+  ml_req_span 0 0 0 0
+  sr = ml_rpc_send fd ml_chunk 0 0
+  if lt sr 0
+    ret sr
+  end
+  rc = ml_rpc_recv fd 1024
+  if ne rc 0
+    ret rc
+  end
+  plen = get ml_last 3
+  for i ulong plen bound 1024
+    put ml_peer_buf i get ml_chunk i
+  end
+  put ml_peer_cnt 0 div plen 24
+  ret 0
+end
+
+fn ml_pci_read_hex ns ulong dlen ulong sfx view uchar * to long
+  p = ulong 0
+  for i ulong len ml_sys_pci bound 64
+    put ml_pci_path p get ml_sys_pci i
+    p = add p 1
+  end
+  put ml_pci_path p 47
+  p = add p 1
+  for i ulong dlen bound 64
+    put ml_pci_path p get ml_pci_dir add ns i
+    p = add p 1
+  end
+  for i ulong len sfx bound 32
+    put ml_pci_path p get sfx i
+    p = add p 1
+  end
+  fd = fopen ml_pci_path 0 p 0 0
+  if lt fd 0
+    ret -1
+  end
+  n = read int fd ml_pci_val 0 24
+  c = fclose int fd
+  if le n 0
+    ret -1
+  end
+  k = ulong n
+  while gt k 0 bound 32
+    ch = get ml_pci_val sub k 1
+    if or eq ch 10 or eq ch 13 eq ch 32
+      k = sub k 1
+    else
+      break
+    end
+  end
+  ret ml_parse_hex ml_pci_val 0 k
+end
+
+fn ml_probe_local_hailo to ulong
+  dfd = fopen ml_sys_pci 0 len ml_sys_pci 65536 0
+  if lt dfd 0
+    ret 0
+  end
+  best = ulong 0
+  n = getdnts int dfd ml_pci_dir 0 4096
+  while gt n 0 bound 64
+    pos = ulong 0
+    lim = ulong n
+    while lt pos lim bound 512
+      reclen = ml_le16_get ml_pci_dir add pos 16
+      if lt reclen 20
+        break
+      end
+      ns = add pos 19
+      nl = ulong 0
+      while and lt add ns nl lim lt nl 60 bound 64
+        if eq get ml_pci_dir add ns nl 0
+          break
+        end
+        nl = add nl 1
+      end
+      if gt nl 2
+        vid = ml_pci_read_hex ns nl ml_s_vend
+        if eq vid 7776
+          did = ml_pci_read_hex ns nl ml_s_dev
+          if ge did 0
+            tier = ml_classify_hailo ulong vid ulong did
+            if gt tier best
+              best = tier
+            end
+          end
+        end
+      end
+      pos = add pos reclen
+    end
+    n = getdnts int dfd ml_pci_dir 0 4096
+  end
+  c = fclose int dfd
+  if eq best ML_HAILO_10H
+    ret ml_hailo_pack ML_HAILO_10H 8192
+  end
+  if eq best ML_HAILO_8
+    ret ml_hailo_pack ML_HAILO_8 0
+  end
+  ret 0
+end

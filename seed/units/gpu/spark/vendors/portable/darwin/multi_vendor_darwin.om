@@ -1,0 +1,88 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note Directory operations for the Apple Silicon build of multi-vendor-qual.
+note The common classifier still reads a Linux device tree under --root.
+text nq_op "opendir"
+text nq_rd "readdir"
+text nq_cl "closedir"
+text nq_ac "access"
+text nq_cp "strlcpy"
+global nq_sys ulong 5
+global nq_rg uchar 128
+global nq_sym uchar 64
+
+fn nq_reg off ulong v ulong to void
+  for i ulong 8
+    put nq_rg add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn nq_resolve name view uchar * to ulong
+  if ge len name len nq_sym
+    ret 0
+  end
+  for i ulong len name bound 64
+    put nq_sym i get name i
+  end
+  put nq_sym len name 0
+  nq_reg 0 18446744073709551614
+  nq_reg 8 ulong libptr nq_sym 0 64
+  ret ulong libcall ulong libfn 1 nq_rg 0 128
+end
+
+fn nq_os_init to bool
+  put nq_sys 0 nq_resolve nq_op
+  put nq_sys 1 nq_resolve nq_rd
+  put nq_sys 2 nq_resolve nq_cl
+  put nq_sys 3 nq_resolve nq_ac
+  put nq_sys 4 nq_resolve nq_cp
+  for i ulong 5
+    if eq get nq_sys i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn nq_open plen ulong to long
+  if ge plen len nq_path
+    ret neg long 1
+  end
+  put nq_path plen 0
+  nq_reg 0 ulong libptr nq_path 0 4096
+  stream = libcall get nq_sys 0 nq_rg 0 128
+  if eq stream 0
+    ret neg long 1
+  end
+  ret stream
+end
+
+fn nq_next stream long to ulong
+  nq_reg 0 ulong stream
+  entry = ulong libcall get nq_sys 1 nq_rg 0 128
+  if eq entry 0
+    ret 0
+  end
+  note On Darwin arm64 struct dirent has two 64-bit and two 16-bit fields,
+  note followed by the type byte. Copy d_name before the next readdir.
+  note strlcpy returns the full length so a long name cannot match a prefix.
+  nq_reg 0 ulong libptr nq_bdf 0 65
+  nq_reg 8 add entry 21
+  nq_reg 16 65
+  ret ulong libcall get nq_sys 4 nq_rg 0 128
+end
+
+fn nq_close stream long to void
+  nq_reg 0 ulong stream
+  r = libcall get nq_sys 2 nq_rg 0 128
+end
+
+fn nq_present plen ulong to bool
+  if ge plen len nq_path
+    ret false
+  end
+  put nq_path plen 0
+  nq_reg 0 ulong libptr nq_path 0 4096
+  nq_reg 8 0
+  ret eq int libcall get nq_sys 3 nq_rg 0 128 0
+end

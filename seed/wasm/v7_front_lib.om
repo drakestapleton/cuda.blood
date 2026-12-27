@@ -1,0 +1,2935 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/wasm/v7_front_lib.om: Pure Seeded OM-2 Rung-6 OSC1IR v7 Frontend Library.
+note Library unit for Unified Rung-6 omc (no om2 header, no fn main; w7_/W7_ prefix, u_* locals).
+note Lowers Pure-OM-2 source with `global <name> <scalar_type> <count>`, `text <name> "..."`,
+note `const`, and 1..63 byte function/region export names directly to OSC1IR v7 binary bytes
+note (regions class=0/2, RLOAD op 30, RSTORE op 31, BITCAST op 32) feeding seed/wasm/irwasm_lib.om.
+note Zero recursion (iterative prefix-expr & CFG stacks); passes omega-inspector scan --strict CLEAN.
+
+const W7_MAX_IN ulong 4194304
+const W7_MAX_OUT ulong 8388608
+const W7_MAX_REGIONS ulong 1024
+const W7_MAX_CONSTS ulong 256
+const W7_MAX_FUNCS ulong 32
+const W7_MAX_VREGS ulong 480
+const W7_MAX_LOCALS ulong 128
+const W7_MAX_BLOCKS ulong 512
+const W7_MAX_INSNS ulong 4096
+const W7_MAX_COUNT ulong 16777216
+const W7_NONE ulong 65535
+
+note OSC1IR type tags (spec/one-layer-format.md)
+const W7_T_VOID ulong 0
+const W7_T_BOOL ulong 1
+const W7_T_U8 ulong 2
+const W7_T_U16 ulong 3
+const W7_T_U32 ulong 4
+const W7_T_U64 ulong 5
+const W7_T_I8 ulong 6
+const W7_T_I16 ulong 7
+const W7_T_I32 ulong 8
+const W7_T_I64 ulong 9
+const W7_T_F32 ulong 13
+const W7_T_F64 ulong 14
+
+note Expression frame op kinds
+const W7_EF_BIN ulong 1
+const W7_EF_UN ulong 2
+const W7_EF_CMP ulong 3
+const W7_EF_CAST ulong 4
+const W7_EF_BITCAST ulong 5
+const W7_EF_GET ulong 6
+const W7_EF_CALL ulong 7
+const W7_EF_ROT ulong 8
+
+note Control-flow frame kinds
+const W7_CF_IF ulong 1
+const W7_CF_WHILE ulong 2
+const W7_CF_FOR ulong 3
+
+global w7_in uchar *
+global w7_in_len ulong 1
+global w7_out uchar *
+global w7_out_len ulong 1
+global w7_fbuf uchar *
+global w7_fbuf_len ulong 1
+global w7_rg_init uchar *
+global w7_rg_init_len ulong 1
+
+note w7_st slots:
+note  0 err_code, 1 err_line, 2 cur_pos, 3 cur_line, 4 line_end,
+note  5 tok_off, 6 tok_len, 7 tok_kind (0=eof/eol,1=ident,2=num,3=str,4=lparen,5=rparen,6=eq)
+note  8 nregions, 9 nconsts, 10 nfuncs, 11 v7_used,
+note 12 cur_fn, 13 nvregs, 14 nlocals, 15 nblocks, 16 ninsns,
+note 17 cur_blk, 18 cur_term, 19 cf_sp, 20 scope_depth,
+note 21 expr_vr, 22 expr_ty, 23 expr_bare, 24 expr_lit,
+note 25 num_val, 26 num_neg, 27 num_hex, 28 es_sp, 29 str_len
+global w7_st ulong 32
+
+note String pool for names (regions, consts, funcs, locals)
+global w7_sp uchar 65536
+global w7_sp_len ulong 1
+
+note Region table (up to 1024)
+global w7_rg_noff ulong 1024
+global w7_rg_nlen ulong 1024
+global w7_rg_tag ulong 1024
+global w7_rg_cls ulong 1024
+global w7_rg_cnt ulong 1024
+global w7_rg_ioff ulong 1024
+global w7_rg_ilen ulong 1024
+
+note Const table (up to 256)
+global w7_cn_noff ulong 256
+global w7_cn_nlen ulong 256
+global w7_cn_tag ulong 256
+global w7_cn_val ulong 256
+
+note Function table (up to 32)
+global w7_fn_noff ulong 32
+global w7_fn_nlen ulong 32
+global w7_fn_np ulong 32
+global w7_fn_ret ulong 32
+global w7_fn_pt ulong 192
+global w7_fn_boff ulong 32
+global w7_fn_bend ulong 32
+global w7_fn_line ulong 32
+
+note Current function vregs & temp pools
+global w7_vr_tag ulong 480
+global w7_tp_vr ulong 256
+global w7_tp_sp ulong 16
+
+note Current function locals (up to 128)
+global w7_lv_noff ulong 128
+global w7_lv_nlen ulong 128
+global w7_lv_vr ulong 128
+global w7_lv_tag ulong 128
+global w7_lv_dep ulong 128
+
+note Current function blocks (up to 512)
+global w7_bk_head ulong 512
+global w7_bk_tail ulong 512
+global w7_bk_cnt ulong 512
+
+note Current function instructions (up to 4096)
+global w7_in_op ulong 4096
+global w7_in_sub ulong 4096
+global w7_in_dst ulong 4096
+global w7_in_a0 ulong 4096
+global w7_in_a1 ulong 4096
+global w7_in_imm ulong 4096
+global w7_in_na ulong 4096
+global w7_in_args ulong 24576
+global w7_in_next ulong 4096
+
+note Control-flow stack (up to 64)
+global w7_cs_kind ulong 64
+global w7_cs_b0 ulong 64
+global w7_cs_b1 ulong 64
+global w7_cs_b2 ulong 64
+global w7_cs_v0 ulong 64
+global w7_cs_v1 ulong 64
+global w7_cs_fl ulong 64
+global w7_cs_dep ulong 64
+
+note Iterative expression stack (up to 64 frames, 6 arg slots each)
+global w7_es_op ulong 64
+global w7_es_sub ulong 64
+global w7_es_need ulong 64
+global w7_es_have ulong 64
+global w7_es_exp ulong 64
+global w7_es_aux ulong 64
+global w7_es_vr ulong 384
+global w7_es_ty ulong 384
+global w7_es_bare ulong 384
+global w7_es_lit ulong 384
+global w7_es_neg ulong 384
+
+note Scratch string buffer for decoded text literals (up to 16384 bytes)
+global w7_sbuf uchar 16384
+
+text w7_e_pfx "omc: line "
+text w7_e_mid ": error "
+text w7_e_nl "\n"
+text w7_t_om2 "om2"
+text w7_t_target "target"
+text w7_t_wasm "wasm"
+text w7_t_note "note"
+text w7_t_global "global"
+text w7_t_text "text"
+text w7_t_const "const"
+text w7_t_fn "fn"
+text w7_t_to "to"
+text w7_t_end "end"
+text w7_t_void "void"
+text w7_t_bool "bool"
+text w7_t_uchar "uchar"
+text w7_t_u8 "u8"
+text w7_t_ushort "ushort"
+text w7_t_u16 "u16"
+text w7_t_uint "uint"
+text w7_t_u32 "u32"
+text w7_t_ulong "ulong"
+text w7_t_u64 "u64"
+text w7_t_byte "byte"
+text w7_t_i8 "i8"
+text w7_t_short "short"
+text w7_t_i16 "i16"
+text w7_t_int "int"
+text w7_t_i32 "i32"
+text w7_t_long "long"
+text w7_t_i64 "i64"
+text w7_t_f32 "f32"
+text w7_t_f64 "f64"
+text w7_t_if "if"
+text w7_t_else "else"
+text w7_t_while "while"
+text w7_t_for "for"
+text w7_t_bound "bound"
+text w7_t_break "break"
+text w7_t_continue "continue"
+text w7_t_ret "ret"
+text w7_t_trap "trap"
+text w7_t_put "put"
+text w7_t_get "get"
+text w7_t_len "len"
+text w7_t_true "true"
+text w7_t_false "false"
+text w7_t_add "add"
+text w7_t_sub "sub"
+text w7_t_mul "mul"
+text w7_t_div "div"
+text w7_t_rem "rem"
+text w7_t_and "and"
+text w7_t_or "or"
+text w7_t_xor "xor"
+text w7_t_shl "shl"
+text w7_t_shr "shr"
+text w7_t_rotr "rotr"
+text w7_t_rotl "rotl"
+text w7_t_neg "neg"
+text w7_t_not "not"
+text w7_t_eq "eq"
+text w7_t_ne "ne"
+text w7_t_lt "lt"
+text w7_t_le "le"
+text w7_t_gt "gt"
+text w7_t_ge "ge"
+text w7_t_bitcast "bitcast"
+text w7_t_memory "memory"
+text w7_t_regpfx "region."
+text w7_t_debug "debug"
+text w7_t_release "release"
+
+note ---- Dynamic buffer helpers ---------------------------------------------------------------
+
+fn w7_ens_in u_need ulong to void
+  u_cur = len w7_in
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge w7_in u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn w7_ens_out u_need ulong to void
+  u_cur = len w7_out
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge w7_out u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn w7_ens_fbuf u_need ulong to void
+  u_cur = len w7_fbuf
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge w7_fbuf u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn w7_ens_rinit u_need ulong to void
+  u_cur = len w7_rg_init
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge w7_rg_init u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+note ---- Diagnostics (fail closed, empty w7_out) ----------------------------------------------
+
+fn w7_write_u64 u_fd int u_v ulong to void
+  u_buf = new uchar 24 0
+  if eq u_v 0
+    put u_buf 0 48
+    u_w0 = write u_fd u_buf 0 1
+    ret
+  end
+  u_n = ulong 0
+  u_x = u_v
+  while gt u_x 0 bound 24
+    u_d = rem u_x 10
+    put u_buf u_n uchar add 48 u_d
+    u_x = div u_x 10
+    u_n = add u_n 1
+  end
+  u_i = ulong 0
+  while lt u_i div u_n 2 bound 12
+    u_j = sub sub u_n 1 u_i
+    u_t = get u_buf u_i
+    put u_buf u_i get u_buf u_j
+    put u_buf u_j u_t
+    u_i = add u_i 1
+  end
+  u_w1 = write u_fd u_buf 0 u_n
+end
+
+fn w7_fail u_code ulong to void
+  if ne get w7_st 0 0
+    ret
+  end
+  put w7_st 0 u_code
+  put w7_st 1 get w7_st 3
+  put w7_out_len 0 0
+  u_w0 = write 2 w7_e_pfx 0 len w7_e_pfx
+  w7_write_u64 2 get w7_st 3
+  u_w1 = write 2 w7_e_mid 0 len w7_e_mid
+  w7_write_u64 2 u_code
+  u_w2 = write 2 w7_e_nl 0 len w7_e_nl
+end
+
+note ---- Low-level byte & string helpers ------------------------------------------------------
+
+fn w7_is_ws u_c uchar to bool
+  ret or eq u_c 32 or eq u_c 9 eq u_c 13
+end
+
+fn w7_is_digit u_c uchar to bool
+  ret and ge u_c 48 le u_c 57
+end
+
+fn w7_is_hex u_c uchar to bool
+  if and ge u_c 48 le u_c 57
+    ret true
+  end
+  ret and ge u_c 97 le u_c 102
+end
+
+fn w7_hex_val u_c uchar to ulong
+  if and ge u_c 48 le u_c 57
+    ret sub ulong u_c 48
+  end
+  ret add 10 sub ulong u_c 97
+end
+
+fn w7_tok_eq u_s view uchar * to bool
+  u_tl = get w7_st 6
+  if ne u_tl len u_s
+    ret false
+  end
+  u_to = get w7_st 5
+  for u_i ulong u_tl bound 64
+    if ne get w7_in add u_to u_i get u_s u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn w7_in_eq_sp u_off ulong u_n ulong u_soff ulong u_sn ulong to bool
+  if ne u_n u_sn
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    if ne get w7_in add u_off u_i get w7_sp add u_soff u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn w7_sp_intern u_off ulong u_n ulong to ulong
+  u_p = get w7_sp_len 0
+  if gt add u_p u_n 65536
+    w7_fail 14
+    ret 0
+  end
+  for u_i ulong u_n bound 64
+    put w7_sp add u_p u_i get w7_in add u_off u_i
+  end
+  put w7_sp_len 0 add u_p u_n
+  ret u_p
+end
+
+note ---- Type utilities -----------------------------------------------------------------------
+
+fn w7_type_width u_t ulong to ulong
+  if eq u_t W7_T_BOOL
+    ret 1
+  end
+  if or eq u_t W7_T_U8 eq u_t W7_T_I8
+    ret 8
+  end
+  if or eq u_t W7_T_U16 eq u_t W7_T_I16
+    ret 16
+  end
+  if or or eq u_t W7_T_U32 eq u_t W7_T_I32 eq u_t W7_T_F32
+    ret 32
+  end
+  ret 64
+end
+
+fn w7_is_int u_t ulong to bool
+  ret and ge u_t W7_T_U8 le u_t W7_T_I64
+end
+
+fn w7_is_signed u_t ulong to bool
+  ret and ge u_t W7_T_I8 le u_t W7_T_I64
+end
+
+fn w7_is_unsigned u_t ulong to bool
+  ret and ge u_t W7_T_U8 le u_t W7_T_U64
+end
+
+fn w7_is_flt u_t ulong to bool
+  ret or eq u_t W7_T_F32 eq u_t W7_T_F64
+end
+
+fn w7_mask u_t ulong to ulong
+  u_w = w7_type_width u_t
+  if eq u_w 64
+    ret 18446744073709551615
+  end
+  ret sub shl ulong 1 u_w 1
+end
+
+fn w7_canon u_v ulong u_t ulong to ulong
+  u_w = w7_type_width u_t
+  if eq u_w 64
+    ret u_v
+  end
+  u_m = w7_mask u_t
+  u_v = and u_v u_m
+  if w7_is_signed u_t
+    u_s = shl ulong 1 sub u_w 1
+    u_v = sub xor u_v u_s u_s
+  end
+  ret u_v
+end
+
+fn w7_check_lit_range u_v ulong u_neg ulong u_t ulong to bool
+  if not w7_is_int u_t
+    ret false
+  end
+  u_w = w7_type_width u_t
+  if w7_is_unsigned u_t
+    if ne u_neg 0
+      ret false
+    end
+    if eq u_w 64
+      ret true
+    end
+    ret le u_v w7_mask u_t
+  end
+  u_lim = shl ulong 1 sub u_w 1
+  if eq u_neg 0
+    ret lt u_v u_lim
+  end
+  ret le u_v u_lim
+end
+
+fn w7_lit_bits u_v ulong u_neg ulong u_t ulong to ulong
+  u_raw = u_v
+  if ne u_neg 0
+    u_raw = sub ulong 0 u_v
+  end
+  ret w7_canon u_raw u_t
+end
+
+fn w7_parse_type_tok to ulong
+  if w7_tok_eq w7_t_bool
+    ret W7_T_BOOL
+  end
+  if or w7_tok_eq w7_t_uchar w7_tok_eq w7_t_u8
+    ret W7_T_U8
+  end
+  if or w7_tok_eq w7_t_ushort w7_tok_eq w7_t_u16
+    ret W7_T_U16
+  end
+  if or w7_tok_eq w7_t_uint w7_tok_eq w7_t_u32
+    ret W7_T_U32
+  end
+  if or w7_tok_eq w7_t_ulong w7_tok_eq w7_t_u64
+    ret W7_T_U64
+  end
+  if or w7_tok_eq w7_t_byte w7_tok_eq w7_t_i8
+    ret W7_T_I8
+  end
+  if or w7_tok_eq w7_t_short w7_tok_eq w7_t_i16
+    ret W7_T_I16
+  end
+  if or w7_tok_eq w7_t_int w7_tok_eq w7_t_i32
+    ret W7_T_I32
+  end
+  if or w7_tok_eq w7_t_long w7_tok_eq w7_t_i64
+    ret W7_T_I64
+  end
+  if w7_tok_eq w7_t_f32
+    ret W7_T_F32
+  end
+  if w7_tok_eq w7_t_f64
+    ret W7_T_F64
+  end
+  ret W7_NONE
+end
+
+note ---- Lexer (line-oriented, zero recursion) ------------------------------------------------
+
+fn w7_set_line u_pos ulong to void
+  u_n = get w7_in_len 0
+  u_e = u_pos
+  while lt u_e u_n bound 16384
+    if eq get w7_in u_e 10
+      break
+    end
+    u_e = add u_e 1
+  end
+  put w7_st 2 u_pos
+  put w7_st 4 u_e
+end
+
+fn w7_next_line_pos to ulong
+  u_e = get w7_st 4
+  u_n = get w7_in_len 0
+  if lt u_e u_n
+    ret add u_e 1
+  end
+  ret u_n
+end
+
+fn w7_parse_num_tok u_off ulong u_len ulong to void
+  put w7_st 25 0
+  put w7_st 26 0
+  put w7_st 27 0
+  if eq u_len 0
+    w7_fail 6
+    ret
+  end
+  u_i = ulong 0
+  if eq get w7_in u_off 45
+    put w7_st 26 1
+    u_i = ulong 1
+    if ge u_i u_len
+      w7_fail 6
+      ret
+    end
+  end
+  u_hex = false
+  if lt add u_i 1 u_len
+    if eq get w7_in add u_off u_i 48
+      if eq get w7_in add add u_off u_i 1 120
+        u_hex = true
+      end
+    end
+  end
+  if u_hex
+    if ne get w7_st 26 0
+      w7_fail 6
+      ret
+    end
+    put w7_st 27 1
+    u_i = add u_i 2
+    if ge u_i u_len
+      w7_fail 6
+      ret
+    end
+    u_val = ulong 0
+    while lt u_i u_len bound 64
+      u_ch = get w7_in add u_off u_i
+      if not w7_is_hex u_ch
+        w7_fail 6
+        ret
+      end
+      if gt u_val 1152921504606846975
+        w7_fail 8
+        ret
+      end
+      u_val = or shl u_val 4 w7_hex_val u_ch
+      u_i = add u_i 1
+    end
+    put w7_st 25 u_val
+    ret
+  end
+  u_v = ulong 0
+  while lt u_i u_len bound 64
+    u_ch2 = get w7_in add u_off u_i
+    if not w7_is_digit u_ch2
+      w7_fail 6
+      ret
+    end
+    u_d = sub ulong u_ch2 48
+    if gt u_v 1844674407370955161
+      w7_fail 8
+      ret
+    end
+    if eq u_v 1844674407370955161
+      if gt u_d 5
+        w7_fail 8
+        ret
+      end
+    end
+    u_v = add mul u_v 10 u_d
+    u_i = add u_i 1
+  end
+  put w7_st 25 u_v
+end
+
+fn w7_lex_str u_p ulong u_le ulong to ulong
+  u_q = add u_p 1
+  u_sl = ulong 0
+  while lt u_q u_le bound 16384
+    u_c = get w7_in u_q
+    if eq u_c 34
+      put w7_st 29 u_sl
+      ret add u_q 1
+    end
+    if eq u_c 92
+      u_q = add u_q 1
+      if ge u_q u_le
+        w7_fail 22
+        ret u_le
+      end
+      u_e = get w7_in u_q
+      u_out = uchar 0
+      if eq u_e 110
+        u_out = uchar 10
+      else
+        if eq u_e 116
+          u_out = uchar 9
+        else
+          if eq u_e 92
+            u_out = uchar 92
+          else
+            if eq u_e 34
+              u_out = uchar 34
+            else
+              w7_fail 22
+              ret u_le
+            end
+          end
+        end
+      end
+      if ge u_sl 16384
+        w7_fail 14
+        ret u_le
+      end
+      put w7_sbuf u_sl u_out
+      u_sl = add u_sl 1
+      u_q = add u_q 1
+    else
+      if ge u_sl 16384
+        w7_fail 14
+        ret u_le
+      end
+      put w7_sbuf u_sl u_c
+      u_sl = add u_sl 1
+      u_q = add u_q 1
+    end
+  end
+  w7_fail 22
+  ret u_le
+end
+
+fn w7_next_tok to ulong
+  u_p = get w7_st 2
+  u_le = get w7_st 4
+  while lt u_p u_le bound 16384
+    if not w7_is_ws get w7_in u_p
+      break
+    end
+    u_p = add u_p 1
+  end
+  if ge u_p u_le
+    put w7_st 2 u_p
+    put w7_st 5 u_p
+    put w7_st 6 0
+    put w7_st 7 0
+    ret 0
+  end
+  u_c = get w7_in u_p
+  if eq u_c 40
+    put w7_st 2 add u_p 1
+    put w7_st 5 u_p
+    put w7_st 6 1
+    put w7_st 7 4
+    ret 4
+  end
+  if eq u_c 41
+    put w7_st 2 add u_p 1
+    put w7_st 5 u_p
+    put w7_st 6 1
+    put w7_st 7 5
+    ret 5
+  end
+  if eq u_c 34
+    u_np = w7_lex_str u_p u_le
+    put w7_st 2 u_np
+    put w7_st 5 u_p
+    put w7_st 6 sub u_np u_p
+    put w7_st 7 3
+    ret 3
+  end
+  u_s = u_p
+  while lt u_p u_le bound 16384
+    u_ch = get w7_in u_p
+    if or w7_is_ws u_ch or eq u_ch 40 eq u_ch 41
+      break
+    end
+    u_p = add u_p 1
+  end
+  u_tl = sub u_p u_s
+  put w7_st 2 u_p
+  put w7_st 5 u_s
+  put w7_st 6 u_tl
+  if and eq u_tl 1 eq u_c 61
+    put w7_st 7 6
+    ret 6
+  end
+  if or w7_is_digit u_c eq u_c 45
+    put w7_st 7 2
+    ret 2
+  end
+  put w7_st 7 1
+  ret 1
+end
+
+fn w7_expect_eol to void
+  if ne get w7_st 0 0
+    ret
+  end
+  u_k = w7_next_tok
+  if ne u_k 0
+    w7_fail 5
+  end
+end
+
+fn w7_valid_name u_off ulong u_n ulong u_forbid_dot bool to bool
+  if or eq u_n 0 gt u_n 63
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    u_c = get w7_in add u_off u_i
+    if or eq u_c 0 ge u_c 128
+      ret false
+    end
+    if and u_forbid_dot eq u_c 46
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Symbol table lookups -----------------------------------------------------------------
+
+fn w7_find_region u_off ulong u_n ulong to ulong
+  u_nr = get w7_st 8
+  for u_i ulong u_nr bound 1024
+    if w7_in_eq_sp u_off u_n get w7_rg_noff u_i get w7_rg_nlen u_i
+      ret u_i
+    end
+  end
+  ret W7_NONE
+end
+
+fn w7_find_const u_off ulong u_n ulong to ulong
+  u_nc = get w7_st 9
+  for u_i ulong u_nc bound 256
+    if w7_in_eq_sp u_off u_n get w7_cn_noff u_i get w7_cn_nlen u_i
+      ret u_i
+    end
+  end
+  ret W7_NONE
+end
+
+fn w7_find_fn u_off ulong u_n ulong to ulong
+  u_nf = get w7_st 10
+  for u_i ulong u_nf bound 32
+    if w7_in_eq_sp u_off u_n get w7_fn_noff u_i get w7_fn_nlen u_i
+      ret u_i
+    end
+  end
+  ret W7_NONE
+end
+
+fn w7_find_local u_off ulong u_n ulong to ulong
+  u_nl = get w7_st 14
+  for u_i ulong u_nl bound 128
+    if w7_in_eq_sp u_off u_n get w7_lv_noff u_i get w7_lv_nlen u_i
+      ret u_i
+    end
+  end
+  ret W7_NONE
+end
+
+fn w7_is_reserved_tok to bool
+  if ne w7_parse_type_tok W7_NONE
+    ret true
+  end
+  if or w7_tok_eq w7_t_void or w7_tok_eq w7_t_fn or w7_tok_eq w7_t_to w7_tok_eq w7_t_end
+    ret true
+  end
+  if or w7_tok_eq w7_t_global or w7_tok_eq w7_t_text or w7_tok_eq w7_t_const w7_tok_eq w7_t_note
+    ret true
+  end
+  if or w7_tok_eq w7_t_if or w7_tok_eq w7_t_else or w7_tok_eq w7_t_while w7_tok_eq w7_t_for
+    ret true
+  end
+  if or w7_tok_eq w7_t_bound or w7_tok_eq w7_t_break or w7_tok_eq w7_t_continue w7_tok_eq w7_t_ret
+    ret true
+  end
+  if or w7_tok_eq w7_t_trap or w7_tok_eq w7_t_put or w7_tok_eq w7_t_get w7_tok_eq w7_t_len
+    ret true
+  end
+  if or w7_tok_eq w7_t_true or w7_tok_eq w7_t_false w7_tok_eq w7_t_bitcast
+    ret true
+  end
+  ret false
+end
+
+note ---- Fast v7 feature detector (keeps v1 scalar path 100% byte-identical) ------------------
+
+fn w7_needs_v7 to bool
+  u_n = get w7_in_len 0
+  if eq u_n 0
+    ret false
+  end
+  put w7_st 0 0
+  put w7_st 3 0
+  u_pos = ulong 0
+  while lt u_pos u_n bound 524288
+    put w7_st 3 add get w7_st 3 1
+    w7_set_line u_pos
+    u_k = w7_next_tok
+    if eq u_k 1
+      if or w7_tok_eq w7_t_global w7_tok_eq w7_t_text
+        ret true
+      end
+      if w7_tok_eq w7_t_fn
+        u_k2 = w7_next_tok
+        if eq u_k2 1
+          if gt get w7_st 6 8
+            ret true
+          end
+        end
+      end
+      if w7_tok_eq w7_t_const
+        u_k3 = w7_next_tok
+        if eq u_k3 1
+          if gt get w7_st 6 8
+            ret true
+          end
+        end
+      end
+    end
+    u_pos = w7_next_line_pos
+  end
+  ret false
+end
+
+note ---- IR builder primitives (vregs, blocks, instructions) ----------------------------------
+
+fn w7_alloc_vr u_tag ulong to ulong
+  u_nv = get w7_st 13
+  if ge u_nv W7_MAX_VREGS
+    w7_fail 14
+    ret 0
+  end
+  put w7_vr_tag u_nv u_tag
+  put w7_st 13 add u_nv 1
+  if w7_is_flt u_tag
+    put w7_st 11 1
+  end
+  ret u_nv
+end
+
+fn w7_reset_temps to void
+  for u_i ulong 16
+    put w7_tp_sp u_i 0
+  end
+end
+
+fn w7_alloc_tmp u_tag ulong to ulong
+  if ge u_tag 15
+    w7_fail 7
+    ret 0
+  end
+  u_sp = get w7_tp_sp u_tag
+  if lt u_sp 16
+    u_slot = add mul u_tag 16 u_sp
+    u_vr = get w7_tp_vr u_slot
+    if eq u_vr 0
+      u_vr = w7_alloc_vr u_tag
+      put w7_tp_vr u_slot add u_vr 1
+    else
+      u_vr = sub u_vr 1
+    end
+    put w7_tp_sp u_tag add u_sp 1
+    ret u_vr
+  end
+  ret w7_alloc_vr u_tag
+end
+
+fn w7_new_blk to ulong
+  u_nb = get w7_st 15
+  if ge u_nb W7_MAX_BLOCKS
+    w7_fail 14
+    ret 0
+  end
+  put w7_bk_head u_nb W7_NONE
+  put w7_bk_tail u_nb W7_NONE
+  put w7_bk_cnt u_nb 0
+  put w7_st 15 add u_nb 1
+  ret u_nb
+end
+
+fn w7_append_ins u_op ulong u_sub ulong u_dst ulong u_a0 ulong u_a1 ulong u_imm ulong to ulong
+  if ne get w7_st 0 0
+    ret 0
+  end
+  u_ni = get w7_st 16
+  if ge u_ni W7_MAX_INSNS
+    w7_fail 14
+    ret 0
+  end
+  u_b = get w7_st 17
+  put w7_in_op u_ni u_op
+  put w7_in_sub u_ni u_sub
+  put w7_in_dst u_ni u_dst
+  put w7_in_a0 u_ni u_a0
+  put w7_in_a1 u_ni u_a1
+  put w7_in_imm u_ni u_imm
+  put w7_in_na u_ni 0
+  put w7_in_next u_ni W7_NONE
+  if eq get w7_bk_head u_b W7_NONE
+    put w7_bk_head u_b u_ni
+  else
+    put w7_in_next get w7_bk_tail u_b u_ni
+  end
+  put w7_bk_tail u_b u_ni
+  put w7_bk_cnt u_b add get w7_bk_cnt u_b 1
+  put w7_st 16 add u_ni 1
+  if ge u_op 30
+    put w7_st 11 1
+  end
+  ret u_ni
+end
+
+fn w7_emit_const u_tag ulong u_val ulong to ulong
+  u_vr = w7_alloc_tmp u_tag
+  u_c = w7_canon u_val u_tag
+  u_ix = w7_append_ins 1 0 u_vr W7_NONE W7_NONE u_c
+  ret u_vr
+end
+
+fn w7_emit_trap_term u_code ulong to void
+  u_ix = w7_append_ins 12 0 W7_NONE W7_NONE W7_NONE u_code
+  u_rt = get w7_fn_ret get w7_st 12
+  if eq u_rt W7_T_VOID
+    u_ix2 = w7_append_ins 15 0 W7_NONE W7_NONE W7_NONE 0
+  else
+    u_z = w7_emit_const u_rt 0
+    u_ix3 = w7_append_ins 15 0 W7_NONE u_z W7_NONE 0
+  end
+end
+
+note ---- Pass 1: Scan top-level declarations (const, global, text, fn) ------------------------
+
+fn w7_parse_count_tok to ulong
+  u_k = w7_next_tok
+  if eq u_k 2
+    w7_parse_num_tok get w7_st 5 get w7_st 6
+    if ne get w7_st 0 0
+      ret 0
+    end
+    if ne get w7_st 26 0
+      w7_fail 8
+      ret 0
+    end
+    ret get w7_st 25
+  end
+  if eq u_k 1
+    u_ci = w7_find_const get w7_st 5 get w7_st 6
+    if eq u_ci W7_NONE
+      w7_fail 3
+      ret 0
+    end
+    u_ct = get w7_cn_tag u_ci
+    if not w7_is_int u_ct
+      w7_fail 7
+      ret 0
+    end
+    u_cv = get w7_cn_val u_ci
+    if w7_is_signed u_ct
+      if ge u_cv 9223372036854775808
+        w7_fail 8
+        ret 0
+      end
+    end
+    ret u_cv
+  end
+  w7_fail 16
+  ret 0
+end
+
+fn w7_p1_global to void
+  u_k = w7_next_tok
+  if ne u_k 1
+    w7_fail 16
+    ret
+  end
+  u_no = get w7_st 5
+  u_nl = get w7_st 6
+  if not w7_valid_name u_no u_nl true
+    w7_fail 13
+    ret
+  end
+  if w7_is_reserved_tok
+    w7_fail 16
+    ret
+  end
+  if or ne w7_find_region u_no u_nl W7_NONE or ne w7_find_const u_no u_nl W7_NONE ne w7_find_fn u_no u_nl W7_NONE
+    w7_fail 10
+    ret
+  end
+  u_kt = w7_next_tok
+  if ne u_kt 1
+    w7_fail 16
+    ret
+  end
+  u_tag = w7_parse_type_tok
+  if not or w7_is_int u_tag w7_is_flt u_tag
+    w7_fail 7
+    ret
+  end
+  u_cnt = w7_parse_count_tok
+  if ne get w7_st 0 0
+    ret
+  end
+  if or eq u_cnt 0 gt u_cnt W7_MAX_COUNT
+    w7_fail 23
+    ret
+  end
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_nr = get w7_st 8
+  if ge u_nr W7_MAX_REGIONS
+    w7_fail 14
+    ret
+  end
+  u_sp = w7_sp_intern u_no u_nl
+  if ne get w7_st 0 0
+    ret
+  end
+  put w7_rg_noff u_nr u_sp
+  put w7_rg_nlen u_nr u_nl
+  put w7_rg_tag u_nr u_tag
+  put w7_rg_cls u_nr 0
+  put w7_rg_cnt u_nr u_cnt
+  put w7_rg_ioff u_nr 0
+  put w7_rg_ilen u_nr 0
+  put w7_st 8 add u_nr 1
+  put w7_st 11 1
+end
+
+fn w7_p1_text to void
+  u_k = w7_next_tok
+  if ne u_k 1
+    w7_fail 16
+    ret
+  end
+  u_no = get w7_st 5
+  u_nl = get w7_st 6
+  if not w7_valid_name u_no u_nl true
+    w7_fail 13
+    ret
+  end
+  if w7_is_reserved_tok
+    w7_fail 16
+    ret
+  end
+  if or ne w7_find_region u_no u_nl W7_NONE or ne w7_find_const u_no u_nl W7_NONE ne w7_find_fn u_no u_nl W7_NONE
+    w7_fail 10
+    ret
+  end
+  u_ks = w7_next_tok
+  if ne u_ks 3
+    w7_fail 22
+    ret
+  end
+  if ne get w7_st 0 0
+    ret
+  end
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_nr = get w7_st 8
+  if ge u_nr W7_MAX_REGIONS
+    w7_fail 14
+    ret
+  end
+  u_sp = w7_sp_intern u_no u_nl
+  if ne get w7_st 0 0
+    ret
+  end
+  u_sl = get w7_st 29
+  u_io = get w7_rg_init_len 0
+  w7_ens_rinit add u_io u_sl
+  for u_i ulong u_sl bound 16384
+    put w7_rg_init add u_io u_i get w7_sbuf u_i
+  end
+  put w7_rg_init_len 0 add u_io u_sl
+  put w7_rg_noff u_nr u_sp
+  put w7_rg_nlen u_nr u_nl
+  put w7_rg_tag u_nr W7_T_U8
+  put w7_rg_cls u_nr 2
+  put w7_rg_cnt u_nr u_sl
+  put w7_rg_ioff u_nr u_io
+  put w7_rg_ilen u_nr u_sl
+  put w7_st 8 add u_nr 1
+  put w7_st 11 1
+end
+
+fn w7_p1_const to void
+  u_k = w7_next_tok
+  if ne u_k 1
+    w7_fail 16
+    ret
+  end
+  u_no = get w7_st 5
+  u_nl = get w7_st 6
+  if not w7_valid_name u_no u_nl false
+    w7_fail 13
+    ret
+  end
+  if w7_is_reserved_tok
+    w7_fail 16
+    ret
+  end
+  if or ne w7_find_region u_no u_nl W7_NONE or ne w7_find_const u_no u_nl W7_NONE ne w7_find_fn u_no u_nl W7_NONE
+    w7_fail 10
+    ret
+  end
+  u_kt = w7_next_tok
+  if ne u_kt 1
+    w7_fail 16
+    ret
+  end
+  u_tag = w7_parse_type_tok
+  if not w7_is_int u_tag
+    w7_fail 7
+    ret
+  end
+  u_kv = w7_next_tok
+  if ne u_kv 2
+    w7_fail 6
+    ret
+  end
+  w7_parse_num_tok get w7_st 5 get w7_st 6
+  if ne get w7_st 0 0
+    ret
+  end
+  if not w7_check_lit_range get w7_st 25 get w7_st 26 u_tag
+    w7_fail 8
+    ret
+  end
+  u_bits = w7_lit_bits get w7_st 25 get w7_st 26 u_tag
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_nc = get w7_st 9
+  if ge u_nc W7_MAX_CONSTS
+    w7_fail 14
+    ret
+  end
+  u_sp = w7_sp_intern u_no u_nl
+  if ne get w7_st 0 0
+    ret
+  end
+  put w7_cn_noff u_nc u_sp
+  put w7_cn_nlen u_nc u_nl
+  put w7_cn_tag u_nc u_tag
+  put w7_cn_val u_nc u_bits
+  put w7_st 9 add u_nc 1
+end
+
+fn w7_p1_fn_skip u_nf ulong to ulong
+  u_depth = ulong 1
+  u_pos = w7_next_line_pos
+  u_n = get w7_in_len 0
+  while lt u_pos u_n bound 524288
+    put w7_st 3 add get w7_st 3 1
+    w7_set_line u_pos
+    if eq w7_next_tok 1
+      if or w7_tok_eq w7_t_if or w7_tok_eq w7_t_while w7_tok_eq w7_t_for
+        u_depth = add u_depth 1
+      else
+        if w7_tok_eq w7_t_end
+          u_depth = sub u_depth 1
+          if eq u_depth 0
+            u_nxt = w7_next_line_pos
+            put w7_fn_bend u_nf u_nxt
+            put w7_st 10 add u_nf 1
+            ret u_nxt
+          end
+        end
+      end
+    end
+    u_pos = w7_next_line_pos
+  end
+  w7_fail 15
+  ret u_n
+end
+
+fn w7_p1_fn u_hdr_pos ulong to ulong
+  u_nf = get w7_st 10
+  if ge u_nf W7_MAX_FUNCS
+    w7_fail 14
+    ret get w7_in_len 0
+  end
+  if ne w7_next_tok 1
+    w7_fail 16
+    ret get w7_in_len 0
+  end
+  u_no = get w7_st 5
+  u_nl = get w7_st 6
+  if not w7_valid_name u_no u_nl false
+    w7_fail 13
+    ret get w7_in_len 0
+  end
+  if or w7_is_reserved_tok w7_tok_eq w7_t_memory
+    w7_fail 16
+    ret get w7_in_len 0
+  end
+  if or ne w7_find_region u_no u_nl W7_NONE or ne w7_find_const u_no u_nl W7_NONE ne w7_find_fn u_no u_nl W7_NONE
+    w7_fail 10
+    ret get w7_in_len 0
+  end
+  put w7_fn_noff u_nf w7_sp_intern u_no u_nl
+  if ne get w7_st 0 0
+    ret get w7_in_len 0
+  end
+  put w7_fn_nlen u_nf u_nl
+  put w7_fn_line u_nf get w7_st 3
+  put w7_fn_boff u_nf u_hdr_pos
+  u_np = ulong 0
+  u_got_to = false
+  while true bound 16
+    if ne w7_next_tok 1
+      w7_fail 16
+      ret get w7_in_len 0
+    end
+    if w7_tok_eq w7_t_to
+      u_got_to = true
+      break
+    end
+    if ge u_np 6
+      w7_fail 9
+      ret get w7_in_len 0
+    end
+    if or not w7_valid_name get w7_st 5 get w7_st 6 false w7_is_reserved_tok
+      w7_fail 13
+      ret get w7_in_len 0
+    end
+    if ne w7_next_tok 1
+      w7_fail 16
+      ret get w7_in_len 0
+    end
+    u_pt = w7_parse_type_tok
+    if eq u_pt W7_NONE
+      w7_fail 7
+      ret get w7_in_len 0
+    end
+    put w7_fn_pt add mul u_nf 6 u_np u_pt
+    if w7_is_flt u_pt
+      put w7_st 11 1
+    end
+    u_np = add u_np 1
+  end
+  if not u_got_to
+    w7_fail 16
+    ret get w7_in_len 0
+  end
+  if ne w7_next_tok 1
+    w7_fail 16
+    ret get w7_in_len 0
+  end
+  u_rt = ulong 0
+  if not w7_tok_eq w7_t_void
+    u_rt = w7_parse_type_tok
+    if eq u_rt W7_NONE
+      w7_fail 7
+      ret get w7_in_len 0
+    end
+    if w7_is_flt u_rt
+      put w7_st 11 1
+    end
+  end
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret get w7_in_len 0
+  end
+  put w7_fn_np u_nf u_np
+  put w7_fn_ret u_nf u_rt
+  ret w7_p1_fn_skip u_nf
+end
+
+fn w7_p1_chk_regpfx to void
+  u_nf = get w7_st 10
+  u_nr = get w7_st 8
+  for u_fi ulong u_nf bound 32
+    u_fno = get w7_fn_noff u_fi
+    u_fnl = get w7_fn_nlen u_fi
+    if gt u_fnl 7
+      u_pfx_ok = true
+      for u_j ulong 7
+        if ne get w7_sp add u_fno u_j get w7_t_regpfx u_j
+          u_pfx_ok = false
+        end
+      end
+      if u_pfx_ok
+        for u_ri ulong u_nr bound 1024
+          u_rnl = get w7_rg_nlen u_ri
+          if eq sub u_fnl 7 u_rnl
+            u_same = true
+            for u_k2 ulong u_rnl bound 64
+              if ne get w7_sp add add u_fno 7 u_k2 get w7_sp add get w7_rg_noff u_ri u_k2
+                u_same = false
+              end
+            end
+            if u_same
+              w7_fail 10
+              ret
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn w7_pass1 to void
+  u_pos = ulong 0
+  u_n = get w7_in_len 0
+  u_seen_code = false
+  put w7_st 3 0
+  while lt u_pos u_n bound 524288
+    if ne get w7_st 0 0
+      ret
+    end
+    put w7_st 3 add get w7_st 3 1
+    w7_set_line u_pos
+    u_k = w7_next_tok
+    if eq u_k 0
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if ne u_k 1
+      w7_fail 16
+      ret
+    end
+    if w7_tok_eq w7_t_note
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if and not u_seen_code w7_tok_eq w7_t_om2
+      u_k = w7_next_tok
+      if eq u_k 1
+        if not or w7_tok_eq w7_t_debug w7_tok_eq w7_t_release
+          w7_fail 5
+          ret
+        end
+        w7_expect_eol
+      else
+        if ne u_k 0
+          w7_fail 5
+          ret
+        end
+      end
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if and not u_seen_code w7_tok_eq w7_t_target
+      u_k = w7_next_tok
+      if or ne u_k 1 not w7_tok_eq w7_t_wasm
+        w7_fail 25
+        ret
+      end
+      w7_expect_eol
+      u_pos = w7_next_line_pos
+      continue
+    end
+    u_seen_code = true
+    if w7_tok_eq w7_t_global
+      w7_p1_global
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if w7_tok_eq w7_t_text
+      w7_p1_text
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if w7_tok_eq w7_t_const
+      w7_p1_const
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if w7_tok_eq w7_t_fn
+      u_pos = w7_p1_fn u_pos
+      continue
+    end
+    w7_fail 16
+    ret
+  end
+  if ne get w7_st 0 0
+    ret
+  end
+  if eq get w7_st 10 0
+    w7_fail 16
+    ret
+  end
+  w7_p1_chk_regpfx
+end
+
+note ---- Iterative Prefix Expression Parser (zero recursion, zero call cycles) ----------------
+
+fn w7_bin_sub to ulong
+  if w7_tok_eq w7_t_add
+    ret 1
+  end
+  if w7_tok_eq w7_t_sub
+    ret 2
+  end
+  if w7_tok_eq w7_t_mul
+    ret 3
+  end
+  if w7_tok_eq w7_t_div
+    ret 4
+  end
+  if w7_tok_eq w7_t_rem
+    ret 5
+  end
+  if w7_tok_eq w7_t_and
+    ret 6
+  end
+  if w7_tok_eq w7_t_or
+    ret 7
+  end
+  if w7_tok_eq w7_t_xor
+    ret 8
+  end
+  if w7_tok_eq w7_t_shl
+    ret 9
+  end
+  if w7_tok_eq w7_t_shr
+    ret 10
+  end
+  ret 0
+end
+
+fn w7_cmp_sub to ulong
+  if w7_tok_eq w7_t_eq
+    ret 1
+  end
+  if w7_tok_eq w7_t_ne
+    ret 2
+  end
+  if w7_tok_eq w7_t_lt
+    ret 3
+  end
+  if w7_tok_eq w7_t_le
+    ret 4
+  end
+  if w7_tok_eq w7_t_gt
+    ret 5
+  end
+  if w7_tok_eq w7_t_ge
+    ret 6
+  end
+  ret 0
+end
+
+fn w7_es_push u_op ulong u_sub ulong u_need ulong u_exp ulong u_aux ulong to void
+  u_sp = get w7_st 28
+  if ge u_sp 64
+    w7_fail 14
+    ret
+  end
+  put w7_es_op u_sp u_op
+  put w7_es_sub u_sp u_sub
+  put w7_es_need u_sp u_need
+  put w7_es_have u_sp 0
+  put w7_es_exp u_sp u_exp
+  put w7_es_aux u_sp u_aux
+  put w7_st 28 add u_sp 1
+end
+
+fn w7_es_mat_arg u_slot ulong u_ty ulong to ulong
+  if eq get w7_es_bare u_slot 0
+    ret get w7_es_vr u_slot
+  end
+  u_v = get w7_es_lit u_slot
+  u_ng = get w7_es_neg u_slot
+  if not w7_check_lit_range u_v u_ng u_ty
+    w7_fail 8
+    ret 0
+  end
+  u_bits = w7_lit_bits u_v u_ng u_ty
+  ret w7_emit_const u_ty u_bits
+end
+
+fn w7_es_reduce_bin u_f ulong u_sub ulong u_s0 ulong u_s1 ulong to void
+  u_b0 = get w7_es_bare u_s0
+  u_b1 = get w7_es_bare u_s1
+  u_ty = ulong 0
+  if ge u_sub 9
+    if eq u_b0 0
+      u_ty = get w7_es_ty u_s0
+    else
+      u_ty = get w7_es_exp u_f
+      if eq u_ty 0
+        w7_fail 11
+        ret
+      end
+    end
+    if not w7_is_int u_ty
+      w7_fail 7
+      ret
+    end
+    u_r0 = w7_es_mat_arg u_s0 u_ty
+    u_rt = u_ty
+    if eq u_b1 0
+      u_rt = get w7_es_ty u_s1
+      if not w7_is_int u_rt
+        w7_fail 7
+        ret
+      end
+    end
+    u_r1 = w7_es_mat_arg u_s1 u_rt
+    u_dst = w7_alloc_tmp u_ty
+    u_ix = w7_append_ins 3 u_sub u_dst u_r0 u_r1 0
+    put w7_st 21 u_dst
+    put w7_st 22 u_ty
+    put w7_st 23 0
+    ret
+  end
+  if eq u_b0 0
+    u_ty = get w7_es_ty u_s0
+    if eq u_b1 0
+      if ne u_ty get w7_es_ty u_s1
+        w7_fail 7
+        ret
+      end
+    end
+  else
+    if eq u_b1 0
+      u_ty = get w7_es_ty u_s1
+    else
+      u_ty = get w7_es_exp u_f
+      if eq u_ty 0
+        w7_fail 11
+        ret
+      end
+    end
+  end
+  if le u_sub 5
+    if w7_is_flt u_ty
+      if gt u_sub 4
+        w7_fail 7
+        ret
+      end
+    else
+      if not w7_is_int u_ty
+        w7_fail 7
+        ret
+      end
+    end
+  else
+    if and ne u_ty W7_T_BOOL not w7_is_int u_ty
+      w7_fail 7
+      ret
+    end
+  end
+  u_r0 = w7_es_mat_arg u_s0 u_ty
+  u_r1 = w7_es_mat_arg u_s1 u_ty
+  u_dst = w7_alloc_tmp u_ty
+  u_ix = w7_append_ins 3 u_sub u_dst u_r0 u_r1 0
+  put w7_st 21 u_dst
+  put w7_st 22 u_ty
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_cmp u_f ulong u_sub ulong u_s0 ulong u_s1 ulong to void
+  u_b0 = get w7_es_bare u_s0
+  u_b1 = get w7_es_bare u_s1
+  u_t0 = get w7_es_ty u_s0
+  u_t1 = get w7_es_ty u_s1
+  u_ty = ulong 0
+  if eq u_b0 0
+    u_ty = u_t0
+    if eq u_b1 0
+      if ne u_t0 u_t1
+        w7_fail 7
+        ret
+      end
+    end
+  else
+    if eq u_b1 0
+      u_ty = u_t1
+    else
+      w7_fail 11
+      ret
+    end
+  end
+  if and eq u_ty W7_T_BOOL gt u_sub 2
+    w7_fail 7
+    ret
+  end
+  u_r0 = w7_es_mat_arg u_s0 u_ty
+  u_r1 = w7_es_mat_arg u_s1 u_ty
+  u_dst = w7_alloc_tmp W7_T_BOOL
+  u_ix = w7_append_ins 5 u_sub u_dst u_r0 u_r1 0
+  put w7_st 21 u_dst
+  put w7_st 22 W7_T_BOOL
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_rot u_f ulong u_dir ulong u_s0 ulong u_s1 ulong to void
+  u_ty = get w7_es_ty u_s0
+  if ne get w7_es_bare u_s0 0
+    u_ty = get w7_es_exp u_f
+  end
+  if not w7_is_unsigned u_ty
+    w7_fail 7
+    ret
+  end
+  u_x = w7_es_mat_arg u_s0 u_ty
+  u_nt = u_ty
+  if eq get w7_es_bare u_s1 0
+    u_nt = get w7_es_ty u_s1
+    if not w7_is_int u_nt
+      w7_fail 7
+      ret
+    end
+  end
+  u_n = w7_es_mat_arg u_s1 u_nt
+  u_w = w7_type_width u_ty
+  u_mask = w7_emit_const u_nt sub u_w 1
+  u_k = w7_alloc_tmp u_nt
+  u_ix = w7_append_ins 3 6 u_k u_n u_mask 0
+  u_rk = w7_alloc_tmp u_nt
+  u_ix = w7_append_ins 3 2 u_rk w7_emit_const u_nt u_w u_k 0
+  u_ix = w7_append_ins 3 6 u_rk u_rk u_mask 0
+  u_a = w7_alloc_tmp u_ty
+  u_b = w7_alloc_tmp u_ty
+  if eq u_dir 0
+    u_ix = w7_append_ins 3 10 u_a u_x u_k 0
+    u_ix = w7_append_ins 3 9 u_b u_x u_rk 0
+  else
+    u_ix = w7_append_ins 3 9 u_a u_x u_k 0
+    u_ix = w7_append_ins 3 10 u_b u_x u_rk 0
+  end
+  u_ix = w7_append_ins 3 7 u_a u_a u_b 0
+  put w7_st 21 u_a
+  put w7_st 22 u_ty
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_un u_f ulong u_sub ulong u_s0 ulong to void
+  u_ty = get w7_es_ty u_s0
+  if ne get w7_es_bare u_s0 0
+    u_ty = get w7_es_exp u_f
+    if eq u_ty 0
+      w7_fail 11
+      ret
+    end
+  end
+  u_r0 = w7_es_mat_arg u_s0 u_ty
+  u_us = u_sub
+  if eq u_sub 2
+    if eq u_ty W7_T_BOOL
+      u_us = ulong 3
+    else
+      if not w7_is_int u_ty
+        w7_fail 7
+        ret
+      end
+    end
+  else
+    if not or w7_is_int u_ty w7_is_flt u_ty
+      w7_fail 7
+      ret
+    end
+  end
+  u_dst = w7_alloc_tmp u_ty
+  u_ix = w7_append_ins 4 u_us u_dst u_r0 W7_NONE 0
+  put w7_st 21 u_dst
+  put w7_st 22 u_ty
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_cast u_dt ulong u_s0 ulong u_is_bc bool to void
+  if u_is_bc
+    if ne get w7_es_bare u_s0 0
+      w7_fail 11
+      ret
+    end
+    if ne w7_type_width get w7_es_ty u_s0 w7_type_width u_dt
+      w7_fail 7
+      ret
+    end
+    u_d = w7_alloc_tmp u_dt
+    u_ix = w7_append_ins 32 0 u_d get w7_es_vr u_s0 W7_NONE 0
+    put w7_st 21 u_d
+    put w7_st 22 u_dt
+    put w7_st 23 0
+    ret
+  end
+  if ne get w7_es_bare u_s0 0
+    put w7_st 21 w7_es_mat_arg u_s0 u_dt
+    put w7_st 22 u_dt
+    put w7_st 23 0
+    ret
+  end
+  u_st = get w7_es_ty u_s0
+  if eq u_st u_dt
+    put w7_st 21 get w7_es_vr u_s0
+    put w7_st 22 u_dt
+    put w7_st 23 0
+    ret
+  end
+  if or eq u_st W7_T_BOOL eq u_dt W7_T_BOOL
+    w7_fail 7
+    ret
+  end
+  u_d2 = w7_alloc_tmp u_dt
+  u_ix2 = w7_append_ins 6 0 u_d2 get w7_es_vr u_s0 W7_NONE 0
+  put w7_st 21 u_d2
+  put w7_st 22 u_dt
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_get u_ri ulong u_s0 ulong to void
+  u_it = W7_T_U64
+  if eq get w7_es_bare u_s0 0
+    u_it = get w7_es_ty u_s0
+    if not w7_is_int u_it
+      w7_fail 7
+      ret
+    end
+  end
+  u_ir = w7_es_mat_arg u_s0 u_it
+  u_rt = get w7_rg_tag u_ri
+  u_dst = w7_alloc_tmp u_rt
+  u_ix = w7_append_ins 30 0 u_dst u_ir W7_NONE u_ri
+  put w7_st 21 u_dst
+  put w7_st 22 u_rt
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_call u_ci ulong u_s0 ulong to void
+  u_av = new ulong 6 0
+  u_na = get w7_fn_np u_ci
+  u_rt = get w7_fn_ret u_ci
+  for u_j ulong u_na bound 6
+    u_pt = get w7_fn_pt add mul u_ci 6 u_j
+    u_as = add u_s0 u_j
+    if eq get w7_es_bare u_as 0
+      if ne get w7_es_ty u_as u_pt
+        w7_fail 7
+        ret
+      end
+    end
+    put u_av u_j w7_es_mat_arg u_as u_pt
+  end
+  u_dst = W7_NONE
+  if ne u_rt W7_T_VOID
+    u_dst = w7_alloc_tmp u_rt
+  end
+  u_ix = w7_append_ins 11 0 u_dst W7_NONE W7_NONE u_ci
+  put w7_in_na u_ix u_na
+  for u_j2 ulong u_na bound 6
+    put w7_in_args add mul u_ix 6 u_j2 get u_av u_j2
+  end
+  put w7_st 21 u_dst
+  put w7_st 22 u_rt
+  put w7_st 23 0
+end
+
+fn w7_es_reduce_top to void
+  u_f = sub get w7_st 28 1
+  put w7_st 28 u_f
+  u_op = get w7_es_op u_f
+  u_sub = get w7_es_sub u_f
+  u_s0 = mul u_f 6
+  if eq u_op W7_EF_BIN
+    w7_es_reduce_bin u_f u_sub u_s0 add u_s0 1
+    ret
+  end
+  if eq u_op W7_EF_CMP
+    w7_es_reduce_cmp u_f u_sub u_s0 add u_s0 1
+    ret
+  end
+  if eq u_op W7_EF_ROT
+    w7_es_reduce_rot u_f u_sub u_s0 add u_s0 1
+    ret
+  end
+  if eq u_op W7_EF_UN
+    w7_es_reduce_un u_f u_sub u_s0
+    ret
+  end
+  if eq u_op W7_EF_CAST
+    w7_es_reduce_cast u_sub u_s0 false
+    ret
+  end
+  if eq u_op W7_EF_BITCAST
+    w7_es_reduce_cast u_sub u_s0 true
+    ret
+  end
+  if eq u_op W7_EF_GET
+    w7_es_reduce_get get w7_es_aux u_f u_s0
+    ret
+  end
+  if eq u_op W7_EF_CALL
+    w7_es_reduce_call get w7_es_aux u_f u_s0
+    ret
+  end
+end
+
+fn w7_es_feed_val u_vr ulong u_ty ulong u_bare ulong u_lit ulong u_neg ulong to bool
+  put w7_st 21 u_vr
+  put w7_st 22 u_ty
+  put w7_st 23 u_bare
+  put w7_st 24 u_lit
+  put w7_st 26 u_neg
+  while gt get w7_st 28 0 bound 64
+    if ne get w7_st 0 0
+      ret true
+    end
+    u_f = sub get w7_st 28 1
+    u_h = get w7_es_have u_f
+    u_sl = add mul u_f 6 u_h
+    put w7_es_vr u_sl get w7_st 21
+    put w7_es_ty u_sl get w7_st 22
+    put w7_es_bare u_sl get w7_st 23
+    put w7_es_lit u_sl get w7_st 24
+    put w7_es_neg u_sl get w7_st 26
+    u_h = add u_h 1
+    put w7_es_have u_f u_h
+    if lt u_h get w7_es_need u_f
+      ret false
+    end
+    w7_es_reduce_top
+  end
+  ret true
+end
+
+fn w7_parse_expr_ident u_cur_exp ulong to bool
+  if w7_tok_eq w7_t_true
+    ret w7_es_feed_val w7_emit_const W7_T_BOOL 1 W7_T_BOOL 0 0 0
+  end
+  if w7_tok_eq w7_t_false
+    ret w7_es_feed_val w7_emit_const W7_T_BOOL 0 W7_T_BOOL 0 0 0
+  end
+  u_s = w7_bin_sub
+  if ne u_s 0
+    w7_es_push W7_EF_BIN u_s 2 u_cur_exp 0
+    ret false
+  end
+  u_s = w7_cmp_sub
+  if ne u_s 0
+    w7_es_push W7_EF_CMP u_s 2 0 0
+    ret false
+  end
+  if w7_tok_eq w7_t_neg
+    w7_es_push W7_EF_UN 1 1 u_cur_exp 0
+    ret false
+  end
+  if w7_tok_eq w7_t_not
+    w7_es_push W7_EF_UN 2 1 u_cur_exp 0
+    ret false
+  end
+  if w7_tok_eq w7_t_rotr
+    w7_es_push W7_EF_ROT 0 2 u_cur_exp 0
+    ret false
+  end
+  if w7_tok_eq w7_t_rotl
+    w7_es_push W7_EF_ROT 1 2 u_cur_exp 0
+    ret false
+  end
+  u_s = w7_parse_type_tok
+  if ne u_s W7_NONE
+    w7_es_push W7_EF_CAST u_s 1 u_s 0
+    ret false
+  end
+  if w7_tok_eq w7_t_bitcast
+    if ne w7_next_tok 1
+      w7_fail 16
+      ret true
+    end
+    u_s = w7_parse_type_tok
+    if eq u_s W7_NONE
+      w7_fail 7
+      ret true
+    end
+    w7_es_push W7_EF_BITCAST u_s 1 0 0
+    ret false
+  end
+  if w7_tok_eq w7_t_get
+    if ne w7_next_tok 1
+      w7_fail 16
+      ret true
+    end
+    u_s = w7_find_region get w7_st 5 get w7_st 6
+    if eq u_s W7_NONE
+      w7_fail 3
+      ret true
+    end
+    w7_es_push W7_EF_GET 0 1 W7_T_U64 u_s
+    ret false
+  end
+  if w7_tok_eq w7_t_len
+    if ne w7_next_tok 1
+      w7_fail 16
+      ret true
+    end
+    u_s = w7_find_region get w7_st 5 get w7_st 6
+    if eq u_s W7_NONE
+      w7_fail 3
+      ret true
+    end
+    ret w7_es_feed_val w7_emit_const W7_T_U64 get w7_rg_cnt u_s W7_T_U64 0 0 0
+  end
+  u_to = get w7_st 5
+  u_tl = get w7_st 6
+  u_s = w7_find_local u_to u_tl
+  if ne u_s W7_NONE
+    ret w7_es_feed_val get w7_lv_vr u_s get w7_lv_tag u_s 0 0 0
+  end
+  u_s = w7_find_const u_to u_tl
+  if ne u_s W7_NONE
+    ret w7_es_feed_val w7_emit_const get w7_cn_tag u_s get w7_cn_val u_s get w7_cn_tag u_s 0 0 0
+  end
+  u_s = w7_find_fn u_to u_tl
+  if ne u_s W7_NONE
+    u_rt = get w7_fn_ret u_s
+    if eq u_rt W7_T_VOID
+      w7_fail 7
+      ret true
+    end
+    u_np = get w7_fn_np u_s
+    if eq u_np 0
+      u_cd = w7_alloc_tmp u_rt
+      u_ix = w7_append_ins 11 0 u_cd W7_NONE W7_NONE u_s
+      ret w7_es_feed_val u_cd u_rt 0 0 0
+    end
+    w7_es_push W7_EF_CALL 0 u_np 0 u_s
+    ret false
+  end
+  w7_fail 3
+  ret true
+end
+
+fn w7_parse_expr u_exp_ty ulong to void
+  put w7_st 28 0
+  u_parens = ulong 0
+  while true bound 512
+    if ne get w7_st 0 0
+      ret
+    end
+    u_k = w7_next_tok
+    if eq u_k 4
+      u_parens = add u_parens 1
+      continue
+    end
+    if eq u_k 5
+      if eq u_parens 0
+        w7_fail 16
+        ret
+      end
+      u_parens = sub u_parens 1
+      continue
+    end
+    if eq u_k 0
+      w7_fail 4
+      ret
+    end
+    u_cur_exp = u_exp_ty
+    if gt get w7_st 28 0
+      u_tf = sub get w7_st 28 1
+      u_top = get w7_es_op u_tf
+      if eq u_top W7_EF_CALL
+        u_cur_exp = get w7_fn_pt add mul get w7_es_aux u_tf 6 get w7_es_have u_tf
+      else
+        if eq u_top W7_EF_CAST
+          u_cur_exp = get w7_es_sub u_tf
+        else
+          u_cur_exp = get w7_es_exp u_tf
+        end
+      end
+    end
+    if eq u_k 2
+      w7_parse_num_tok get w7_st 5 get w7_st 6
+      if ne get w7_st 0 0
+        ret
+      end
+      if w7_es_feed_val 0 0 1 get w7_st 25 get w7_st 26
+        break
+      end
+      continue
+    end
+    if ne u_k 1
+      w7_fail 16
+      ret
+    end
+    if w7_parse_expr_ident u_cur_exp
+      break
+    end
+  end
+  while gt u_parens 0 bound 64
+    if ne get w7_st 0 0
+      ret
+    end
+    if ne w7_next_tok 5
+      w7_fail 16
+      ret
+    end
+    u_parens = sub u_parens 1
+  end
+  if ne get w7_st 0 0
+    ret
+  end
+  if ne get w7_st 23 0
+    if eq u_exp_ty 0
+      w7_fail 11
+      ret
+    end
+    if not w7_check_lit_range get w7_st 24 get w7_st 26 u_exp_ty
+      w7_fail 8
+      ret
+    end
+    u_mv = w7_emit_const u_exp_ty w7_lit_bits get w7_st 24 get w7_st 26 u_exp_ty
+    put w7_st 21 u_mv
+    put w7_st 22 u_exp_ty
+    put w7_st 23 0
+  else
+    if and ne u_exp_ty 0 ne get w7_st 22 u_exp_ty
+      w7_fail 7
+      ret
+    end
+  end
+end
+
+note ---- Pass 2: Function Body Statement Lowering & CFG ---------------------------------------
+
+fn w7_pop_scope u_dep ulong to void
+  while gt get w7_st 14 0 bound 128
+    u_i = sub get w7_st 14 1
+    if lt get w7_lv_dep u_i u_dep
+      break
+    end
+    put w7_st 14 u_i
+  end
+end
+
+fn w7_add_local u_off ulong u_n ulong u_tag ulong to ulong
+  u_nl = get w7_st 14
+  if ge u_nl W7_MAX_LOCALS
+    w7_fail 14
+    ret 0
+  end
+  u_sp = w7_sp_intern u_off u_n
+  if ne get w7_st 0 0
+    ret 0
+  end
+  u_vr = w7_alloc_vr u_tag
+  put w7_lv_noff u_nl u_sp
+  put w7_lv_nlen u_nl u_n
+  put w7_lv_vr u_nl u_vr
+  put w7_lv_tag u_nl u_tag
+  put w7_lv_dep u_nl get w7_st 20
+  put w7_st 14 add u_nl 1
+  ret u_vr
+end
+
+fn w7_stmt_put to void
+  u_kr = w7_next_tok
+  if ne u_kr 1
+    w7_fail 16
+    ret
+  end
+  u_ri = w7_find_region get w7_st 5 get w7_st 6
+  if eq u_ri W7_NONE
+    w7_fail 3
+    ret
+  end
+  if eq get w7_rg_cls u_ri 2
+    w7_fail 20
+    ret
+  end
+  u_save = get w7_st 2
+  u_k1 = w7_next_tok
+  put w7_st 2 u_save
+  if eq u_k1 2
+    w7_parse_expr W7_T_U64
+  else
+    w7_parse_expr 0
+  end
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ir = get w7_st 21
+  if not w7_is_int get w7_st 22
+    w7_fail 7
+    ret
+  end
+  u_rt = get w7_rg_tag u_ri
+  w7_parse_expr u_rt
+  if ne get w7_st 0 0
+    ret
+  end
+  u_vr = get w7_st 21
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix = w7_append_ins 31 0 W7_NONE u_ir u_vr u_ri
+end
+
+fn w7_stmt_if to void
+  w7_parse_expr W7_T_BOOL
+  if ne get w7_st 0 0
+    ret
+  end
+  u_cv = get w7_st 21
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_sp = get w7_st 19
+  if ge u_sp 64
+    w7_fail 14
+    ret
+  end
+  u_tb = w7_new_blk
+  u_eb = w7_new_blk
+  u_ix = w7_append_ins 14 0 W7_NONE u_cv u_eb u_tb
+  put w7_cs_kind u_sp W7_CF_IF
+  put w7_cs_b0 u_sp u_eb
+  put w7_cs_b1 u_sp W7_NONE
+  put w7_cs_b2 u_sp 0
+  put w7_cs_fl u_sp 0
+  put w7_cs_dep u_sp add get w7_st 20 1
+  put w7_st 19 add u_sp 1
+  put w7_st 20 add get w7_st 20 1
+  put w7_st 17 u_tb
+  put w7_st 18 0
+end
+
+fn w7_stmt_else to void
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_sp = get w7_st 19
+  if eq u_sp 0
+    w7_fail 16
+    ret
+  end
+  u_f = sub u_sp 1
+  if or ne get w7_cs_kind u_f W7_CF_IF ne get w7_cs_fl u_f 0
+    w7_fail 16
+    ret
+  end
+  w7_pop_scope get w7_cs_dep u_f
+  if eq get w7_st 18 0
+    u_jb = w7_new_blk
+    put w7_cs_b1 u_f u_jb
+    u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE u_jb
+  end
+  put w7_cs_fl u_f 1
+  put w7_st 17 get w7_cs_b0 u_f
+  put w7_st 18 0
+end
+
+fn w7_parse_opt_bound to ulong
+  u_k = w7_next_tok
+  if eq u_k 0
+    ret 0
+  end
+  if or ne u_k 1 not w7_tok_eq w7_t_bound
+    w7_fail 5
+    ret 0
+  end
+  u_kn = w7_next_tok
+  if ne u_kn 2
+    w7_fail 6
+    ret 0
+  end
+  w7_parse_num_tok get w7_st 5 get w7_st 6
+  if ne get w7_st 0 0
+    ret 0
+  end
+  if or ne get w7_st 26 0 eq get w7_st 25 0
+    w7_fail 8
+    ret 0
+  end
+  u_b = get w7_st 25
+  w7_expect_eol
+  ret u_b
+end
+
+fn w7_emit_bound_check u_cnt_vr ulong u_bnd ulong to void
+  if eq u_bnd 0
+    ret
+  end
+  w7_reset_temps
+  u_tb = w7_new_blk
+  u_wb = w7_new_blk
+  u_bv = w7_emit_const W7_T_U64 u_bnd
+  u_cmp = w7_alloc_tmp W7_T_BOOL
+  u_ix1 = w7_append_ins 5 6 u_cmp u_cnt_vr u_bv 0
+  u_ix2 = w7_append_ins 14 0 W7_NONE u_cmp u_wb u_tb
+  put w7_st 17 u_tb
+  w7_emit_trap_term 4
+  put w7_st 17 u_wb
+  u_one = w7_emit_const W7_T_U64 1
+  u_ix3 = w7_append_ins 3 1 u_cnt_vr u_cnt_vr u_one 0
+end
+
+fn w7_stmt_while to void
+  u_sp = get w7_st 19
+  if ge u_sp 64
+    w7_fail 14
+    ret
+  end
+  u_hb = w7_new_blk
+  u_bb = w7_new_blk
+  u_xb = w7_new_blk
+  u_cnt_vr = w7_alloc_vr W7_T_U64
+  u_z = w7_emit_const W7_T_U64 0
+  u_ix0 = w7_append_ins 2 0 u_cnt_vr u_z W7_NONE 0
+  u_ix1 = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE u_hb
+  put w7_st 17 u_hb
+  put w7_st 18 0
+  w7_reset_temps
+  w7_parse_expr W7_T_BOOL
+  if ne get w7_st 0 0
+    ret
+  end
+  u_cv = get w7_st 21
+  u_bnd = w7_parse_opt_bound
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix2 = w7_append_ins 14 0 W7_NONE u_cv u_xb u_bb
+  put w7_st 17 u_bb
+  put w7_st 18 0
+  w7_emit_bound_check u_cnt_vr u_bnd
+  put w7_cs_kind u_sp W7_CF_WHILE
+  put w7_cs_b0 u_sp u_hb
+  put w7_cs_b1 u_sp u_xb
+  put w7_cs_b2 u_sp u_hb
+  put w7_cs_fl u_sp 0
+  put w7_cs_dep u_sp add get w7_st 20 1
+  put w7_st 19 add u_sp 1
+  put w7_st 20 add get w7_st 20 1
+end
+
+fn w7_stmt_for to void
+  u_sp = get w7_st 19
+  if ge u_sp 64
+    w7_fail 14
+    ret
+  end
+  if ne w7_next_tok 1
+    w7_fail 16
+    ret
+  end
+  u_vo = get w7_st 5
+  u_vl = get w7_st 6
+  if or not w7_valid_name u_vo u_vl false w7_is_reserved_tok
+    w7_fail 13
+    ret
+  end
+  if or ne w7_find_local u_vo u_vl W7_NONE or ne w7_find_region u_vo u_vl W7_NONE or ne w7_find_const u_vo u_vl W7_NONE ne w7_find_fn u_vo u_vl W7_NONE
+    w7_fail 10
+    ret
+  end
+  if ne w7_next_tok 1
+    w7_fail 16
+    ret
+  end
+  u_vt = w7_parse_type_tok
+  if not w7_is_int u_vt
+    w7_fail 7
+    ret
+  end
+  w7_parse_expr u_vt
+  if ne get w7_st 0 0
+    ret
+  end
+  u_lim_vr = w7_alloc_vr u_vt
+  u_ix = w7_append_ins 2 0 u_lim_vr get w7_st 21 W7_NONE 0
+  u_bnd = w7_parse_opt_bound
+  if ne get w7_st 0 0
+    ret
+  end
+  put w7_st 20 add get w7_st 20 1
+  u_var_vr = w7_add_local u_vo u_vl u_vt
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix = w7_append_ins 2 0 u_var_vr w7_emit_const u_vt 0 W7_NONE 0
+  u_cnt_vr = w7_alloc_vr W7_T_U64
+  u_ix = w7_append_ins 2 0 u_cnt_vr w7_emit_const W7_T_U64 0 W7_NONE 0
+  u_hb = w7_new_blk
+  u_bb = w7_new_blk
+  u_sb = w7_new_blk
+  u_xb = w7_new_blk
+  u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE u_hb
+  put w7_st 17 u_hb
+  w7_reset_temps
+  u_cmp = w7_alloc_tmp W7_T_BOOL
+  u_ix = w7_append_ins 5 3 u_cmp u_var_vr u_lim_vr 0
+  u_ix = w7_append_ins 14 0 W7_NONE u_cmp u_xb u_bb
+  put w7_st 17 u_bb
+  w7_emit_bound_check u_cnt_vr u_bnd
+  put w7_cs_kind u_sp W7_CF_FOR
+  put w7_cs_b0 u_sp u_hb
+  put w7_cs_b1 u_sp u_xb
+  put w7_cs_b2 u_sp u_sb
+  put w7_cs_v0 u_sp u_var_vr
+  put w7_cs_v1 u_sp u_vt
+  put w7_cs_fl u_sp 0
+  put w7_cs_dep u_sp get w7_st 20
+  put w7_st 19 add u_sp 1
+  put w7_st 18 0
+end
+
+fn w7_stmt_break_cont u_is_cont bool to void
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_sp = get w7_st 19
+  while gt u_sp 0 bound 64
+    u_sp = sub u_sp 1
+    u_kd = get w7_cs_kind u_sp
+    if or eq u_kd W7_CF_WHILE eq u_kd W7_CF_FOR
+      if u_is_cont
+        u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE get w7_cs_b2 u_sp
+      else
+        u_ix2 = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE get w7_cs_b1 u_sp
+      end
+      put w7_st 18 1
+      ret
+    end
+  end
+  w7_fail 9
+end
+
+fn w7_stmt_end to bool
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret true
+  end
+  u_sp = get w7_st 19
+  if eq u_sp 0
+    if eq get w7_st 18 0
+      if eq get w7_fn_ret get w7_st 12 W7_T_VOID
+        u_ix = w7_append_ins 15 0 W7_NONE W7_NONE W7_NONE 0
+      else
+        w7_fail 18
+      end
+    end
+    ret true
+  end
+  u_f = sub u_sp 1
+  put w7_st 19 u_f
+  u_kd = get w7_cs_kind u_f
+  w7_pop_scope get w7_cs_dep u_f
+  put w7_st 20 sub get w7_st 20 1
+  if eq u_kd W7_CF_IF
+    if eq get w7_cs_fl u_f 0
+      if eq get w7_st 18 0
+        u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE get w7_cs_b0 u_f
+      end
+      put w7_st 17 get w7_cs_b0 u_f
+      put w7_st 18 0
+      ret false
+    end
+    u_jb = get w7_cs_b1 u_f
+    if eq get w7_st 18 0
+      if eq u_jb W7_NONE
+        u_jb = w7_new_blk
+      end
+      u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE u_jb
+    end
+    if ne u_jb W7_NONE
+      put w7_st 17 u_jb
+      put w7_st 18 0
+    else
+      put w7_st 18 1
+    end
+    ret false
+  end
+  if eq u_kd W7_CF_WHILE
+    if eq get w7_st 18 0
+      u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE get w7_cs_b0 u_f
+    end
+    put w7_st 17 get w7_cs_b1 u_f
+    put w7_st 18 0
+    ret false
+  end
+  u_sb = get w7_cs_b2 u_f
+  if eq get w7_st 18 0
+    u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE u_sb
+  end
+  put w7_st 17 u_sb
+  w7_reset_temps
+  u_vr = get w7_cs_v0 u_f
+  u_one = w7_emit_const get w7_cs_v1 u_f 1
+  u_ix = w7_append_ins 3 1 u_vr u_vr u_one 0
+  u_ix = w7_append_ins 13 0 W7_NONE W7_NONE W7_NONE get w7_cs_b0 u_f
+  put w7_st 17 get w7_cs_b1 u_f
+  put w7_st 18 0
+  ret false
+end
+
+fn w7_stmt_ret to void
+  u_rt = get w7_fn_ret get w7_st 12
+  if eq u_rt W7_T_VOID
+    w7_expect_eol
+    if ne get w7_st 0 0
+      ret
+    end
+    u_ix = w7_append_ins 15 0 W7_NONE W7_NONE W7_NONE 0
+    put w7_st 18 1
+    ret
+  end
+  w7_parse_expr u_rt
+  if ne get w7_st 0 0
+    ret
+  end
+  u_vr = get w7_st 21
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix2 = w7_append_ins 15 0 W7_NONE u_vr W7_NONE 0
+  put w7_st 18 1
+end
+
+fn w7_stmt_trap to void
+  u_k = w7_next_tok
+  if ne u_k 2
+    w7_fail 6
+    ret
+  end
+  w7_parse_num_tok get w7_st 5 get w7_st 6
+  if ne get w7_st 0 0
+    ret
+  end
+  u_code = get w7_st 25
+  if or ne get w7_st 26 0 or eq u_code 0 gt u_code 14
+    w7_fail 8
+    ret
+  end
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  w7_emit_trap_term u_code
+  put w7_st 18 1
+end
+
+fn w7_stmt_void_call u_fi ulong to void
+  u_av = new ulong 6 0
+  if ne get w7_fn_ret u_fi W7_T_VOID
+    w7_fail 7
+    ret
+  end
+  u_na = get w7_fn_np u_fi
+  for u_j ulong u_na bound 6
+    w7_parse_expr get w7_fn_pt add mul u_fi 6 u_j
+    if ne get w7_st 0 0
+      ret
+    end
+    put u_av u_j get w7_st 21
+  end
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix = w7_append_ins 11 0 W7_NONE W7_NONE W7_NONE u_fi
+  put w7_in_na u_ix u_na
+  for u_j2 ulong u_na bound 6
+    put w7_in_args add mul u_ix 6 u_j2 get u_av u_j2
+  end
+end
+
+fn w7_stmt_assign_or_call u_no ulong u_nl ulong to void
+  u_fi = w7_find_fn u_no u_nl
+  if ne u_fi W7_NONE
+    w7_stmt_void_call u_fi
+    ret
+  end
+  if or not w7_valid_name u_no u_nl false w7_is_reserved_tok
+    w7_fail 16
+    ret
+  end
+  u_save = get w7_st 2
+  if ne w7_next_tok 6
+    put w7_st 2 u_save
+  end
+  u_li = w7_find_local u_no u_nl
+  if ne u_li W7_NONE
+    w7_parse_expr get w7_lv_tag u_li
+    if ne get w7_st 0 0
+      ret
+    end
+    u_vr = get w7_st 21
+    w7_expect_eol
+    if ne get w7_st 0 0
+      ret
+    end
+    u_ix = w7_append_ins 2 0 get w7_lv_vr u_li u_vr W7_NONE 0
+    ret
+  end
+  if or ne w7_find_region u_no u_nl W7_NONE ne w7_find_const u_no u_nl W7_NONE
+    w7_fail 10
+    ret
+  end
+  w7_parse_expr 0
+  if ne get w7_st 0 0
+    ret
+  end
+  u_vr2 = get w7_st 21
+  u_vt2 = get w7_st 22
+  w7_expect_eol
+  if ne get w7_st 0 0
+    ret
+  end
+  u_dvr = w7_add_local u_no u_nl u_vt2
+  if ne get w7_st 0 0
+    ret
+  end
+  u_ix2 = w7_append_ins 2 0 u_dvr u_vr2 W7_NONE 0
+end
+
+note ---- Binary OSC1IR emitter ----------------------------------------------------------------
+
+fn w7_fb_u8 u_v ulong to void
+  u_p = get w7_fbuf_len 0
+  w7_ens_fbuf add u_p 1
+  put w7_fbuf u_p uchar and u_v 255
+  put w7_fbuf_len 0 add u_p 1
+end
+
+fn w7_fb_u16 u_v ulong to void
+  w7_fb_u8 u_v
+  w7_fb_u8 shr u_v 8
+end
+
+fn w7_fb_u32 u_v ulong to void
+  w7_fb_u16 u_v
+  w7_fb_u16 shr u_v 16
+end
+
+fn w7_fb_u64 u_v ulong to void
+  w7_fb_u32 u_v
+  w7_fb_u32 shr u_v 32
+end
+
+fn w7_emit_ins_bytes u_i ulong to void
+  u_op = get w7_in_op u_i
+  w7_fb_u8 u_op
+  if eq u_op 1
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u64 get w7_in_imm u_i
+    ret
+  end
+  if or eq u_op 2 eq u_op 6
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    ret
+  end
+  if or eq u_op 3 eq u_op 5
+    w7_fb_u8 get w7_in_sub u_i
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    w7_fb_u16 get w7_in_a1 u_i
+    ret
+  end
+  if eq u_op 4
+    w7_fb_u8 get w7_in_sub u_i
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    ret
+  end
+  if eq u_op 11
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_imm u_i
+    u_na = get w7_in_na u_i
+    w7_fb_u8 u_na
+    for u_j ulong u_na bound 6
+      w7_fb_u16 get w7_in_args add mul u_i 6 u_j
+    end
+    ret
+  end
+  if eq u_op 12
+    w7_fb_u8 get w7_in_imm u_i
+    ret
+  end
+  if eq u_op 13
+    w7_fb_u16 get w7_in_imm u_i
+    ret
+  end
+  if eq u_op 14
+    w7_fb_u16 get w7_in_a0 u_i
+    w7_fb_u16 get w7_in_imm u_i
+    w7_fb_u16 get w7_in_a1 u_i
+    ret
+  end
+  if eq u_op 15
+    w7_fb_u16 get w7_in_a0 u_i
+    ret
+  end
+  if eq u_op 30
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_imm u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    ret
+  end
+  if eq u_op 31
+    w7_fb_u16 get w7_in_imm u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    w7_fb_u16 get w7_in_a1 u_i
+    ret
+  end
+  if eq u_op 32
+    w7_fb_u16 get w7_in_dst u_i
+    w7_fb_u16 get w7_in_a0 u_i
+    ret
+  end
+end
+
+fn w7_serialize_fn u_fi ulong to void
+  if ne get w7_st 0 0
+    ret
+  end
+  u_nl = get w7_fn_nlen u_fi
+  u_no = get w7_fn_noff u_fi
+  w7_fb_u8 u_nl
+  for u_j ulong u_nl bound 64
+    w7_fb_u8 ulong get w7_sp add u_no u_j
+  end
+  w7_fb_u8 get w7_fn_np u_fi
+  w7_fb_u8 get w7_fn_ret u_fi
+  u_nv = get w7_st 13
+  w7_fb_u16 u_nv
+  for u_v ulong u_nv bound 480
+    w7_fb_u8 get w7_vr_tag u_v
+  end
+  u_nb = get w7_st 15
+  w7_fb_u16 u_nb
+  u_off = ulong 0
+  for u_b ulong u_nb bound 512
+    u_c = get w7_bk_cnt u_b
+    w7_fb_u32 u_off
+    w7_fb_u32 u_c
+    u_off = add u_off u_c
+  end
+  w7_fb_u32 u_off
+  for u_b2 ulong u_nb bound 512
+    u_cur = get w7_bk_head u_b2
+    while ne u_cur W7_NONE bound 4096
+      w7_emit_ins_bytes u_cur
+      u_cur = get w7_in_next u_cur
+    end
+  end
+  w7_fb_u16 0
+  w7_fb_u16 0
+end
+
+fn w7_compile_params u_fi ulong to void
+  put w7_st 3 get w7_fn_line u_fi
+  w7_set_line get w7_fn_boff u_fi
+  u_k = w7_next_tok
+  u_k = w7_next_tok
+  u_np = get w7_fn_np u_fi
+  for u_pi ulong u_np bound 6
+    u_k = w7_next_tok
+    u_po = get w7_st 5
+    u_pl = get w7_st 6
+    if ne w7_find_local u_po u_pl W7_NONE
+      w7_fail 10
+      ret
+    end
+    u_k = w7_next_tok
+    u_vr = w7_add_local u_po u_pl get w7_fn_pt add mul u_fi 6 u_pi
+    if ne get w7_st 0 0
+      ret
+    end
+  end
+end
+
+fn w7_compile_fn u_fi ulong to void
+  put w7_st 12 u_fi
+  put w7_st 13 0
+  put w7_st 14 0
+  put w7_st 15 0
+  put w7_st 16 0
+  put w7_st 17 0
+  put w7_st 18 0
+  put w7_st 19 0
+  put w7_st 20 0
+  for u_ti ulong 256
+    put w7_tp_vr u_ti 0
+  end
+  w7_reset_temps
+  put w7_st 17 w7_new_blk
+  w7_compile_params u_fi
+  if ne get w7_st 0 0
+    ret
+  end
+  u_pos = w7_next_line_pos
+  u_end = get w7_fn_bend u_fi
+  while lt u_pos u_end bound 65536
+    if ne get w7_st 0 0
+      ret
+    end
+    put w7_st 3 add get w7_st 3 1
+    w7_set_line u_pos
+    w7_reset_temps
+    u_k = w7_next_tok
+    if eq u_k 0
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if ne u_k 1
+      w7_fail 16
+      ret
+    end
+    if w7_tok_eq w7_t_note
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if w7_tok_eq w7_t_else
+      w7_stmt_else
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if w7_tok_eq w7_t_end
+      if w7_stmt_end
+        break
+      end
+      u_pos = w7_next_line_pos
+      continue
+    end
+    if ne get w7_st 18 0
+      w7_fail 17
+      ret
+    end
+    if w7_tok_eq w7_t_if
+      w7_stmt_if
+    else
+      if w7_tok_eq w7_t_while
+        w7_stmt_while
+      else
+        if w7_tok_eq w7_t_for
+          w7_stmt_for
+        else
+          if w7_tok_eq w7_t_break
+            w7_stmt_break_cont false
+          else
+            if w7_tok_eq w7_t_continue
+              w7_stmt_break_cont true
+            else
+              if w7_tok_eq w7_t_ret
+                w7_stmt_ret
+              else
+                if w7_tok_eq w7_t_trap
+                  w7_stmt_trap
+                else
+                  if w7_tok_eq w7_t_put
+                    w7_stmt_put
+                  else
+                    w7_stmt_assign_or_call get w7_st 5 get w7_st 6
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    u_pos = w7_next_line_pos
+  end
+  w7_serialize_fn u_fi
+end
+
+note ---- Output assembly (OSC1IR v7/v1 header + regions + functions) --------------------------
+
+fn w7_out_u8 u_v ulong to void
+  u_p = get w7_out_len 0
+  if ge u_p W7_MAX_OUT
+    w7_fail 14
+    ret
+  end
+  w7_ens_out add u_p 1
+  put w7_out u_p uchar and u_v 255
+  put w7_out_len 0 add u_p 1
+end
+
+fn w7_out_u16 u_v ulong to void
+  w7_out_u8 u_v
+  w7_out_u8 shr u_v 8
+end
+
+fn w7_out_u32 u_v ulong to void
+  w7_out_u16 u_v
+  w7_out_u16 shr u_v 16
+end
+
+fn w7_emit_module to void
+  if ne get w7_st 0 0
+    ret
+  end
+  put w7_out_len 0 0
+  w7_out_u8 79
+  w7_out_u8 83
+  w7_out_u8 67
+  w7_out_u8 49
+  w7_out_u8 73
+  w7_out_u8 82
+  w7_out_u8 0
+  u_ver = ulong 1
+  if ne get w7_st 11 0
+    u_ver = ulong 7
+  end
+  w7_out_u8 u_ver
+  if eq u_ver 7
+    w7_out_u8 0
+    u_nr = get w7_st 8
+    w7_out_u16 u_nr
+    for u_r ulong u_nr bound 1024
+      u_nl = get w7_rg_nlen u_r
+      u_no = get w7_rg_noff u_r
+      w7_out_u8 u_nl
+      for u_j ulong u_nl bound 64
+        w7_out_u8 ulong get w7_sp add u_no u_j
+      end
+      w7_out_u8 get w7_rg_tag u_r
+      w7_out_u8 get w7_rg_cls u_r
+      w7_out_u16 W7_NONE
+      w7_out_u32 get w7_rg_cnt u_r
+      u_il = get w7_rg_ilen u_r
+      w7_out_u32 u_il
+      u_io = get w7_rg_ioff u_r
+      for u_k ulong u_il bound 16384
+        w7_out_u8 ulong get w7_rg_init add u_io u_k
+      end
+    end
+  end
+  w7_out_u16 get w7_st 10
+  u_fl = get w7_fbuf_len 0
+  u_p = get w7_out_len 0
+  if gt add u_p u_fl W7_MAX_OUT
+    w7_fail 14
+    ret
+  end
+  w7_ens_out add u_p u_fl
+  u_i = ulong 0
+  while lt u_i u_fl bound 8388608
+    put w7_out add u_p u_i get w7_fbuf u_i
+    u_i = add u_i 1
+  end
+  put w7_out_len 0 add u_p u_fl
+end
+
+note ---- Public Rung-6 Entrypoint -------------------------------------------------------------
+
+fn w7_run_in to ulong
+  for u_i ulong 32
+    put w7_st u_i 0
+  end
+  put w7_sp_len 0 0
+  put w7_out_len 0 0
+  put w7_fbuf_len 0 0
+  put w7_rg_init_len 0 0
+  u_n = get w7_in_len 0
+  if or eq u_n 0 gt u_n W7_MAX_IN
+    w7_fail 1
+    ret get w7_st 0
+  end
+  w7_pass1
+  if ne get w7_st 0 0
+    ret get w7_st 0
+  end
+  u_nf = get w7_st 10
+  for u_fi ulong u_nf bound 32
+    w7_compile_fn u_fi
+    if ne get w7_st 0 0
+      ret get w7_st 0
+    end
+  end
+  w7_emit_module
+  ret get w7_st 0
+end

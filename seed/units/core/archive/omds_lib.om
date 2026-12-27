@@ -1,0 +1,993 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omds_lib.om: Pure Seeded-OM-2 Native Dataset Container (OMDS01).
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed omds_ / OMDS_).
+note Composed after om/tls/sha2.om. Streaming 64 KiB block OMLZ1 lossless compression,
+note per-block FIPS 180-4 SHA-256, and cumulative hash-chain root verification.
+note
+note Commands (at argv[base_arg]):
+note   pack KIND VOCAB IN OUT.omds   (KIND: 1=raw/text, 2=jsonl, 3=tok16, 4=omg256, 5=tok32)
+note   verify IN.omds
+note   unpack IN.omds OUT
+note   stream IN.omds
+note   inspect IN.omds
+note Exit: 0 ok, 2 usage, 31 bad header, 32 truncated/trailing, 33 corrupt OMLZ1,
+note       34 block SHA-256 mismatch, 35 chain/totals mismatch, 70 I/O error
+
+const OMDS_BLK ulong 65536
+const OMDS_HDR ulong 96
+const OMDS_FHDR ulong 44
+const OMDS_HTSZ ulong 16384
+const OMDS_HTMK ulong 16383
+const OMDS_WIN ulong 32768
+
+text omds_c_pack "pack"
+text omds_c_ver "verify"
+text omds_c_unp "unpack"
+text omds_c_stm "stream"
+text omds_c_ins "inspect"
+text omds_s_pack "OMDS_PACK kind="
+text omds_s_ver "OMDS_VERIFY PASS kind="
+text omds_s_unp "OMDS_UNPACK PASS kind="
+text omds_s_ins "OMDS_INSPECT kind="
+text omds_s_voc " vocab="
+text omds_s_blk " blocks="
+text omds_s_raw " raw="
+text omds_s_sto " stored="
+text omds_s_rot " root="
+
+note Dynamic buffers grown lazily on first call (no idle static BSS footprint)
+global omds_raw uchar *
+global omds_cmp uchar *
+global omds_dec uchar *
+global omds_ht uint *
+global omds_hdr uchar 96
+global omds_fhdr uchar 44
+global omds_chain uchar 32
+global omds_bsha uchar 32
+global omds_arg uchar 4096
+global omds_out uchar 512
+global omds_on ulong 1
+note omds_st: 0 kind, 1 vocab, 2 blocks, 3 raw_bytes, 4 stored_bytes, 5 flags, 6 chk_raw, 7 chk_sto
+global omds_st ulong 8
+global omds_err ulong 1
+
+fn omds_ensure_bufs to bool
+  if lt len omds_raw OMDS_BLK
+    er = enlarge omds_raw OMDS_BLK
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omds_cmp OMDS_BLK
+    er = enlarge omds_cmp OMDS_BLK
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omds_dec OMDS_BLK
+    er = enlarge omds_dec OMDS_BLK
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omds_ht OMDS_HTSZ
+    er = enlarge omds_ht OMDS_HTSZ
+    if lt er 0
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Output helpers ----
+
+fn omds_pc c ulong to void
+  n = get omds_on 0
+  if lt n 512
+    put omds_out n uchar c
+    put omds_on 0 add n 1
+  end
+end
+
+fn omds_ps s view uchar * to void
+  for i ulong len s
+    omds_pc ulong get s i
+  end
+end
+
+fn omds_pu v ulong to void
+  if eq v 0
+    omds_pc 48
+    ret
+  end
+  dg = new uchar 24 0
+  k = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put dg k uchar add 48 rem x 10
+    x = div x 10
+    k = add k 1
+  end
+  for i ulong k
+    omds_pc ulong get dg sub sub k 1 i
+  end
+end
+
+fn omds_phx b ulong to void
+  hi = shr b 4
+  lo = and b 15
+  if lt hi 10
+    omds_pc add 48 hi
+  else
+    omds_pc add 87 hi
+  end
+  if lt lo 10
+    omds_pc add 48 lo
+  else
+    omds_pc add 87 lo
+  end
+end
+
+fn omds_pchain to void
+  for i ulong 32
+    omds_phx ulong get omds_chain i
+  end
+end
+
+fn omds_flush to int
+  n = get omds_on 0
+  p = ulong 0
+  while lt p n bound 513
+    w = write 1 omds_out p sub n p
+    if le w 0
+      put omds_on 0 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  put omds_on 0 0
+  ret 0
+end
+
+note ---- Arg & LE helpers ----
+
+fn omds_argp i ulong to long
+  r = argread i omds_arg 0 4096
+  if or le r 0 gt r 4096
+    ret -1
+  end
+  ret r
+end
+
+fn omds_argu i ulong to long
+  rn = omds_argp i
+  if or lt rn 0 gt rn 19
+    ret -1
+  end
+  n = ulong rn
+  v = ulong 0
+  for k ulong n bound 19
+    c = ulong get omds_arg k
+    if or lt c 48 gt c 57
+      ret -1
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret long v
+end
+
+fn omds_argeq i ulong s view uchar * to bool
+  r = argread i omds_arg 0 4096
+  if ne r long len s
+    ret false
+  end
+  for k ulong len s bound 64
+    if ne get omds_arg k get s k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn omds_hdr_put4 o ulong v ulong to void
+  put omds_hdr o uchar and v 255
+  put omds_hdr add o 1 uchar and shr v 8 255
+  put omds_hdr add o 2 uchar and shr v 16 255
+  put omds_hdr add o 3 uchar and shr v 24 255
+end
+
+fn omds_hdr_put8 o ulong v ulong to void
+  omds_hdr_put4 o and v 4294967295
+  omds_hdr_put4 add o 4 shr v 32
+end
+
+fn omds_hdr_get4 o ulong to ulong
+  b0 = ulong get omds_hdr o
+  b1 = shl ulong get omds_hdr add o 1 8
+  b2 = shl ulong get omds_hdr add o 2 16
+  b3 = shl ulong get omds_hdr add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn omds_hdr_get8 o ulong to ulong
+  lo = omds_hdr_get4 o
+  hi = omds_hdr_get4 add o 4
+  ret or lo shl hi 32
+end
+
+fn omds_fhdr_put4 o ulong v ulong to void
+  put omds_fhdr o uchar and v 255
+  put omds_fhdr add o 1 uchar and shr v 8 255
+  put omds_fhdr add o 2 uchar and shr v 16 255
+  put omds_fhdr add o 3 uchar and shr v 24 255
+end
+
+fn omds_fhdr_get4 o ulong to ulong
+  b0 = ulong get omds_fhdr o
+  b1 = shl ulong get omds_fhdr add o 1 8
+  b2 = shl ulong get omds_fhdr add o 2 16
+  b3 = shl ulong get omds_fhdr add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+note ---- SHA-256 block & chain helpers (via om/tls/sha2.om) ----
+
+fn omds_hash_raw n ulong to void
+  buf = new uchar 65536 0
+  dig = new uchar 32 0
+  for i ulong n bound 65537
+    put buf i get omds_raw i
+  end
+  dl = sha2_digest 256 part buf 0 n dig
+  for i ulong 32
+    put omds_bsha i get dig i
+  end
+end
+
+fn omds_hash_dec n ulong to void
+  buf = new uchar 65536 0
+  dig = new uchar 32 0
+  for i ulong n bound 65537
+    put buf i get omds_dec i
+  end
+  dl = sha2_digest 256 part buf 0 n dig
+  for i ulong 32
+    put omds_bsha i get dig i
+  end
+end
+
+fn omds_chain_step rlen ulong slen ulong to void
+  chb = new uchar 72 0
+  dig = new uchar 32 0
+  for i ulong 32
+    put chb i get omds_chain i
+    put chb add 32 i get omds_bsha i
+  end
+  put chb 64 uchar and rlen 255
+  put chb 65 uchar and shr rlen 8 255
+  put chb 66 uchar and shr rlen 16 255
+  put chb 67 uchar and shr rlen 24 255
+  put chb 68 uchar and slen 255
+  put chb 69 uchar and shr slen 8 255
+  put chb 70 uchar and shr slen 16 255
+  put chb 71 uchar and shr slen 24 255
+  dl = sha2_digest 256 chb dig
+  for i ulong 32
+    put omds_chain i get dig i
+  end
+end
+
+note ---- Pure-Omega OMLZ1 Lossless Block Codec ----
+
+fn omds_lz_h3 p ulong to ulong
+  a = ulong get omds_raw p
+  b = ulong get omds_raw add p 1
+  c = ulong get omds_raw add p 2
+  x = or or a shl b 8 shl c 16
+  ret and shr mul x ulong 2654435761 20 OMDS_HTMK
+end
+
+fn omds_lz_mlen a ulong b ulong lim ulong to ulong
+  m = ulong 0
+  while lt m lim bound 131
+    if ne get omds_raw add a m get omds_raw add b m
+      break
+    end
+    m = add m 1
+  end
+  ret m
+end
+
+fn omds_lz_flush_lit lstart ulong lcnt ulong opos ulong cap ulong to ulong
+  if eq lcnt 0
+    ret opos
+  end
+  if gt add add opos 1 lcnt cap
+    ret add cap 1
+  end
+  put omds_cmp opos uchar sub lcnt 1
+  q = add opos 1
+  for k ulong lcnt bound 129
+    put omds_cmp add q k get omds_raw add lstart k
+  end
+  ret add q lcnt
+end
+
+fn omds_lz_comp n ulong to ulong
+  for i ulong OMDS_HTSZ bound 16385
+    put omds_ht i uint 65535
+  end
+  if lt n 8
+    ret add n 1
+  end
+  cap = sub n 1
+  opos = ulong 0
+  p = ulong 0
+  lstart = ulong 0
+  lcnt = ulong 0
+  while lt p n bound 65537
+    if gt opos cap
+      ret add n 1
+    end
+    ml = ulong 0
+    dist = ulong 0
+    if le add p 3 n
+      h = omds_lz_h3 p
+      prev = ulong get omds_ht h
+      put omds_ht h uint p
+      if lt prev p
+        d = sub p prev
+        if le d OMDS_WIN
+          lim = sub n p
+          if gt lim 130
+            lim = 130
+          end
+          m = omds_lz_mlen prev p lim
+          if ge m 4
+            ml = m
+            dist = d
+          end
+        end
+      end
+    end
+    if ge ml 4
+      opos = omds_lz_flush_lit lstart lcnt opos cap
+      lcnt = ulong 0
+      if gt add opos 3 cap
+        ret add n 1
+      end
+      put omds_cmp opos uchar add 128 sub ml 3
+      put omds_cmp add opos 1 uchar and dist 255
+      put omds_cmp add opos 2 uchar and shr dist 8 255
+      opos = add opos 3
+      p = add p ml
+      lstart = p
+    else
+      if eq lcnt 0
+        lstart = p
+      end
+      lcnt = add lcnt 1
+      p = add p 1
+      if eq lcnt 128
+        opos = omds_lz_flush_lit lstart lcnt opos cap
+        lcnt = ulong 0
+        lstart = p
+      end
+    end
+  end
+  opos = omds_lz_flush_lit lstart lcnt opos cap
+  if gt opos cap
+    ret add n 1
+  end
+  ret opos
+end
+
+fn omds_lz_dec_lit op ulong ip ulong cnt ulong to void
+  for k ulong cnt bound 129
+    put omds_dec add op k get omds_cmp add ip k
+  end
+end
+
+fn omds_lz_dec_mat op ulong dist ulong ml ulong to void
+  for k ulong ml bound 131
+    dst = add op k
+    src = sub dst dist
+    put omds_dec dst get omds_dec src
+  end
+end
+
+fn omds_lz_decomp slen ulong rlen ulong to ulong
+  ip = ulong 0
+  op = ulong 0
+  while lt ip slen bound 65537
+    tag = ulong get omds_cmp ip
+    ip = add ip 1
+    if lt tag 128
+      cnt = add tag 1
+      if or gt add ip cnt slen gt add op cnt rlen
+        ret 1
+      end
+      omds_lz_dec_lit op ip cnt
+      ip = add ip cnt
+      op = add op cnt
+    else
+      if gt add ip 2 slen
+        ret 1
+      end
+      ml = add sub tag 128 3
+      dist = or ulong get omds_cmp ip shl ulong get omds_cmp add ip 1 8
+      ip = add ip 2
+      if or eq dist 0 or gt dist op gt add op ml rlen
+        ret 1
+      end
+      omds_lz_dec_mat op dist ml
+      op = add op ml
+    end
+  end
+  if ne op rlen
+    ret 1
+  end
+  ret 0
+end
+
+note ---- Exact File I/O ----
+
+fn omds_w_all_hdr fd int to int
+  p = ulong 0
+  while lt p OMDS_HDR bound 97
+    w = write fd omds_hdr p sub OMDS_HDR p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_pw_hdr fd int to int
+  p = ulong 0
+  while lt p OMDS_HDR bound 97
+    w = pwrite fd omds_hdr p sub OMDS_HDR p long p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_w_all_fhdr fd int to int
+  p = ulong 0
+  while lt p OMDS_FHDR bound 45
+    w = write fd omds_fhdr p sub OMDS_FHDR p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_w_all_raw fd int n ulong to int
+  p = ulong 0
+  while lt p n bound 65537
+    w = write fd omds_raw p sub n p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_w_all_cmp fd int n ulong to int
+  p = ulong 0
+  while lt p n bound 65537
+    w = write fd omds_cmp p sub n p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_w_all_dec fd int n ulong to int
+  p = ulong 0
+  while lt p n bound 65537
+    w = write fd omds_dec p sub n p
+    if le w 0
+      ret 70
+    end
+    p = add p ulong w
+  end
+  ret 0
+end
+
+fn omds_rd_raw_blk fd int to long
+  got = ulong 0
+  while lt got OMDS_BLK bound 65537
+    r = read fd omds_raw got sub OMDS_BLK got
+    if lt r 0
+      ret -1
+    end
+    if eq r 0
+      break
+    end
+    got = add got ulong r
+  end
+  ret long got
+end
+
+fn omds_rd_exact fd int which ulong n ulong to ulong
+  got = ulong 0
+  while lt got n bound 65537
+    r = long 0
+    if eq which 0
+      r = read fd omds_hdr got sub n got
+    else
+      if eq which 1
+        r = read fd omds_fhdr got sub n got
+      else
+        r = read fd omds_cmp got sub n got
+      end
+    end
+    if lt r 0
+      ret 70
+    end
+    if eq r 0
+      if eq got 0
+        ret 1
+      end
+      ret 2
+    end
+    got = add got ulong r
+  end
+  ret 0
+end
+
+note ---- Header Serialize / Parse ----
+
+fn omds_build_hdr to void
+  put omds_hdr 0 79
+  put omds_hdr 1 77
+  put omds_hdr 2 68
+  put omds_hdr 3 83
+  put omds_hdr 4 48
+  put omds_hdr 5 49
+  put omds_hdr 6 0
+  put omds_hdr 7 0
+  omds_hdr_put4 8 1
+  omds_hdr_put4 12 get omds_st 0
+  omds_hdr_put4 16 1
+  omds_hdr_put4 20 OMDS_BLK
+  omds_hdr_put8 24 get omds_st 2
+  omds_hdr_put8 32 get omds_st 3
+  omds_hdr_put8 40 get omds_st 4
+  omds_hdr_put8 48 get omds_st 1
+  omds_hdr_put8 56 1
+  for i ulong 32
+    put omds_hdr add 64 i get omds_chain i
+  end
+end
+
+fn omds_parse_hdr fd int to int
+  rc = omds_rd_exact fd 0 OMDS_HDR
+  if eq rc 70
+    ret 70
+  end
+  if ne rc 0
+    ret 31
+  end
+  if ne get omds_hdr 0 79
+    ret 31
+  end
+  if ne get omds_hdr 1 77
+    ret 31
+  end
+  if ne get omds_hdr 2 68
+    ret 31
+  end
+  if ne get omds_hdr 3 83
+    ret 31
+  end
+  if ne get omds_hdr 4 48
+    ret 31
+  end
+  if ne get omds_hdr 5 49
+    ret 31
+  end
+  if ne get omds_hdr 6 0
+    ret 31
+  end
+  if ne get omds_hdr 7 0
+    ret 31
+  end
+  if ne omds_hdr_get4 8 1
+    ret 31
+  end
+  if ne omds_hdr_get4 20 OMDS_BLK
+    ret 31
+  end
+  put omds_st 0 omds_hdr_get4 12
+  put omds_st 1 omds_hdr_get8 48
+  put omds_st 2 omds_hdr_get8 24
+  put omds_st 3 omds_hdr_get8 32
+  put omds_st 4 omds_hdr_get8 40
+  put omds_st 5 omds_hdr_get8 56
+  ret 0
+end
+
+fn omds_reset_chain to void
+  for i ulong 32
+    put omds_chain i 0
+  end
+end
+
+fn omds_print_summary pfx view uchar * to int
+  omds_ps pfx
+  omds_pu get omds_st 0
+  omds_ps omds_s_voc
+  omds_pu get omds_st 1
+  omds_ps omds_s_blk
+  omds_pu get omds_st 2
+  omds_ps omds_s_raw
+  omds_pu get omds_st 3
+  omds_ps omds_s_sto
+  omds_pu get omds_st 4
+  omds_ps omds_s_rot
+  omds_pchain
+  omds_pc 10
+  ret omds_flush
+end
+
+note ---- Commands ----
+
+fn omds_pack_one_block rlen ulong out_fd int to int
+  omds_hash_raw rlen
+  clen = omds_lz_comp rlen
+  codec = ulong 1
+  slen = clen
+  if gt clen rlen
+    codec = ulong 0
+    slen = rlen
+  end
+  omds_fhdr_put4 0 rlen
+  omds_fhdr_put4 4 slen
+  put omds_fhdr 8 uchar codec
+  put omds_fhdr 9 0
+  put omds_fhdr 10 0
+  put omds_fhdr 11 0
+  for i ulong 32
+    put omds_fhdr add 12 i get omds_bsha i
+  end
+  rc = omds_w_all_fhdr out_fd
+  if ne rc 0
+    ret rc
+  end
+  if eq codec 1
+    rc = omds_w_all_cmp out_fd slen
+  else
+    rc = omds_w_all_raw out_fd rlen
+  end
+  if ne rc 0
+    ret rc
+  end
+  omds_chain_step rlen slen
+  put omds_st 2 add get omds_st 2 1
+  put omds_st 3 add get omds_st 3 rlen
+  put omds_st 4 add get omds_st 4 add OMDS_FHDR slen
+  ret 0
+end
+
+fn omds_cmd_pack base_arg ulong to int
+  if ne argcnt long add base_arg 5
+    ret 2
+  end
+  kind_l = omds_argu add base_arg 1
+  voc_l = omds_argu add base_arg 2
+  if or lt kind_l 1 or gt kind_l 5 lt voc_l 0
+    ret 2
+  end
+  n_in = omds_argp add base_arg 3
+  if lt n_in 0
+    ret 2
+  end
+  in_fd = int fopen omds_arg 0 ulong n_in 0 0
+  if lt in_fd 0
+    ret 70
+  end
+  n_out = omds_argp add base_arg 4
+  if lt n_out 0
+    y = fclose in_fd
+    ret 2
+  end
+  out_fd = int fopen omds_arg 0 ulong n_out 577 420
+  if lt out_fd 0
+    y = fclose in_fd
+    ret 70
+  end
+  put omds_st 0 ulong kind_l
+  put omds_st 1 ulong voc_l
+  put omds_st 2 0
+  put omds_st 3 0
+  put omds_st 4 0
+  put omds_st 5 1
+  omds_reset_chain
+  omds_build_hdr
+  rc = omds_w_all_hdr out_fd
+  if ne rc 0
+    y = fclose in_fd
+    y = fclose out_fd
+    ret rc
+  end
+  dn = false
+  for outer ulong 999999
+    if dn
+      break
+    end
+    for inner ulong 999999
+      rlen_l = omds_rd_raw_blk in_fd
+      if lt rlen_l 0
+        y = fclose in_fd
+        y = fclose out_fd
+        ret 70
+      end
+      if eq rlen_l 0
+        dn = true
+        break
+      end
+      rc = omds_pack_one_block ulong rlen_l out_fd
+      if ne rc 0
+        y = fclose in_fd
+        y = fclose out_fd
+        ret rc
+      end
+    end
+  end
+  omds_build_hdr
+  rc = omds_pw_hdr out_fd
+  if ne rc 0
+    y = fclose in_fd
+    y = fclose out_fd
+    ret rc
+  end
+  if ne fsync out_fd 0
+    y = fclose in_fd
+    y = fclose out_fd
+    ret 70
+  end
+  if ne fclose in_fd 0
+    y = fclose out_fd
+    ret 70
+  end
+  if ne fclose out_fd 0
+    ret 70
+  end
+  ret omds_print_summary omds_s_pack
+end
+
+fn omds_verify_one_block in_fd int out_fd int do_out ulong to int
+  rc = omds_rd_exact in_fd 1 OMDS_FHDR
+  if eq rc 70
+    ret 70
+  end
+  if ne rc 0
+    ret 32
+  end
+  rlen = omds_fhdr_get4 0
+  slen = omds_fhdr_get4 4
+  codec = ulong get omds_fhdr 8
+  if or eq rlen 0 gt rlen OMDS_BLK
+    ret 33
+  end
+  if or eq slen 0 gt slen OMDS_BLK
+    ret 33
+  end
+  if gt codec 1
+    ret 33
+  end
+  if or ne get omds_fhdr 9 0 or ne get omds_fhdr 10 0 ne get omds_fhdr 11 0
+    ret 33
+  end
+  rc2 = omds_rd_exact in_fd 2 slen
+  if eq rc2 70
+    ret 70
+  end
+  if ne rc2 0
+    ret 32
+  end
+  if eq codec 1
+    if ne omds_lz_decomp slen rlen 0
+      ret 33
+    end
+  else
+    if ne slen rlen
+      ret 33
+    end
+    for i ulong rlen bound 65537
+      put omds_dec i get omds_cmp i
+    end
+  end
+  omds_hash_dec rlen
+  for i ulong 32
+    if ne get omds_bsha i get omds_fhdr add 12 i
+      ret 34
+    end
+  end
+  omds_chain_step rlen slen
+  if ne do_out 0
+    wrc = omds_w_all_dec out_fd rlen
+    if ne wrc 0
+      ret wrc
+    end
+  end
+  put omds_st 6 add get omds_st 6 rlen
+  put omds_st 7 add get omds_st 7 add OMDS_FHDR slen
+  ret 0
+end
+
+fn omds_run_verify_or_unpack base_arg ulong do_out ulong to int
+  n_in = omds_argp add base_arg 1
+  if lt n_in 0
+    ret 2
+  end
+  in_fd = int fopen omds_arg 0 ulong n_in 0 0
+  if lt in_fd 0
+    ret 70
+  end
+  out_fd = int -1
+  if eq do_out 1
+    n_out = omds_argp add base_arg 2
+    if lt n_out 0
+      y = fclose in_fd
+      ret 2
+    end
+    out_fd = int fopen omds_arg 0 ulong n_out 577 420
+    if lt out_fd 0
+      y = fclose in_fd
+      ret 70
+    end
+  end
+  if eq do_out 2
+    out_fd = int 1
+  end
+  hrc = omds_parse_hdr in_fd
+  if ne hrc 0
+    y = fclose in_fd
+    if eq do_out 1
+      y = fclose out_fd
+    end
+    ret hrc
+  end
+  put omds_st 6 0
+  put omds_st 7 0
+  omds_reset_chain
+  remb = get omds_st 2
+  for outer ulong 999999
+    if eq remb 0
+      break
+    end
+    chunk = remb
+    if gt chunk 999999
+      chunk = 999999
+    end
+    for inner ulong chunk bound 999999
+      brc = omds_verify_one_block in_fd out_fd do_out
+      if ne brc 0
+        y = fclose in_fd
+        if eq do_out 1
+          y = fclose out_fd
+        end
+        ret brc
+      end
+    end
+    remb = sub remb chunk
+  end
+  tr = read in_fd omds_raw 0 1
+  if ne tr 0
+    y = fclose in_fd
+    if eq do_out 1
+      y = fclose out_fd
+    end
+    ret 32
+  end
+  if or ne get omds_st 6 get omds_st 3 ne get omds_st 7 get omds_st 4
+    y = fclose in_fd
+    if eq do_out 1
+      y = fclose out_fd
+    end
+    ret 35
+  end
+  for i ulong 32
+    if ne get omds_chain i get omds_hdr add 64 i
+      y = fclose in_fd
+      if eq do_out 1
+        y = fclose out_fd
+      end
+      ret 35
+    end
+  end
+  if ne fclose in_fd 0
+    if eq do_out 1
+      y = fclose out_fd
+    end
+    ret 70
+  end
+  if eq do_out 1
+    if ne fsync out_fd 0
+      y = fclose out_fd
+      ret 70
+    end
+    if ne fclose out_fd 0
+      ret 70
+    end
+    ret omds_print_summary omds_s_unp
+  end
+  if eq do_out 0
+    ret omds_print_summary omds_s_ver
+  end
+  ret 0
+end
+
+fn omds_cmd_inspect base_arg ulong to int
+  if ne argcnt long add base_arg 2
+    ret 2
+  end
+  n_in = omds_argp add base_arg 1
+  if lt n_in 0
+    ret 2
+  end
+  in_fd = int fopen omds_arg 0 ulong n_in 0 0
+  if lt in_fd 0
+    ret 70
+  end
+  hrc = omds_parse_hdr in_fd
+  if ne hrc 0
+    y = fclose in_fd
+    ret hrc
+  end
+  if ne fclose in_fd 0
+    ret 70
+  end
+  for i ulong 32
+    put omds_chain i get omds_hdr add 64 i
+  end
+  ret omds_print_summary omds_s_ins
+end
+
+fn omds_run base_arg ulong to int
+  put omds_on 0 0
+  if not omds_ensure_bufs
+    ret 70
+  end
+  if lt argcnt long add base_arg 2
+    ret 2
+  end
+  if omds_argeq base_arg omds_c_pack
+    ret omds_cmd_pack base_arg
+  end
+  if omds_argeq base_arg omds_c_ver
+    if ne argcnt long add base_arg 2
+      ret 2
+    end
+    ret omds_run_verify_or_unpack base_arg 0
+  end
+  if omds_argeq base_arg omds_c_unp
+    if ne argcnt long add base_arg 3
+      ret 2
+    end
+    ret omds_run_verify_or_unpack base_arg 1
+  end
+  if omds_argeq base_arg omds_c_stm
+    if ne argcnt long add base_arg 2
+      ret 2
+    end
+    ret omds_run_verify_or_unpack base_arg 2
+  end
+  if omds_argeq base_arg omds_c_ins
+    ret omds_cmd_inspect base_arg
+  end
+  ret 2
+end

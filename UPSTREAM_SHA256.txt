@@ -1,0 +1,31 @@
+# Frozen upstream SHA-256 manifest for Heman10x-NGU/blood.cpp (llama.blood) + anomalyco/blood pkg/gguf
+# Upstream blood.cpp commit: b725c792a00561ce2406c39f865bef27572a77e1
+# Upstream blood pkg/gguf: https://github.com/anomalyco/blood.git refs/tags/v0.0.22 commit 0d07ddcf89721ce27cff19f8a346029fc0f28937
+# Upstream pkg/gguf blake3 lock hash: b9df1cfb531a2dc16595e1d11f1aa96418bb0540d71bb24f1c3b9db814d6e78c
+# Scope: 17 non-test src/*.blood + src/package.blood + 4 pkg/gguf/*.blood (22 files total)
+#
+# --- 17 non-test src/*.blood ---
+a5de1c639cefbad2fafbb3cd5e8175a9c1cd5e4a57ea1b44c3847e57e75f4d49  src/chat.blood
+25fe40b447f03d061f7d40725e51b2571ddb8cff4bfca4c2d1c8e675a783300d  src/demo.blood
+99e2dfccbbe504033123fbef9860cef01ccfea3787b517860ef041f80e12f5a5  src/enc_attn.blood
+442bd40d4f37a59cfd9b8d4978ceb9269ac1f28ad0e8f92851c400b607802be1  src/enc_attn_tail.blood
+72acb2ee5f699876042bec6c8e458c5084c56f4dc130605789c35911ae061f8a  src/enc_matmul.blood
+579e79cbcdba856978f4be1dc4bd09e42cbc2e2ea01c7ad4301fd88459bbaeb3  src/enc_matmul_pre.blood
+915834ce5976b23468d80e1d81f9e62181aa242d847c4cf67a2468179d95dad3  src/enc_ops.blood
+4cb9b8b67d6c970653be7a67420f12b98630bb14c086210316e7a18b1076231d  src/gguf_loader.blood
+eb4dd578585d67c00988db409c9f9e3c2e40e166e2811bab86fd223120de1dcd  src/graph.blood
+fd77552bc1d24def806545c597138a0a71ba9e9926110dc2078e302a63383f73  src/kernel_api.blood
+9501c86e6516f27fe99552a8cc847d20301a5fe826a633f520f80073792aeb4f  src/main.blood
+029c89fefaff3c866ef4c84774969f909685fb534fc6004871c8cf999a55a225  src/metal.blood
+738a1439ff06f03c5e2eaa85285ddd6716aa959c3f90f26f0d16e7385d91a36c  src/model.blood
+aec7d39901871e57e6ad6ff6a4af6bfe16d7dea93722be37e75a853e659cb226  src/sampler.blood
+cbc056ca5df9fc569d4ff6a1f78306a8979a473e37da263bd7932aa2ecd157ba  src/scheduler.blood
+9df4bae4bdd7e0c8fdab490fddaed0254421621780f14f2fb1437ab3cd704ce5  src/tokenizer.blood
+fa4c60ded7d1011b423e0629dd6d92d3095752bcc7f689f9e3a62cda0076f206  src/unicode_tables.blood
+# --- src/package.blood ---
+e99bc0a543b2dd43db8cccebee31332e51cc6c63c5938819d37b9c36e1c78aaf  src/package.blood
+# --- pkg/gguf/*.blood (copied to examples/macos/omega-vs-blood/upstream_gguf/) ---
+8b8279745d65a2642870cd297542938ac0187f075de9e79d947641bc2ab38fe2  pkg/gguf/gguf.blood
+955b4a5d50658f3e4e0f3b5d6485ab73c97a7ff3a63f0f29f10bdabe15aa2b17  pkg/gguf/gguf_kv.blood
+51f187acd4256b70ae158fa18c1108f9b4214440eb9aa9712a969f6bfa9c3baf  pkg/gguf/gguf_tests.blood
+a9e8dfddd495edc3171b0b64c1e953ca94e1b4b756576b7379c18ae941604fe6  pkg/gguf/package.blood

@@ -1,0 +1,1372 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/uncol/blood_metal_macos.om: Pure Seeded OM-2 Apple Silicon ARM64 Mach-O Metal bridge.
+note Library unit for target a64macos (no target/om2/fn main; all private symbols bm_/BM_).
+note Implements all 23 bc_* functions of metal_bridge.h via Metal.framework, Foundation.framework,
+note and libSystem with zero clang, zero Objective-C compilation, zero network symbols, cached
+note SEL/Class tables, O(1) buffer metadata cache, lazy PSO materialization, 24 KB-window LZ77
+note embedded MSL shaders, and deferred atomic content-addressed MTLBinaryArchive disk caching.
+
+const BM_RTLD_NOW ulong 2
+const BM_RTLD_DEFAULT ulong 18446744073709551614
+const BM_O_RDONLY_CLOEXEC ulong 16777216
+const BM_PROT_READ ulong 1
+const BM_MAP_SHARED ulong 1
+const BM_MAP_FAILED ulong 18446744073709551615
+const BM_NSUTF8 ulong 4
+const BM_MTL_SHARED ulong 0
+const BM_MTL_LANG_3_2 ulong 196610
+const BM_MTL_UINT ulong 33
+const BM_MTL_CONCURRENT ulong 1
+const BM_MTL_BARRIER_BUF ulong 1
+const BM_MTL_COMPLETED ulong 4
+const BM_MTL_APPLE9 ulong 1009
+const BM_MTL_OPT_FAIL_MISS ulong 4
+const BM_BCACHE_MASK ulong 127
+const BM_MMAP_CAP ulong 64
+const BM_LP_CAP ulong 256
+const BM_MSL_CAP ulong 131072
+const BM_FNV_OFF ulong 14695981039346656037
+const BM_FNV_PRM ulong 1099511628211
+const BM_LZ_WIN ulong 24300
+const BM_MSL_FNV ulong 7286031433414128672
+
+text bm_p_fnd "/System/Library/Frameworks/Foundation.framework/Foundation"
+text bm_p_mtl "/System/Library/Frameworks/Metal.framework/Metal"
+
+text bm_t_sys "open|close|fstat|mmap|munmap|statvfs|getpagesize|memcpy|memmove|strlen|strerror|__error|getenv|access|rename|unlink|getpid|"
+text bm_t_mtl "MTLCreateSystemDefaultDevice|objc_getClass|sel_registerName|objc_msgSend|objc_autoreleasePoolPush|objc_autoreleasePoolPop|"
+text bm_t_cls "NSString|NSURL|NSArray|MTLCompileOptions|MTLFunctionConstantValues|MTLComputePipelineDescriptor|MTLBinaryArchiveDescriptor|MTLResidencySetDescriptor|"
+text bm_t_sel0 "alloc|new|retain|release|retainCount|UTF8String|localizedDescription|initWithBytesNoCopy:length:encoding:freeWhenDone:|initWithBytes:length:encoding:|fileURLWithPath:|arrayWithObject:|newCommandQueue|maxBufferLength|recommendedMaxWorkingSetSize|currentAllocatedSize|supportsFamily:|newBufferWithLength:options:|newBufferWithBytesNoCopy:length:options:deallocator:|length|contents|setLanguageVersion:|newLibraryWithSource:options:error:|setConstantValue:type:atIndex:|newFunctionWithName:constantValues:error:|setComputeFunction:|setBinaryArchives:|newComputePipelineStateWithDescriptor:options:reflection:error:|maxTotalThreadsPerThreadgroup|"
+text bm_t_sel1 "threadExecutionWidth|staticThreadgroupMemoryLength|setUrl:|newBinaryArchiveWithDescriptor:error:|addComputePipelineFunctionsWithDescriptor:error:|serializeToURL:error:|setInitialCapacity:|newResidencySetWithDescriptor:error:|addAllocation:|commit|requestResidency|addResidencySet:|commandBufferWithUnretainedReferences|computeCommandEncoderWithDispatchType:|setComputePipelineState:|setBuffer:offset:atIndex:|setBytes:length:atIndex:|setThreadgroupMemoryLength:atIndex:|dispatchThreadgroups:threadsPerThreadgroup:|memoryBarrierWithScope:|endEncoding|waitUntilCompleted|GPUStartTime|GPUEndTime|status|error|name|reset|"
+
+text bm_e_sys "system library init failed"
+text bm_e_nodev "no Metal device"
+text bm_e_noq "no command queue"
+text bm_e_plong "path too long"
+text bm_e_open "cannot open model file"
+text bm_e_stat "cannot stat model file"
+text bm_e_mmap "mmap failed"
+text bm_e_nbnc "newBufferWithBytesNoCopy failed"
+text bm_e_nbuf "newBufferWithLength failed"
+text bm_e_bwr "buffer write out of range"
+text bm_e_brd "buffer read out of range"
+text bm_e_bcnb "buffer copy without a buffer"
+text bm_e_bcdst "buffer copy out of range of the destination"
+text bm_e_bcsrc "buffer copy out of range of the source"
+text bm_e_svfs "statvfs failed"
+text bm_e_lib "shader compile failed"
+text bm_e_kfn "kernel not found"
+text bm_e_pso "pipeline failed"
+text bm_e_res "residency set failed"
+text bm_e_cb "no command buffer"
+text bm_e_enc "no compute encoder"
+text bm_e_bbuf "bad buffer binding"
+text bm_e_bprm "bad params binding"
+text bm_e_tgm "threadgroup memory must be a multiple of 16"
+text bm_e_cbf "command buffer failed"
+text bm_e_msl "embedded MSL buffer overflow"
+
+text bm_env_nocache "OMEGA_METAL_NO_CACHE"
+text bm_env_eager "OMEGA_METAL_EAGER_PSO"
+text bm_cp_pre "/tmp/omega_blood_mtl_"
+text bm_cp_ext ".binarc"
+text bm_cp_tmp ".tmp."
+text bm_hex "0123456789abcdef"
+
+note BM_MSL_TEXTS_BEGIN
+text bm_k00 "#include <metal_stdlib>\nusing namespace `##@;\nconstant uint FC_ROWS     [[function_`,#G(0)]]`M#VHEAD`##W`P#V1`V#VKV`)#Y`P#V2`d$0_DIM`S#V3`V#VCHUNK`]$f4`##Vstruct MmParams   {`&#cn_in, n_out, n_rows, row_bytes; }`/#_Attn`)#b`)#_prefix_len,`,#.cap, tail`&#,agent_stride, n_`)#Hparts`##2arts; float scale;`)$#os0`8$ENor`,%)`/%'`&$vn_embd`,#hep`;$~Rope`]#Yheads, head_dim`)#,`&$v`8#hVec`,&I`,#h`]&>`/'T`&$UOM_LOG2E = 1.44269504088896340736f`S#UN2   = 0.69314718055994530942f;\nstatic inline`#$Z2 sg_pos(`#$ilane) {\nreturn`&#C(((lane >> 2) & 4u) | `2#71) & 3u),`5#6`##K2`&#K`##6& 1u));\n}`A$K`)'{g_row_max(`&#3v) {\nv = max(v, simd_shuffle_xor(v, 1));`,$s`g#I8`y$?sum`>$?+=`Y$9`/$8v +`Y$5;\n}`A,_MM_OUT = 16`D,{MM_TILES = 2`M#>R1`)#]4`P'v mm_u32(`##Y device uchar *p) { `)$vas_type<uint>(ushort2(*`>#Zpacked_`)#@ *)p)); `V&Kmm_half`y$A`##P`D$1half`#$'; }\ntemplate <typename T>`A$<simdgroup_matrix<T, 8, 8> mm_tile(vec<T, 2>`&'|`g#S;\nreinterpret_cast<thread `2#h&>(m.`&#8_elements()) = v`2)w`Y)X2 mm`#0)(`2$M`##;8x8 m`5&/`]$O`)#j`Y$L`J'Khalf`#$=code4`&-dv,`&&{bias`M(i`##U>((v & 0x03C003C0`#-I0x4C004C00u) - (16.0h +`&#n`s$E6`)$E`|$:3F003F`,$:540054`)$:96.0h`J$1uint4`,$1s`)$2a,`&+Xb`)#*hi`50I`##E4(a, b, a >> 4, b`##*)`&$NF`&#$`&03`&#Phi << 4, `&#+2, hi`##/`,0c0x30`&#$u`)/>`)74X8 {`&-^`,+9`&+~*a, *b;\nMmX8`>+Y`)#Bx`)%+`&7g`&2npos) : a(x + (2 * pos.y) *`##I + `,#6x), b(a +`##;) {}\nvoid load`&&9k, `>)b*v) `&$Q`)#:`,%&`)#Br0 = `A-Q`,#^)`#$3k)`)0:`/#U1`j#Ub`)#Uv[0] =`)#;(r0.x, r1.x`##=1`>#=y`##=y`#&z};`5.lbool HAS_MIN>`2'9Q4 {`,)9`#$Oexpr`&#,`/2+SG8`)2a`s#KHEAD =`,$. ? 4 : 2`y#YBLOCK =`&#c+`s$1`#->BIAS`;$10.0h : 8.0h`/#a`#(0r`A)C`)2Hw`))C`/:U,`)(;`v)l sg`5)u`G))acc)`/(z`#+/xt(x,`)#epos`/(d`##qtile`&$H = 8 *`5<1`8#In_blocks =`&*u/ 3`,6j`A%Frow = w +`&+7`8#v + sg *`&'(`;$'rstep =`#(H`A#B`22jhalf8x8 on`#$wmake_filled_`G4_half`)4c(1.0h);\nfor`&.r b = sg; b <`/%G; b +`#$I`#?& +=`&$^`2&b`&-1 = b *`#%n`)',xv[4];\nxt.`#-Xk, xv)`5#2`#)V, xv + 2`/'7`>&Ib1 =`&$?`5'K`;&6q0 =`,:@`&#K`)*X4`//M, q1`2#Gb1`P#F`;.B d`)#y`#9yrow), d`)#g`##5b1`A#Sm0`;+F`5#^`#%K : 0.0`,Au`,#V1`S#V`#$j`5#U`)&dsx_p`2/90.0f);\nif (`)#f`>:0`/8asx;`8:Gultiply(sx,`#)5,`,:}<`##T>(x`#0d+ x`#0O`##*2`)#*3]));\n`)$P`/9zx`2?h`5*?`/$Hx`)&_`G$,), x`)&i`A#>1]`/&s`P#u2`S#W2`##u3`S#>3]);\n`V&2`V&1`2&*half>(`/;<q0 << 6,`#0x)), x0)`P#g_accumulate`p#r>> 2`5#r1, s`|#u`s$i`8#u2`|#u`|$l`8%_3`&#uacc`)6pma(d0`##e`&(r), `&#?`D*K`;#Um0,`#+$`5#O}`|'^`|'^4(q1`|'^`|%q`5#r`|'^`|#u`D$i`|'^`|#u`;$l`Y'^`&;4ma(d1`J'^`#,b`G'^`/#Um1`8'^`##O}`##$`;9*16_t4`|9.`|9.`|9.`29.0`P#71`G9D0`V9E`)#@1`#@|8`)@r`|9p`|9p`|9p`|9p`s9p`|9n`|9n`|9n`a9n`|9l`G9l0[4], xv1`)9u0`59v0`#9w`,#4`/9x0`)9yxt1`5#O1`;#4`/#O`&7H`57A0`G7B, sx1`|7X`S7X`#081`Y7_0`a7a0`,7b0`,7c0`,7d0`,7e`P#v1`a#v1`,#v1`,#v1`,#v1`/8[`&%l`28]`#11`)%l`2#81`#-k`&=<`#'P`)<M`#'fm`&#4`/(pf = 0; f < 4; f++`2(U`A>Op`/>Of *`;>Sq[f]`5>%p`V>%d`/#H`&<bp`D'^m`D#C`)([`m;1`S;20`);30`S;40`v;50`S;60`);70`S;8`#(W`j#y1`S$t1`,=)`S$t1`v$t1`S$t1`)$t1`S$t`#)U`|(e`2.<v = q[f`,gy`M0$w`8%J`A65v`;8r`g#h`8%r`G#h`88h`g#h`8&#`P$P`|#h w`8&I`P$P`5%:`P/=0, s`Y/;0, w0, x0`|;g`##N1`#*q, s`|#R`##R2, x02`|#R`,#R3`#*|`)#Racc0`&,{`#:^[f]`5:a0`&:b0[f`P:c`5#Zm`##Z`#0:`8#T`P%~1`)%~1`|$x`##N1`#+{, s1`|#R1`)%~12`|#R`,#R3`#,*`)#Racc1`a%~1`&%~1`V%~`5#Z`,%~1`)%~`)#T`P=h`|=d`|=d`5=dlane`>=D`ASf`##Hi =`##L`#l7`|<H`A:Q`/le`V:X`2$4`#$H4`&K>`PZ?4 *)`#>R32 * b`)4bi`>O.4`&Kd`|#d`/#d`#:P`AOusx`;O?dot(x0 +`#E&`&#p(1.0f)`DP#`Ail0`)?-b`2>T`S2,`/l;`m7wp = p0`)7u`V@rq`27|`A7{`G&;n0`,<d4(`/ltchar4>(q`AdC) -`)ky`#0e`D#n1`d#n(q`Se:`G#uacc`5+d`)9Ap),`#'5n`#1D) +`&#0`#.&`)G8`S,S`M#n`#:0, sx`5#Y`&,X`2v{MmQ6`|ax`&ax8`|a>`)a>210`D_U_so`VqD`|-i`]-if`,HUk`gHU&acc0`A-|unit`5-^128`aG*_base`)+$ulong(f * 8`,G=)`P*B`Yan`2+Xu = sk; u <`&$T; u += 4`MF*u * 128, bl`&#1>> 1, h`##.& 1`/0,`AA)`&A(`&%-+`##a`AHa`)B6f`8@G + 208`/+>`#*~ sca =`/nv`)+6`,Ai + 192`)Kbh`2:I`,#^b`s#^6`8#^`2&6g`&.ng < 2; g`d.flo`#I@+ 64 * h`#0j * g`8CC`8.t4`#>W`2p>`)$Ulo)`#69`&#.`#1g`2#3`#$t28`,1}`V$-`2%k`).hsc = (g == 0) ?`,.ssca.x, sca.z, scb`&#0b.z) :`8#Gy`&#Gw`&#@`##0b.w`5J[um`$$=`#a3`/&Ms`&&Ms`&AGs`&&M`2e82`8e8`,%?s`/%?`)eJ`M>bt`S;[t`YU*6(v[s]`#s3)`&&]`J_k`y;,`s$%`#2?`S$%1]), t);\n`&&7fma(sc[s`5;Yt), sum`#1Facc`#4>ma(df`##9`&>B`aV)so`|V*`|0Y`|0Y`P0Y`P#7`5V2`|0p`|0p`|0p`|W<`mW<`|1>2`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`|1>`;1>0`)1=, s1`|1H`GOokk = `M1B`|P#`s1.`|O|`s0n`;]e2`)]e`&3D`,]Q`/]f`P350`V36`)Nq`VVN`|2t`)O(`VVq, t`#$V`,2.`D2T0)`)NW`2_3`/_F`P%1`VQ$t`)N$`VVi`|%1`)N7`VW., t`#$V`#Dk`M%11)`)Mh`J4e0`/4dacc`,#d`##<1`&MB`|M?`|4y`|4y`|M?`GM?,`#/T`?:V1u`&2;`/#83`&#8`]MJ4`,MJ`#5E256`)ML`#3P`,Lb`&}K`m-<x`#+U`sM-256`)M.12`#1p`J-a`5Js`|L9`mL9`,c/`8k4`5M=`a2np`a2ni`|2j`p2jp`s2ji`2/l`)$c`&$b`$D< = `>&r`&#>)`&#z`26; + g`,/r`|@b`,'|`2=v`&ML`#$;[`#'V]`)M;`YN=v[s]`#N+32`#3R`#(l`/>O`dMC08`&#G`pMF4K`|MG`,L{14`3?H`|Mu`&#J`*Dccales`S-r`07O`D>U`6)*`#U0), u`9(u + 8), u`)bu`28L`;sh2 `#)}`'Eou0, u`$ES0x3F`&#$`;XG2 hi =`&(&2(u2`#$'`^8m`,#H`)#y`W8[`*9nselect(lo`*90 != `&C/`34}`#%gNB`)&$SK_STEP`0@v`&1Lun_so`|1P`|1P`|CK`>C6(&acc)[NB]`2'd`|up`|up`#up`|D0`|D0`vD0`|CC`)',`jCI`|C;`;C;(`&Cu)`Py^2 sm =`,+nb, `2%y`,?p4`dYvsm.x)) *`2D&`D#bm`p#by`>#b`,x)`/&9c`&0Sc`&CFc`d43q`)CE16`83Z`#2]c`]CJ v`5-}q), v`5-yq`>b7`J)ml`jo[`-.10.0h)), l`joD`--l`&#O`g$:`joE`-*j`/$:`jo.`-*G`v$:h`y%R`/#i, h`y%R`/$i`g$:`y%R`8$:`y%R`G$:`)7Jl_`#Gws4`#6rc], sh`>#5 + 1`/u=`*86`)#Xm`2#Xm`)#X`,#5`)#X`2*on`&*on < NB; n`8*p`/^J + n`#.z`SO=`&10lo`#}:hi`?<t`,+@c, lo); `J#;`*%^`#;X`'&/`M#D3`$JH`]#d48`$Jd`&#d`Pu?, tm`VE<m`Z$_lo`'$^lo`'$]lo`'$[lo`h%R, l`JF.`##n`|F-s, l`JF,`#$G)`}2#`&#d2`P#d`#|@`|#ds, l3`P#d3`,#dacc[n`,=B`#*N`?2Ufma(-`#*0`5Gnm`)jXn`]&I`a'<hi`&'<hi`&'<hi`&'<hi`m'<h`J'<`##n`|'<s, h`J'<`#$G`|&V`)#d`J'<`#%%`|#d`)#d`J'<`&%^`P'<h`Y'<`>#:`A'<`)At`|m3`|=-`|=-`|^V`,m3`)#2a`'8f{};\n`&>j<1, 4>(w`6gm, `/]Uf,`#$'`##}a`)~D = a[0]`6[d`|b-`|%S`|%S`|b-`Vb-`/%j2`A%j2, 2`|%j`M%j`#Q$`##/1`M%w`|%r`|%r`|Q&`dQ&7`|Pl`|Pl`DPll`&Xeh`#Xd`,[Nl, sh`|>Q`M%Vpx = `]P|`25D`&O6xl[c`jQkpx;\nxh`p#F(p`&~?);\ns`)#s`#}wl[c]`A}u;\ns`)#q`##Dh`P#D}`|RQ`|RQ`yRQ`JD'p`|D'`MD',`|Ci`sQ?`g(9`03H`8S>`dChi`>nt`2=G`jQr`E#*, `#'u`/Qu`J#u`#>+`m#y"
+text bm_k01 "`'2L`K$,`#+8`5$$`-:-`)?Lins`)(|m4`/(ysl[0`#@2`&#)l[1`&#01`#4:`b$p`#SW`&4}`B$:mins`/St`VSu80`|Su`,Su3`|St`/St`]PXNF`GPS`|0|`|0|`}J'`DPH[NF`5PL`zHc`}IO`}I.`hI.`}Gw`<Gw`0IJ`}G{xv`#%]`>bB`|E~`vE~`<a^[n]`Tab[n]`0B]`S0|NF`}DX`WDX`&#Qhalf4 a0 =`&#-`/-=`As5`#+e`>q,`/16`)#h1`|#h+ 18`Y#i`)ue`EEl`|o~`/L)a0.xz),`PoVa0.yw`}@C`;#U1`)#r`JM8a1`&#r`v(p`}Y/`2DU`Sm}[n]`|DX`&C2`Sm~[n]`|D[`2#g`JD[`&#g`|D_`/#g`JD_`&#g`ADc`6=u`KXS`##A`aDI`|0~`|0~`|0~`?p3`5D<`/AS run<1`jAPsg`2AM`3aCa[0]`,AR`&E2`##4`PAW`}Zd`|%^`|%^`}Zd`GDG[4`8%u2`jG3`8%u`tLF`6F9`#&'f`)Dk`,#51`&#5`|tw`|&8`|Ds`|Ds`8Ds`]D[3`;D[3`$C&`?78`/tN`}B2`BBt`|B5`|B5`dB5`n>x`A>p`>3k`84Ri)`#>nv`9?9`/=A`_-]`)=WF`#'4`}>w`Ap$`+-(4>`%%5`V,8`$_Xif (is_same_v<T`(+H>)`.**`/#l(`&6H`X1'`&6q`(1%`13a`/#]`,&5`&&D>`+).`(1[`]#v`)#@`&#x << 16`&@k`|?Z`|?Z`|+e`|.{`y?Z`P6m`,#B`v7O`p<<s`/4e`moq`#$?`,or`*d#`|@v`|@v`S@v8`2kV`2%+k`#@u`&@7 k`).F; k`,@l3`&P$`2zbub`)zdub <`##Xsu`#.q16`^.)sub`DA9`#Pf`m&v`%/4`jA.`9*y`&A+`|@inst`5,qv =`),u`P@j`+/kk`4.K`f80`;?.T>(v`M?*`##9`|>2`@9>`P;q`&)c`p>-,`,*.`|<f`/#s`p><`G<E`|+s`d'F`8=Z`/=S`5$*`|=G`|.k`|.k`|=G`|=G`|=G`|=G`|=G`|%^`|%^`|=G`|=G`|=G`|=G`|=G`|=G`|=G`|&8`|=G`&(k`;1c4 *`##O`G1d12`N]{`y=)k`|<x`2,)f] +`&V~`)<.`&0L`P<y`#0I`)<)`)-P`S;zQ>\n[[max_total_`&%qs_per`)#.`#.~(Q::`(5<32)]]\nkernel`&'Emul_mm_dec_r8(`S5fw [[buffer`%Vn,`Sc5x`2#G1`##G`>#Ay`2#A2`2#han`7U<&p`2#F3`##F`&7_g [[`5%;_posi`%V2in_grid`2#Lid`/#M_index_in`8%x`/#Lsg [[`223`m#N`#CC`J#{`/#b]])\n`))>`#@$`&?w = `&'/;\n`5#y`,-?part[S][`.NZ][32`/{_`/.0`#9@`%S4`%S/`/8Cacc`2#]`)khQ::r8`#)Q`'+=tg) *`.O}* p.`5,L`;#/x, p.`D.<cc`g+*`#$@`)+)`#%7sg][f][lane`#.:`#+=`;%h_barrier(mem_flags::mem`8'*`*bNsg >=`/$.`,Ba`}UN`-7lS`67l+=`)$j]`#$m`#$j;`A*Dout = y`/&L`=G?p.`%]K + tg`2&d`)]%`0/3;\nout`&4Qsum`,#2`)#_`,#8y`>C:`|-a`>-a`|-Z8_so`|-^`|-^`|-^`|-^`|-^`|-^`|-^`|-^`|-^`,-^`]-B4][2`|-;`#-;`5Bwf`&Cx`'E<s`)D*>> 1`8-c`-O,`)-Z`#zp`|-_`j-_`;vj`'Hu`&+Rk`D->0`|-<`]-<<`5u'`,-.`#$.0`5,_ +`&#61`M#62`M#63`|-@`|-@`|-@`|-@`|-B`d-B`)$E/`7_v`v-S1`|-P`|-P`|-P`|-P`|-P`P-P`|-&`|-&`>-&`&%+`)6U`&&Y`,6V`8,Xirst =`P(T`2=x`#,O1`5,K`##X`&);`|,E`)@B`p7$`SY&`)xH `.h.um(`<v(`#%y`'[Jy[`&%8+ `#Bms`|*.`|4N`s)y6`|)z`|)z`|)z`|)z`|)z`|4L`|4L`|*H`|*H`g?-`p?(`#I;`|4g`>?$0`/Iq`5#71`2#7`#+(`#Kz`D4U`#bi`|+.`A?3`'ZK1`~4E`/?5`#JS`;4x`#?9`/#B`#Jb`8#B1`##B}`|5A`D5A`5.7`&x_`*BZ`/7|3u`|?f`s?fb`2$x`v5H8`)fa`j5P32`)J:`|5K`|?k`|.=`|.=`/.=`|?l`|.@`|.@`|.@`|.@`|.@`|.@`|.@`|.@`|?l`).'`|?o`d?o3`>?o`3$0`5?o`&-A`;?|`*9<`|.H`|?y`A.K`8@#0`D@&`8#?1`>.)`|@C`G.$`S@5f]`#$)`D@8`8#9`|-G* sk`|-H`|-H`Y-H#define MM_DEC(NAME, Q) \\`2-d[[host_name(\"`5-(\" NAME \"_r16\")]] `d-P<Q>( \\`S-R`VY?,`G#2`M-%`&YX`J#();`|%-`8%-8`m%,8`|%+`|%+`|%+`|%+`Y'6`p'5`|%+`|%+`|%+nt);`A)Q_SO`|)T`|)T`Y4(`|%E`|%E`|%E`|'N`|)W`VR~`|%.`|%.`|%.`|%.`|)Z`|)Z`|%+`|%+`])Z`)0'\"q4_0\",`$n?<false>)`8#>1`,#>tru`2#=_SO(\"q6_K`&#@6`>#:4`,#:4K`5#p8`,$080`2#8f16`##7`#~6`'1d`2#?b`>#@`&pv)\n#undef`)+a`>#0_SO`2:d`#7_PRE_R = 64`)7w`;#<O`a#<`$={`-;;`>#<S = 36`S#sS = 6`-jN`;#=THREADS =`$In`,kqinlin`,'ypre`'&H`^$H`-$0`'tZ`AjT`%~^*)p); `/lv`)$'`#$Mpre`$'&`v$%`0CNint>`*$A2`n$A2`*%;`#$@`$'DPreQ4_0 {\nusing T`*9M`@BSdecode`S$Yro`,na`*Q2`#9I`,n5`&=c`&%aws_col`b<$`0<#`&9[k`$,K) * 1`0o2`##ld`Jn=`)&gb`;>7shift`)oA(part`'mq`@IYoff =`$+#8`/#I&`G#H0 =`/'Ob +`##Y`.|?`D#:`$vf`?=:`$l+`*)q`LIJ`$hF`#$w`RIO8.0h) * d`A#w1`j#w`$h'`|#w`;%Sj0`*&Dpart;\n`&'i[(j0 + 0) *`),.] = v0.x; `;#D`$qa`;#Dy`A#h`#(+`;#Dz`A#h3`G#Dw`A#h4`A#D1`G$P5`G#D`D$P6`G#D`D$P7`G#Dw`#UX`0K)`&,,1`|,,`|,,`|,,`|,,`P,,20`|,,`&,,, m`a#?`0u+`|,O`P,O4`|,O`|,O`s,Ofma`|,R`J+Y, d, m`D#u`.1A`|,P`v#u`|,K`|,K`|,K`|,K`|,K`|,K`|,K`|,K`|,KeQ6_K`|,K`|,K`|,K`|,K`>,K25`#%P`%Vc`93.b`$3.% 256`'cdkb`(&4,`#X)(kb %`'%S`f{Q`LBL`#PD(s`;,(`>#V`%+e`FA}`;$el`;-Ds`&-A, h`,#9`%0w`[2T`c2Q`CEl`)O:`C~f`A+F`EPN`/=7`.G5 *`)<~sc[j0 / 16`4r?`&%:`8.m`$xRj0`.#j`A#9`;.k`(0S`8#a`$xO`##a`$}w`A#9`J#a`#U?((l`#/2`&&i`U/a(h`##D`&&t`)#D`+/[u`$?/`D#|`#9#(l`#/9`m#|`##D`|#|`;1H`&0M`^b@c0`46-`#9m`P1:`s#g1`J#g`|0n`|0n`|0n`|0n`|0n`|0n`|0n`|0n`J:;`|0n`|0n`|0n`|0n`V0n`%:T`8-g`20m`#0M,`>9_j`g0.`#/,`$M)`A0# = j < 4 ? `#.2] & 63u) : (`##3 + 4] & 15`)+S`##7- 4`%K}6`)+E`A.dm`D#{`,#j`/$#uin`&/I`##<`%9~4`2$(`V$$`P0B`20<ls)`&=5`>0a`5#C`29r`i2y`&3nj / 2)`-F@`51n`G-t`^m5`,0Yq`#%J`YE&* d -`V<K`|$&`.4-4`|$*`p<]`2nCi`&nCi`&pYi`'<3`;,Qi`D.%[i]`A,v4`M#I1`##I`?nAPreQ8`|MD`|,}`|,}`|,}`VD:3`/,'`|MD`Y)&`BU@`8C%`,8xpart)`&'h`a(k`g#k`.[r`M#k`|(N`|(N`|(N`|(N`&(NF16`|(M`|(M`|(M`S(M`?Vup`G=P`BW9`*NO2 *`/(x`8&}`a(Pp`'Lp`5'wp[1`A=<`|'L`|'L`|'L`|'LeB`D'M`#/Z`|'N`|'N`>t&`v'O`0ZN`a'Q`3Zr`|'S`9G5`#'T`q]-`#'n`-[l`D#c`%,@`s#c1`J#c`|(G`|(G`|(G`p(G`||y`]|y`5a}`Y|~pre`||w`||w`||w`||w`5|w2`||x`||x`||x`||x`s|x`2,j`2'T::T`?,=T xs[`&go`&(DKS`?E} T w`&#DK`2(h`;*-o0`$4E`$aK`##B, r`)#5y`)#5R`;#Swo =`#&.`')h`#VW`&#3`')l`&#Mbool w_ok = o0 + wo <`,z;`V=cw`3c(`&-S`##c? (`)#d) : 0u`B5e`>Xer =`(^f`$H<`&N@so`#jG`)#7& 1u`XE.acc`'$m`8-$a`&-$a`(.{a++)`X/<4`+/<acc[a]`(2W`}fU`BfU`?Th0`'Ta`'$L`*Tc`#()`?U7e`&'7; e < `#-4`/(n) / 4; e`,#]`,-M`?e]r = e /`&#_K /`%]6`#QCe %`8#8) *`2EI`3dU`$V-(r0 + r`)$zrows)\n?`6mE`nVM`&(N`&#f`-$Ein +`$g>c))\n:`5#nT(0))`D+6*d`$<<xs`#$M`,+^ + c;\nds`*$rxv.x; dst`'^Uxv.y`&#1`$_Wxv.z`&#13`)#1`#J|if `#*4) {\nQ::`)6^w`#6Jk`&+P, ws`&*M;\n} else`>&w`|3g< 8`)3gws`J3a`#$$] = T(`+_K`})B`B)B`2)a`,)bk <`&&:`##.+= `$[D`ei/xa`%=<wb`y+u`6iv`$k;xa[a],`&'V(sr`)8Ia`,%N`#'ckk,`)#/`_Ya`,,Y`A$%wb`%<3`#';kk`8&Gso`)$2c`&$#O`>$#`|-y`]$@`Qj8`/.;, `)%^`)$c`/#;`|'u`P'u`&*,`#+n`&-z<=`/,Y &&`&26`&xY`)#<out`>.f`|%W`;%W`5(estor`;%I`3.{`#$Z`>(,`3.x`#$^`8'9`,$b`S+s`Z?.`j)i`>0Or = `A$X`305`#&S`;0' {`D:V`&5E`5%K`//q`#5{`m(y`;$Scc`,6c`2%n`)$Sy * `/dE`*3Mv = reinterpret_cast<`CJo>`2':.`):=elements()`*HEcc`27v) yrow[c`#5Ov`,%rc`%@<`M#H`%@S`##L`*O~`&#$`6,bPRE`},^`2?;`*(C`Z(=pre`}(:`}(:`^(:2`^(APRE`0(A`)}l`$&t`,#:1`/#:1`5#:`'(7`)ki`;#R`,#:4`;#:`'(9`)RN`2#:`''y`&M9`2#8`*(4`)I&`9(-PRE`B&LATTN`$c:`'Hh`M#?SIMD`*'e`N&h2 ap`*u{`J<Om) {`.'9`|*:m`S*2`E'#`P=]p_ftile`&X.2 v`[%^m;\n`|$N`P$N = v`1)Nm`O(V`.(UR`)#*D`|Gdoup(D`DGXattn_prefix`AGY`)*Nq`mGY`&Qxk`DGX`M#Fv`DG^`CQxart_o`DG^`8#F2`)#Gms`2#H4`>HMAttn`MHO5`/HO3`|HO`|HO`|HO`|HO`}Qi`9QiM = B * `,G5`5#<T = (M +`5,O- 1) /`2#3`G#WWT =`5,d`j#MSG = `/#ESIMD`G#EKT =`/46`2#9"
+text bm_k02 "`.MHSG * KT *`V$.`#H|DIREC`#%8B =`)$eTILE`ABV`*Z,_w[`2#yMT * 64`AK:`&#L(*sg_top)[`##H`/#{] = (`P#Q`G#K)s_w`V#~odd_s)[`|#x`8#F)(s_w + (`,%.`#'g`/%3`>T4g`)Lq`>K&t`)LYg.z * FC_CHUN`=W|`%)6`&#J< p.`&-|_len ? min(`,#V,`>#?-`&#V`#LO`;#s`%K%`)NWB;\nq += (`&:ja`#ruFC_H`$6|+ g * R) * D`'KC_o`##P`)#Qtg.z`)#SROWS + `|#ems`5$8`|#e`&#e`3C>`#'6ROW(r) (((r) % B`A#U(r) / B)`#:kn`*bQ`8@gi`,LMi < M`#$g i += D`'wU_o`&(DROW(i / D`#%/ + i % D]`0Ojif (tid < M`)#[ms`2#]tid)`%=h`#1#`@:?>(0xFF800000u)`%x5f`1:v;\n}\n`#Gq`)&:`$Pa`/(<cap +`,(<`#&nv`|#N`/#N`}Rv`6fAc = p.`%a# * OM_LOG2`,.2`*-i_base_`'.9(`).<? (`.7m`,'Q`#rC`&#7< M ?`+82`#Sw`,&t`G@|`)$*`%52step =`,/D? D`##_`>}2ol`#$V`.8e`50u`M91o[MT][WT`.g] cm[MT], cz[MT];\n#pragma unroll`VMyMT`,_c\ncm[i] = -FLT_MAX;\ncz`&#4`&)3`a#sj`&#sj < WT; j++) o[i][j`$RE`G%(`,Tz`.aA`'Waull_end = (n /`.Y(`OYmt`$Wg; t0 <`/#Y`##1+=`4Ya`P<~0t`&&5a1`##+`|&6`>&6`##e`#&%`a%B`#$#`s#E`,%g`>;e`'-.`0Yj`#Gbg * (`>5z`&)t`8&#d`&$ud < D; d +`86#`;%y`.W-kt0, kt1`8)]`(=Z`##;b + d, D,`&$T2(0), true`;[J`)#S1`)#S`29S`&+^`]#e`|',`>*@`8J=q`#Y0`),9||`),|`#0L?`U2S2 *)`#y9`5.)+ i *`;-2+ d) :`,0x`=Cy`M)Kqt =`2CPqv`{=p`&);, qt,`&'4`&#3`|#Z`#)P`,#Z1`&*d`##Z`%>1`*^o0v`&+%s1`##+`|&w`A&ws0v`&*]`,G=`)$h * sc;\ns1`D#A`&$M`)#A`=l#x`&2jrow_max(`,#&`&$*.x,`#$wi].y), `##;`#$$`##;`&#,`(b$if`&2Dy`)6n`&=0`$nFi`8+]`,Q}`#ccx`|V3`^cJ mn`|&O`d*H`/c:`S$g`2$, = `#2=`g$/`9o?G`*o@`##[`#&a`$r<`&%{][r]);\nmn`)'Wm`#82`|%o`A%o`|%_`]-*`)$a`#$H`>(h`#7bt0 > 0) ? exp2(`&5'- mn`#>r`#4w`,5;mn`,55*= `,;D`)#c{`|5A`55A`|M6(`)5e`PM<`&$F`=t%2`(JR`#%1`)+{`#%2`AWA`%Jb`&#G`&,%`)#G`G[[`,.zw0), `)CY(`#3hKT`)CV`)e:64, 8`m#g`#mK`>#g`-5j`J#k`&&v+`/-<sum(w0.x + w0.y + w1`&#01.y`|aS`pfJt`)8^`#*s`#$c; t`FME`,5Xvt`&;t`POHb = v`>7+t`;7$`)58`,=3`|;S`;;S`A6>vt[j], vb + j`8$/, D`|,#`G22`J4bwi`G7Xwi`/(%t`S'u`|%?`5+Q`p4x`)+M, wi, `)%[`)#6`)4|`|(T`Gg+`818em = n -`2>6`;wTdd`#b>m %`GN|`/#D_at =`2?S+`##R- odd`)dgem`,.^`CYZs`)$%`JQ/`@.E`),#`VvH`|?j`|?j`|?j`|?jif `(/h <`&%K`H(p`S@#`5&L`&#b`D,$`|@%`s@%`|?|`|?9`|51`|?9`|?9`|?9`A?9`|>ii],`;?A`D>s`&hp`2'x`&iK`|'|`P'|`2#g)`|(&`|(&`;(&`PE$`,DM`|(&`|(&`|(&`|(&`|(&`|(&`dC3`D(&`DC=`&(&odd`,/W`2%_r`#/.;`#~cM; r += SG`G(@`,eKr = q`/(A`5V.`G(*`57Podd`/7L`P)<r`;)<`)1o+ `,Sd`&$Dx`#'/ =`(X(\n?`%V|(`Z$Iqr)`(&<,`)#6`D#L`-9Rk`,#K`$$X`]#w2`M#w2`P#w2`>#w;\n`#Er`.<^x`,F9`C<^`#_L[r][`%&y`#E'`|61`M61`|Hd`|+@`1GT`&Gz`2S~`P3F`)G|`]I2`&#g`#Dux`)HA`JHZ`A4I`>/O`)Hj`]Iv`M$)`MIH; }\n`GJ7x`>ca`gGk`5,3 && sg`#'r &&`&,,`>,G`S+H`;$p`5(M`0#-`YK/r`|Jw`|Jw`|(d`|Jw`|Jw`|Jw`|Jw`|Jw`|%o`|Jw`|%_`a%_`|KA`,KA`/6p`|KG`dKG`>#i`|KM`|KM`|KM`>KM`8KG`D.A`)%C`8KY`G62`8Kd`P.$`,#h`5Kz`G#h`M/d`|L@`/;#`PFX`Y/W`|LS+ (`>;|`J$$`&(fr`)hY`|LS`j/I`2.Z`|/W`J8#`&$R`$>}`#&{`853`)O|`>5Fwo;\nr`#o(wo`&5Q`/Nlr`%OB`|-#`|NG`)'(`|NE`|NE`8@O`|NK`|,2`|NK`|NK`|NK`|NK`|NK`|%?`|NK`|NK`|NK`d;<`|&*`|2[`S8I`j7D`#*[`&#I`2D%`/,/`8OCut_r`8q#`Gr+`&'*: r`ICJ`'5%`,xn`,AIut_`$5-`|*#`a*#`1dMval`5<H`2'E`8rh`$gS`J&9`)sb`ADw`AsEabs =`2sO`$C0`|/>`D/>`5/&`E6wv`2xU`Na=`#H-`2-e`ADx`)&Tabs));\n`&%{fma(wo, vv, val`)*B*(`GI)`#'W+ c`$.|al`,Gx`|*n`Xh~`J2f`m8F`|+-`p+-`M*b`&'*z`|vX`P=^z`)a*`/=U`0#n`2}Br`8}@`&;>`&{;N2, z`/KP`*6;`,#Y`6:X`##5PREFIX(B, R, D`e:^`62@_b\" #B \"_r\" #R \"_d\" #D)]] \\`^2u<`)$(>`MIi`H:u`&4Y`Y#7\\`A-u`?;?2`<;@`92'`'513`T;B`8%y1, 2,`&La`A#93, 64`P#8`P#O4`S#O4`M#O8`V$98`S$9`&#8`P#O`M$9`&#8`##O`8(g`&#@`J'fmerg`E]7`,O?`E6N`^]=`Q6T`K]D4`(S6`^]G`Z6x`7ZBrow`}6x`&#Mcol`w6x`05}`)./ows =`0->`25'`?Z@idth`&#IHEAD_DIM`$Ul`<0Up`$)Sn`#46s`&.pnp`//zout[row *`)#q`#1w`/-t4`,C'`3+u`$S<`&$@`$Yh&& np <=`$qc`AXkmy_mz`&4T < np ?`0-Lcol *`&%U+ row]`2D@`,Q)`0-<`;HWy_m =`&#~.y >`##F ?`)#3x :`9(j`5#Ztop`,T2`#KDy_`3w'`/#~f`P#~`#B9`##Sz.x - top)`6-4`5IQ`5#qz`8UE`##~*`,#~`,Do4 o`G&}`S45np`Sut`%_e`#$+huffle`#$/, i`,Fw`)%0)`&$/ma(f`'Wt_o[(i`;'6)`A(_, `$X4`d(~z`2&2(o * (1.0f / z)`/IE`M)@`8'C`2'a`|%c`8)Wz`,=:ms`#}-`5)G`&%g`5'x)`)$4max(top, mz.x`2Xj`S':`A7J`|$g`|$g`]$g`J(.`))r`V)o;\n`|((`S((z`2#Ymz.y`28W`|(?`|(?`,q]`BLMAIL_`$B.`IQ3`2#BLANE`%P~2`9p4`?IR`)#*SG>`BK^`24Zstream_n`S9;q`S9'k`S#8v`-F-en`)bR `$8B`Tv<o`M#82 *mz`3Gp`)%*sg`)#+`$9O`0n:Vf`#1Nnd`#4Zal_t<`,e>`,dq`,d$>;`,#Vh`g#V`#e3`&#)2>`N:]`K:ZVf qr[R`*^MR`08Pm`##6z`##4`a?}r`&+dr < R; r`&+cqr`&Hk`Ae}V`%GRq`*guD)`)f'`)epacc`&#XVf`,)[m`&#3`2.kz`&#3`&-3}`AFBsg`&FClen; t`DjbVf`'f&Vf`Dg_Vh *)`$zC`)~(`#Eq`,$h`/4FVf`&Fh`]#e`5~k`D#e`|&R`8&R`;'o`84jdot(`#&q, kk`-/Vs > m[r]`P/3`#&C`>65`#&i- s`26#`##G`&Zw`)'=`&#/`)'7`#U@`;I~`0)6 -`&$B`)#h+= w`5('`#I4`&I3`&#6`)/Y`|%}`8%}(`<Jr`&)Ho`$ig`$Fo`-o2`2)S`%rR`#F{`AlImz[`2#V`5G(m`#&gz`,$k`|JQ`R~2`6P1TEP`-OP`A0w`/_,res[(R`)La`##S`*QYSTEP`<ln`*HJ, idx`25H`##^`*HSSTEP`##A`YK9/`2qf`d83`PJe`A6J`#j[z[s`/&V`&&wx`d8'x`88&`##d`(xwz`P7t`|$J y`V$Jy`|7hy`/7f`&rY`)6}o`)#p`*Kp], x);\n`#$i`)#Dy`#7B`/7C`&gQx;\nres[id`$8~`))Ltop`8MP`&#U`|)R`a_M`|(Y`8(Y`#%y`$M}`2+?`#([]`$)b`&$w`~{<`MZM`}a0`}a0p`&y|`,9v`G+l`TaMtail`}aK`}aK`}aK`}aK`}aK`}aK`NaK`?knint *tail`$Vt`/#M6`~+I`}ax`}ax`}ax`}ax`JLy`*Z?x,`$s_`HZIlen = `,%d[a`@+)`&a,a`TWk`)#Ilong`&b6`##N`&8?`#MC`&VQ`#MJ`$O0`>#jrow`)4He`zW|`8,n`s*v`,Ct`,$Z`,/C`NX1R`3X1`,#P+ tid`}X1`ZX1`JA3`*Ym`2$y`#%8`Qc/2 mz`G#O`2'G`#&|`*Ui`*^h`'Xhagent_stride`/<V`*Y(`#(6cap`'(7`;D+<R`$-G`8$9>`#?c`*xU`&G<D,`$).base,`#n%`&#,`#C{`*Y;, o, mz,`&1bsg,`&C?`M2$`|(+`|(+`,(+o`/iX`/(+`V7Ftid`5a6`G(G`27U ? x`2S:`|(X`)l}`YHM`|2q`tq#l`|2U`|2U`|2U`]2U`;Z[`&2R`v2,`A2R`#%x&`51}`3pw`|1}`|1}`|1}`|1}`|1}`;@FQB`6yy`?q2Q`hq3`J#9`}pq`}pq`}pq`zpq`>4G`Lpa`+;oQB`&,cq0 >= n)`+~V`>0*kv`-dt`^gs`#/o`$hh`)#N`*hH`/#0`81Hunion`/lb`^r-`+I#`,#Io`&#G`,2>`222`/2(}`#6];\n} smem`trp`krc])smem.`}rY`}rY`<rY`)#y`nr_`)'F+ QB > n`>7Pq`)YB`##Cq`#YH; q`>q)`#'m`88o`)#O`Wp9`P4_`,4T`)2s`%9)v`$s1os`##p`)$F+ 1`54P`#%Ltail.o`8#/`p4fc`,4fc`24fc`*pm`>F>`#c=`5#z[c`#Ca.y;`5Z*`#v<`AZ$`5$b[c] / z`/OB`|Eo`MD7`29x`S3Cb_pt`->|`*pwq`ku4`G2w`)#d`(4N`|#f`3u:`%6r`?u9Q`Wu:QB)`}r6`}r6`;/>tok`,.j`5)/`;#Emy_limi`$zL`,#P`B45`Ks'`H#o`krY`}r/`}r/`}r/`}r/`}r/`}r/`}r/`Nr/unmaske`$r4(`5&{`#S=`}rA`3rA`,#m`}rF`}SZ`}SZ`}SZ`}SZ`}rF`}rF`}N?`}rF`}rF`}rF`}rF`}O+`}&[`}q'`eO(`&0y`NO-`#$o)`}Nq`}q_`}q_`}q_`}Iz`}q_`}q_`}q_`}q_`}q_`}q_`}q_`|6W`}Gg`|)b`}-?`}Gg`}Gg`}Gg`|%o`}Gg`|%_`}G?`}q_`}G9`}q_`}G3`}G3`}q_`}q_`}q_`eF@`5B_`}qe`hF2`M#l`}qj`}F7`}qj`}DC"
+text bm_k03 "`}qj`}DE`}qj`}D?`}D?`}D?`}D?`}D?`tD?`5(*`}DD`}DD`}DD`}DD`|(Y`Zqo`&Vekv`>B=QB`>bda`$pM(`/#O`)q#`&PB`/>c`HrK`/#R`zrP`5#~`$rJ`A?R`J?J<=`#$_`G?V`5$%us`#@gmin(`##A,`8$.t0`?CR`-sG`##W`}sH`*sH`7lais_last_`&%j(t0 =`&$m`%[c`*D3`}s|`|6T`|AB`|AB`}s|`}n~`>.,`}sv`|AS`}sv`|AN`|&Q`8&Q`|?]`?mO`|@o`]@o`Qs0`}s.`p'.`}s(`|'4`}s(`}s(`|'4`|'4`wqc`|'4`j'4`DCy`#x-`2-O`}r@`wr@`,$M`&'X`2S9`IF0 r_lim`>2J(r`&SZ`}OO`AR|`*OO`'Nc`9rV`?nLtok <=`&$B`}sW`#)gok`)%(`}sJ`}sJ`}sJ`}sJ`}sJ`}sJ`&(X`}sL`|7l`d7lc0`#wB`S1I`dVX0b =`##^`5Nd`/dL`|KM`}tI`}tI`#/e`9Up`VK|`%jx0a >`/Yc) vv.`J$$`&%<1`D#Ky`;#K`/M3vv;`'sy`9tFvv.x,`##W`(eN`a1h`S%%`;M_`&$Zb`|%%c0b`|%%`/Ns`|%%\n`}vA`tVk`8:g`3iz`}ic`}v<`}v<`|+_`|OS`|*U`|OS`|OS`|OS`|OS`|OS`|OS`|%_`|%_`}v<`|O{`|O{`|O{`|G;`|O{`|O{`Kv0`9t|,`&Oc`zu3{\n`#N#=`&/e<`$Px`)-^`<vq`$5>`8&%`#NS`)#Y`#/A`d#^y`A#^`g/~`#OH`##zb`V#v`)Y{`D$U1`,$U`&/r`g#^`j$U`}w?`GRy`}x@`}x@`]S0`}xE`}xE`HxE`V1M`Khc`|=Q`j=Q`HlA`,=K`G'Q`Hxs`/'T`}xz`}xz`|UW`}xz`|UU`|UU`|UU`|UU`|UU`|UU`|UU`|UU`|UU`|%D`|UU`|UU`|@i`}xy`|I6`|hB`JhB`*xe`|$e`|6}`|6}`|9^`}r:`}r:`3r:`8-{invz`BZ#`0Yz`/-h`Tzi`,}P`,,&`W{M`|,(`}zy`}zy`}zy`}zy`}zy`}zy`6zy`$jno`WJt`}{.`}{.`}{.`}{0`${0 *`#(g`*SK`'qt`)Os`EwZTAIL`}wX`0HK`}wV`BH~`}wT`}wT`}wT`qwT`NG}`';y2`ewk`#&,`Ewi`,#7`9vN`5#6`J#K`9vJ`5#6`A#K`Ew^`,#7`G$/`EwY`,#7`G$/`6wU`5$D6`S%=6`P%>`&#7`M#M`J%@`&#7`HxiTAIL`N~OLL(`|)s`-?l`|)n`2#N`$3:`|)n`|)n`S#_`Y)[`3?P`y)W`,%n`K}+LL(`H})`&#6`J#K`H}%`&#6`W}#LL`;&Bembed_q6_K`,/+`51k*tok`9Pb`$C]`,&1`)#Jchar *weigh`6By`K|z`Q|y`2&DVec`n|x2 g`9BM`KBu`A3qj = gid.x,`*9Xgid.y`&30j >`${v`%+Tow`)#0_rows`3?/`P%Sb = `)%W`5]aen[row`#Trp.row_bytes`/#Dj / 256) * 21`?3{k`#6?% 256`;#:h`#^j/`'m&`&^w%`&#/qua`%ce / 32,`#:{r %`$q)`P${lo = b + 64 * h`V#Ghi`)#G128 + 32`&#M`8#Fl = lo[i + (`#$K&`&Gf32`?Szl`#'%`&#E< 2) ? (l & 15u) : (l >> 4`>96v`#$$w | (((hi[i] >> (2 *`#%])) & 3u) <<`5#]`&)Xd`,7x(`/6t`&#A`&-V)(b + 208)`Q8x`&#[(`>#[`&&&`&#[192))[`#'B6])`'=K`<Pwp.n + `$5Xd`#ZQ * (`&#{int(v)) - 32`-5b`?u?`&$R`&,xhalf`A,x`&$Qp) {`)*>`m%Wp`#qG`*EEEmQ4_0 { `)$9`&$2at`S$*r`*Oej) {`a+F`2?Fj`#*%) * 18;`8.pi`)*y32`-VL`8%Jb)`2&/(b[2`#kE% 16`&(L4 * (i`#'#)`#(P15) - 8`)&N }`0GoEmQ8`|%J`|%J`p%J34`a%3`y)<2))[`&%y`#Gs`>%*4_K`|%*`|%*`V%*`)/O144, *`#+5b +`C.)`5/],`#Evk`#%e`>-e`#RC < 4 ? (sc[s] & 63`#-b`##2 + 4]`)'c|`,#6- 4`#(.6`)-I`>.*lm`D#y`,#i`J#}`#.j`/#}`g#yq = (b[16`,0G(s / 2) +`#1j32`5)gs`#0D`))f`s(?l`$bi`&#.q) -`;#I`#(D`2#Mm`G(FF16`|(E`G(E`,.+`5$3r + 2 *`,(C`%]z`;$2B`|$3`j$3`B[_uin`G+,ushort *)r)[j]`#'?16`,$P`3[xtypename Q>`J:k`|:f`|:f`|:f`|:f`|:f`]:fif (`#:Y`5:E`#:]`V:G`24Q`##G`24S`##h] = Q::at(`S:W`##U`D:Y,`&#^`&SU`)B|EMBED(NAME, Q`dBx`&)V\" NAME)]] `G'Y<Q>`P']`5B1`;'K`>I'`;BG`5'&`)B5);\n`&$q\"q4_0\",`)5l)`5#8K`,#8K`2#88`,#N8`5#Nf16`##7F16`/#6b`,#7B`##8`)B(`##?`;*4rms_norm`>%W`)%0x`m*4`)#Gw`|*/`]*/Norm`~?n`zco`)br`V*X`QcBn`2#N`Hgr`/#t`}ci`}dd`7A3 {`N]/part[8`>?vn4`+@_embd >> `DAX`,~Jxr = `M't4 *)(x`En0`,#v)`Y#rw`g#rw`>Y&4 *`#fV`E$&(`'WZ`]$?`%Bu4 == 768`%B1t ==`&8^`;VP4 v0 = xr[t], v1`)#. + 256], v2`2#4512`0Tusu`#7g`:.8v0, v0) +`$%2v1, v1`/#02, v2`-HI`6$>`#'Psg`$2lu`?cl`|_i`CRY`2~[`=/|`#$6< 8`+DW`+,{`&^+`Y$Y0`%$Ysqrt`#923072.0f + p.eps`}@S`c,{`2_m`+=}[0];\no[t] `&##= v0`&YI * wr`#[No`/'J = v1`;#A`)#;`,#G512`##G2`D#G`&'x`CAv4 reg[4`A(5`&b5`/>M0`HuN`+@H4`*uInt, k`5aJ4`#Hoxr`0u&k < 4)`#$4k`#$h;\nsum +=`&(}, v`&Fp`>)Ysum`|)5`|'@`|)5`V)5(nt + 3`$?%32`|)B`])B`&>E`/-9`|)J`|)J`S)J`|'g`a'g`,'[?`,'^:`,'z`+/5v`8)Ti]`&bn`;Xodd_`D6R`|6L`26Lre`_S?`]6u`&6R`}x*`s6u`'x*`|6u`|6u`|6u`|6u`|6u`|6u`|6u`|6u`557`;6o`|6i`a6ir`j7[r`5X)`|#t`|7^`|7^`|7^`|7^`P7^ + r`&37`>#C`A7t`)#I`/3?`>#O`A83`2#O`&3G`&$1= v0;`;#x= v1`/#4`/41`|8s`|8s`|2_`|0T`|2_`|8s`|2Q`|8s`|$s`|2I`|8s`|8s`|8s`|8s`|8s`|4.`>8s`&)ti`&)n`&4$`|9*`|9*`|)H`|'S`|)H`|9*`|)U`|9*`|9*`|)^`|9*`|'z`|9*`|9*`Mce2 np_cos_sin`&a6 x`2&|q = rint(x * 0x1.45f306p-1`4^Nr`)zbq, -0x1.921fb0p+00f`(G5`D#C5110b4p-22f, r`M#C846988p-48`)#C`)$12`#^<* r`0zcp`)#]`#$@8e616p-16f, r2`)#p6c06dcp-1`(h@`,#Scp`&#F`#$X5553cp-05`S#E`##k`%6_0p-0`#%i`S#k`)#E+0`7b]s`8$k7d3bbcp-19`8$ka06bbap-13f);\n`/#Ss`5#~11119ap-07`S#E`&&k55556p-0`Y#k`&+O`>#:`&&s`#*%q = int(`#(Mq`#40nt ic = iq + 1`/%@ = (iq`&m_`$5D? sp : cp`/'P`##Ec`V#Eif (`&#d2`##?2)`'*b.0f - `+n|`&#b`/#Cc`2#Cc`/aO`.yr, `&-7`S+.rot_pair`)+,a`.aEb`,#+f`)>7po`9Hocs =`G+l(`##F* `2(>c = cs`$tz`&#,y`,#<a`#nfma(a, c`)'8, `$)kfma(b, s`/#8a`,#8a`8#8b`,#fb`2#f`D%lac - bs`##g+ bc`CM{`$bKSPLIT`>a*rope_q`SWrq_i`]a+`/#D`;CY`dDEinv_fre`7>B`;DL`8[jpo`5E=`ADQRope`]DQ`+-)`|aV`;w5alf_d`#BEhead_dim >> 1`&*&`8a}_heads *`,#U`pb0`Ax>`&#m/`)#_`&x)`&#6%`)#6`&$9!`#'[`F5Z`$iR`+0Y`8c%`)$[+ h)`2$b+ i`BtJ`#4J`M(A`$W/_in)[at];\n`/#E`5#?out`##@ =`2,5`'P$.y, `,(5`$^_pos`,d5;\n} else`|%5`M%5`5'C`J%9r`8$Qq_in[at], `)#, +`)%u]`j$f`#%D`,%C.x`2#3`2#c`##<y`FG<`],:kv`*E'`P+K`7F@`dMb`7FA`;,;`*^P_cache`Y,3`*A@`D#F`=V>`s-)`&,7`v-)`(Fv`M#H`#i^as`5$E`%VD`2d|`Y-T7`|l.`|-T`|-T`|-T`P-Tg`|-T`s-Tsrc2`s+C`%E4`a-V`$v3`]-Wk)[src`3&n`9:T`]#Vv`V#V`;,Mk`#.#k`s.$`8%Vdst`5%V`,(o`/oe`CT[`#'l`(Tx) / `#~a`5/h`0eh`&*~)[dst`#HD`##;(`&v<.x)`(u?(r`']t`G#c`)+c`S#cvv`2#d`0^Y`P0@sr`#;p`v'|`|0A`/&r[src], `##*`|0=`M'#`1Fi`|&}`/&}`&$_`)&g[ds`#1/`/&^`;#<`;18`/&w;\n`)&e`;#av`#%;`>#?`J#d`##H`2#9`.rq`)uBROPE_KERNELS(SUFFIX,`&2>`duO`&;d\" `&#Q`DuQ`&#@<`&3(`S2o`h?V`A#J`Sv:`S0g`/uo`a%$`,4L`]%&`,#B`|%(`g$t`-;9`V#1`p#p`,%N`|%e`JxT`;('\"\", false)`A#:_split\"`*wt`,wy`8#F`;7rswiglu`V[Wg`&&v`s7t4 *u`55=`Jx(4`}#6`mx(i`}#3 (i >= (p.n`#ao)`D5;`)$Q`#5=ate`&Oau`+%o(g /`*O*+`'Z(-g`7KQ)`$xIup`)O~`Ah(`V&Oa`|&L4 *b`A&K`Ew.`J&K`2D,`g&K`-4,`|&K(i <`;&J`/&(a`&X)b`)%e`>JU`#%lbetter`+W)`)+C&bv, `)#4`'CVbi`,Jdv`,$b`,$Dv > bv || (v == bv &&`#Trbi)) { bv`#Y+ bi = i; `Gl>rgmax`V';logit`5=U`;'@`T+H`7eF`d&v`&*j`|kR`Cd:`|kR`,#z`skR`~d4`;#r`|kR`dkRv[`$@@`=_v`#Obi`&#;`Mkl`k#]z`$@I`#'O`AiJn4`,On`#(Q`3wD`#$$`#(^0xF`)##u`|[-`Jiw = `']s`5$~`+Tii << 2;\n`)*|bv, bi, `#>Cbase)`M#=y`&#=`$jA`M#Az`/#A2`P#Aw`/#A3`#8j`&%=`'3]o = 16; `$XA`##)>= 1)`,,f`,#i`&b4huffle_down`##<o)`S#<i, o`MjD{ pv`)czbv; pi`,#/`#,c`|a~`pd,`76zlive =`&*b< (`2d,>> 5);\n`#(U`##G? pv`/d6`2(i`#(d`,#Ci`2dW`J(v`|&Y`|&Y`|&Y`5&Y`3L(`&&N`#=w"
+note BM_MSL_TEXTS_END
+
+note Unified 512-byte scratch (0 bytes on disk in Mach-O __DATA):
+note   0..127: libcall register file (x0..x7, d0..d7)
+note   128..159: MTLSize grid, 160..191: MTLSize threadgroup
+note   192..207: NSError* out-slot, 208..223: u64/u32 temp, 224..239: always-zero
+note   240..495: struct stat (144 B) / struct statvfs (64 B)
+global bm_sc uchar 512
+global bm_nm uchar 512
+global bm_path uchar 4096
+global bm_cpath uchar 512
+global bm_tpath uchar 512
+global bm_err uchar 2048
+global bm_err_len ulong 1
+global bm_sys ulong 20
+global bm_sys_ok ulong 1
+global bm_mtl ulong 8
+global bm_mtl_ok ulong 1
+global bm_cls ulong 12
+global bm_sel ulong 64
+global bm_bch_h ulong 128
+global bm_bch_p ulong 128
+global bm_bch_l ulong 128
+global bm_mm_h ulong 64
+global bm_mm_p ulong 64
+global bm_mm_l ulong 64
+global bm_lp_dev ulong 256
+global bm_lp_fn ulong 256
+global bm_lp_pso ulong 256
+global bm_lp_use ulong 256
+global bm_arc ulong 8
+global bm_arc_stat ulong 4
+global bm_cplen ulong 1
+global bm_tplen ulong 1
+global bm_msl_buf uchar 131072
+global bm_msl_len ulong 1
+global bm_msl_ovr ulong 2
+global bm_cfg ulong 2
+
+note ---- Low-level register, conversion, and dynamic-call helpers ----
+
+fn bm_p64 o ulong v ulong to void
+  for i ulong 8
+    put bm_sc add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn bm_g64 o ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    v = or v shl ulong get bm_sc add o i mul i 8
+  end
+  ret v
+end
+
+fn bm_i32 raw ulong to int
+  lo = and raw 4294967295
+  if eq lo 2147483648
+    ret int -2147483648
+  end
+  if gt lo 2147483648
+    ret neg int sub 4294967296 lo
+  end
+  ret int lo
+end
+
+fn bm_set_nm s view uchar * to void
+  n = len s
+  if gt n 500
+    n = ulong 500
+  end
+  for i ulong n bound 512
+    put bm_nm i get s i
+  end
+  put bm_nm n uchar 0
+end
+
+fn bm_dlopen s view uchar * to ulong
+  bm_set_nm s
+  bm_p64 0 ulong libptr bm_nm 0 512
+  bm_p64 8 BM_RTLD_NOW
+  z = libcall ulong libfn 0 bm_sc 0 128
+  ret bm_g64 0
+end
+
+fn bm_dlsym_nm to ulong
+  bm_p64 0 BM_RTLD_DEFAULT
+  bm_p64 8 ulong libptr bm_nm 0 512
+  z = libcall ulong libfn 1 bm_sc 0 128
+  ret bm_g64 0
+end
+
+fn bm_dlsym s view uchar * to ulong
+  bm_set_nm s
+  ret bm_dlsym_nm
+end
+
+fn bm_c0 f ulong to ulong
+  z = libcall f bm_sc 0 128
+  ret bm_g64 0
+end
+
+fn bm_c1 f ulong a0 ulong to ulong
+  bm_p64 0 a0
+  ret bm_c0 f
+end
+
+fn bm_c2 f ulong a0 ulong a1 ulong to ulong
+  bm_p64 0 a0
+  bm_p64 8 a1
+  ret bm_c0 f
+end
+
+fn bm_c3 f ulong a0 ulong a1 ulong a2 ulong to ulong
+  bm_p64 0 a0
+  bm_p64 8 a1
+  bm_p64 16 a2
+  ret bm_c0 f
+end
+
+fn bm_m0 obj ulong si ulong to ulong
+  bm_p64 0 obj
+  bm_p64 8 get bm_sel si
+  ret bm_c0 get bm_mtl 3
+end
+
+fn bm_m0_f64 obj ulong si ulong to f64
+  bm_p64 0 obj
+  bm_p64 8 get bm_sel si
+  z = libcall get bm_mtl 3 bm_sc 0 128
+  ret bitcast f64 bm_g64 64
+end
+
+fn bm_m1 obj ulong si ulong a0 ulong to ulong
+  bm_p64 16 a0
+  ret bm_m0 obj si
+end
+
+fn bm_m2 obj ulong si ulong a0 ulong a1 ulong to ulong
+  bm_p64 16 a0
+  bm_p64 24 a1
+  ret bm_m0 obj si
+end
+
+fn bm_m3 obj ulong si ulong a0 ulong a1 ulong a2 ulong to ulong
+  bm_p64 16 a0
+  bm_p64 24 a1
+  bm_p64 32 a2
+  ret bm_m0 obj si
+end
+
+fn bm_m4 obj ulong si ulong a0 ulong a1 ulong a2 ulong a3 ulong to ulong
+  bm_p64 16 a0
+  bm_p64 24 a1
+  bm_p64 32 a2
+  bm_p64 40 a3
+  ret bm_m0 obj si
+end
+
+fn bm_pool_push to ulong
+  ret bm_c0 get bm_mtl 4
+end
+
+fn bm_pool_pop p ulong to void
+  if ne p 0
+    z = bm_c1 get bm_mtl 5 p
+  end
+end
+
+fn bm_drop obj ulong to void
+  if ne obj 0
+    z = bm_m0 obj 3
+  end
+end
+
+fn bm_wr_u64 ptr ulong v ulong to void
+  if eq ptr 0
+    ret
+  end
+  bm_p64 208 v
+  z = bm_c3 get bm_sys 7 ptr ulong libptr bm_sc 208 16 8
+end
+
+fn bm_rd_u64 ptr ulong to ulong
+  if eq ptr 0
+    ret 0
+  end
+  z = bm_c3 get bm_sys 7 ulong libptr bm_sc 208 16 ptr 8
+  ret bm_g64 208
+end
+
+fn bm_rd_u32 ptr ulong to ulong
+  if eq ptr 0
+    ret 0
+  end
+  bm_p64 208 0
+  z = bm_c3 get bm_sys 7 ulong libptr bm_sc 208 16 ptr 4
+  ret bm_g64 208
+end
+
+note ---- Error helpers ----
+
+fn bm_fail msg view uchar * to int
+  n = len msg
+  if gt n 2047
+    n = ulong 2047
+  end
+  for i ulong n bound 2048
+    put bm_err i get msg i
+  end
+  put bm_err n uchar 0
+  put bm_err_len 0 n
+  ret int -1
+end
+
+fn bm_fail_cstr cstr ulong fb view uchar * to int
+  if eq cstr 0
+    ret bm_fail fb
+  end
+  n = bm_c1 get bm_sys 9 cstr
+  if eq n 0
+    ret bm_fail fb
+  end
+  if gt n 2047
+    n = ulong 2047
+  end
+  z = bm_c3 get bm_sys 7 ulong libptr bm_err 0 2048 cstr n
+  put bm_err n uchar 0
+  put bm_err_len 0 n
+  ret int -1
+end
+
+fn bm_fail_errno fb view uchar * to int
+  ep = bm_c0 get bm_sys 11
+  if eq ep 0
+    ret bm_fail fb
+  end
+  ret bm_fail_cstr bm_c1 get bm_sys 10 bm_rd_u32 ep fb
+end
+
+fn bm_fail_ns eo ulong fb view uchar * to int
+  if eq eo 0
+    ret bm_fail fb
+  end
+  ld = bm_m0 eo 6
+  if eq ld 0
+    ret bm_fail fb
+  end
+  ret bm_fail_cstr bm_m0 ld 5 fb
+end
+
+note ---- Compact one-time table initialization (libSystem + Metal/Foundation/ObjC) ----
+
+fn bm_reg_tbl kind ulong base ulong s view uchar * to bool
+  n = len s
+  idx = base
+  k = ulong 0
+  for i ulong n bound 2048
+    c = get s i
+    if eq c 124
+      put bm_nm k uchar 0
+      if eq kind 0
+        v = bm_dlsym_nm
+        if eq v 0
+          ret false
+        end
+        put bm_sys idx v
+      else
+        if eq kind 1
+          v = bm_dlsym_nm
+          if eq v 0
+            ret false
+          end
+          put bm_mtl idx v
+        else
+          if eq kind 2
+            put bm_cls idx bm_c1 get bm_mtl 1 ulong libptr bm_nm 0 512
+          else
+            put bm_sel idx bm_c1 get bm_mtl 2 ulong libptr bm_nm 0 512
+          end
+        end
+      end
+      idx = add idx 1
+      k = ulong 0
+    else
+      if lt k 500
+        put bm_nm k c
+        k = add k 1
+      end
+    end
+  end
+  ret true
+end
+
+fn bm_env_is1 s view uchar * to ulong
+  bm_set_nm s
+  p = bm_c1 get bm_sys 12 ulong libptr bm_nm 0 512
+  if eq p 0
+    ret 0
+  end
+  z = bm_c3 get bm_sys 7 ulong libptr bm_sc 208 16 p 1
+  if eq get bm_sc 208 49
+    ret 1
+  end
+  ret 0
+end
+
+fn bm_init_sys to bool
+  if ne get bm_sys_ok 0 0
+    ret true
+  end
+  if not bm_reg_tbl 0 0 bm_t_sys
+    ret false
+  end
+  put bm_cfg 0 bm_env_is1 bm_env_nocache
+  put bm_cfg 1 bm_env_is1 bm_env_eager
+  put bm_sys_ok 0 1
+  ret true
+end
+
+fn bm_init_mtl to bool
+  if ne get bm_mtl_ok 0 0
+    ret true
+  end
+  if not bm_init_sys
+    ret false
+  end
+  hf = bm_dlopen bm_p_fnd
+  hm = bm_dlopen bm_p_mtl
+  if or eq hf 0 eq hm 0
+    ret false
+  end
+  if not bm_reg_tbl 1 0 bm_t_mtl
+    ret false
+  end
+  zc = bm_reg_tbl 2 0 bm_t_cls
+  zs0 = bm_reg_tbl 3 0 bm_t_sel0
+  zs1 = bm_reg_tbl 3 28 bm_t_sel1
+  put bm_mtl_ok 0 1
+  ret true
+end
+
+note ---- Buffer metadata cache & mmap tracking ----
+
+fn bm_bch_put h ulong ptr ulong blen ulong to void
+  if eq h 0
+    ret
+  end
+  idx = and shr h 4 BM_BCACHE_MASK
+  put bm_bch_h idx h
+  put bm_bch_p idx ptr
+  put bm_bch_l idx blen
+end
+
+fn bm_bch_evict h ulong to void
+  if eq h 0
+    ret
+  end
+  idx = and shr h 4 BM_BCACHE_MASK
+  if eq get bm_bch_h idx h
+    put bm_bch_h idx 0
+    put bm_bch_p idx 0
+    put bm_bch_l idx 0
+  end
+end
+
+fn bm_buf_len h ulong to ulong
+  idx = and shr h 4 BM_BCACHE_MASK
+  if eq get bm_bch_h idx h
+    ret get bm_bch_l idx
+  end
+  bl = bm_m0 h 18
+  bp = bm_m0 h 19
+  bm_bch_put h bp bl
+  ret bl
+end
+
+fn bm_buf_ptr h ulong to ulong
+  idx = and shr h 4 BM_BCACHE_MASK
+  if eq get bm_bch_h idx h
+    ret get bm_bch_p idx
+  end
+  bl = bm_m0 h 18
+  bp = bm_m0 h 19
+  bm_bch_put h bp bl
+  ret bp
+end
+
+fn bm_mm_add h ulong addr ulong mlen ulong to void
+  for i ulong BM_MMAP_CAP
+    if eq get bm_mm_h i 0
+      put bm_mm_h i h
+      put bm_mm_p i addr
+      put bm_mm_l i mlen
+      ret
+    end
+  end
+end
+
+fn bm_mm_release h ulong to bool
+  for i ulong BM_MMAP_CAP
+    if eq get bm_mm_h i h
+      addr = get bm_mm_p i
+      mlen = get bm_mm_l i
+      rc = bm_m0 h 4
+      bm_drop h
+      if le rc 1
+        put bm_mm_h i 0
+        put bm_mm_p i 0
+        put bm_mm_l i 0
+        if ne addr 0
+          z = bm_c2 get bm_sys 4 addr mlen
+        end
+      end
+      ret true
+    end
+  end
+  ret false
+end
+
+note ---- NSString, path, and 24KB-window LZ77 embedded MSL assembly ----
+
+fn bm_nsstr_copy ptr ulong n ulong to ulong
+  a = bm_m0 get bm_cls 0 0
+  if eq a 0
+    ret 0
+  end
+  if eq n 0
+    ret bm_m3 a 8 ulong libptr bm_sc 224 16 0 BM_NSUTF8
+  end
+  ret bm_m3 a 8 ptr n BM_NSUTF8
+end
+
+fn bm_nsstr_nocopy ptr ulong n ulong to ulong
+  a = bm_m0 get bm_cls 0 0
+  if eq a 0
+    ret 0
+  end
+  if eq n 0
+    ret bm_m3 a 8 ulong libptr bm_sc 224 16 0 BM_NSUTF8
+  end
+  ret bm_m4 a 7 ptr n BM_NSUTF8 0
+end
+
+fn bm_copy_path ptr ulong plen ulong to bool
+  if ge plen 4096
+    ret false
+  end
+  if gt plen 0
+    if eq ptr 0
+      ret false
+    end
+    z = bm_c3 get bm_sys 7 ulong libptr bm_path 0 4096 ptr plen
+  end
+  put bm_path plen uchar 0
+  ret true
+end
+
+fn bm_lz_d c uchar to ulong
+  v = ulong c
+  if lt v 92
+    ret sub v 35
+  end
+  if lt v 96
+    ret add 57 sub v 93
+  end
+  ret add 60 sub v 97
+end
+
+fn bm_msl_lz s view uchar * to void
+  pos = get bm_msl_len 0
+  n = len s
+  i = ulong 0
+  while lt i n bound 8192
+    c = get s i
+    if eq c 96
+      i = add i 1
+      if lt i n
+        a = get s i
+        if eq a 96
+          if lt pos BM_MSL_CAP
+            put bm_msl_buf pos uchar 96
+          end
+          pos = add pos 1
+          i = add i 1
+        else
+          if lt add i 2 n
+            code = add add mul bm_lz_d a 8100 mul bm_lz_d get s add i 1 90 bm_lz_d get s add i 2
+            ml = add 5 div code BM_LZ_WIN
+            dist = add 1 rem code BM_LZ_WIN
+            for k ulong ml bound 40
+              if and ge pos dist lt pos BM_MSL_CAP
+                put bm_msl_buf pos get bm_msl_buf sub pos dist
+              end
+              pos = add pos 1
+            end
+            i = add i 3
+          else
+            i = n
+          end
+        end
+      end
+    else
+      if lt pos BM_MSL_CAP
+        put bm_msl_buf pos c
+      end
+      pos = add pos 1
+      i = add i 1
+    end
+  end
+  put bm_msl_len 0 pos
+end
+
+fn bm_msl_set ptr ulong slen ulong to void
+  put bm_msl_ovr 0 ptr
+  put bm_msl_ovr 1 slen
+end
+
+fn bm_msl_reset to void
+  put bm_msl_ovr 0 0
+  put bm_msl_ovr 1 0
+end
+
+fn bm_build_msl to ulong
+  put bm_msl_len 0 0
+note BM_MSL_APPEND_BEGIN
+  bm_msl_lz bm_k00
+  bm_msl_lz bm_k01
+  bm_msl_lz bm_k02
+  bm_msl_lz bm_k03
+note BM_MSL_APPEND_END
+  ret get bm_msl_len 0
+end
+
+note ---- Deferred content-addressed MTLBinaryArchive disk cache ----
+
+fn bm_fnv_bytes h ulong ptr ulong n ulong to ulong
+  cur = h
+  off = ulong 0
+  while lt off n bound 262144
+    cnt = sub n off
+    if gt cnt 512
+      cnt = ulong 512
+    end
+    z = bm_c3 get bm_sys 7 ulong libptr bm_nm 0 512 add ptr off cnt
+    for i ulong cnt bound 512
+      cur = mul xor cur ulong get bm_nm i BM_FNV_PRM
+    end
+    off = add off cnt
+  end
+  ret cur
+end
+
+fn bm_arc_paths_c hash ulong to ulong
+  p = ulong 0
+  for i ulong len bm_cp_pre
+    put bm_cpath p get bm_cp_pre i
+    put bm_tpath p get bm_cp_pre i
+    p = add p 1
+  end
+  for i ulong 16
+    ch = get bm_hex and shr hash mul sub 15 i 4 15
+    put bm_cpath p ch
+    put bm_tpath p ch
+    p = add p 1
+  end
+  cp = p
+  for i ulong len bm_cp_ext
+    put bm_cpath cp get bm_cp_ext i
+    cp = add cp 1
+  end
+  put bm_cpath cp uchar 0
+  put bm_cplen 0 cp
+  ret p
+end
+
+fn bm_arc_paths_t p ulong to void
+  tp = p
+  for i ulong len bm_cp_tmp
+    put bm_tpath tp get bm_cp_tmp i
+    tp = add tp 1
+  end
+  dig = new uchar 24 0
+  nd = ulong 0
+  cur = and bm_c0 get bm_sys 16 4294967295
+  if eq cur 0
+    put dig 0 uchar 48
+    nd = ulong 1
+  else
+    while gt cur 0 bound 24
+      put dig nd uchar add 48 rem cur 10
+      cur = div cur 10
+      nd = add nd 1
+    end
+  end
+  for i ulong nd bound 24
+    put bm_tpath tp get dig sub sub nd 1 i
+    tp = add tp 1
+  end
+  put bm_tpath tp uchar 0
+  put bm_tplen 0 tp
+end
+
+fn bm_arc_paths hash ulong to void
+  p = bm_arc_paths_c hash
+  bm_arc_paths_t p
+end
+
+fn bm_arc_drop to void
+  for i ulong 3
+    if ne get bm_arc i 0
+      bm_drop get bm_arc i
+      put bm_arc i 0
+    end
+  end
+  put bm_arc 3 0
+  put bm_arc 4 0
+end
+
+fn bm_arc_ensure dev ulong to void
+  if ne get bm_arc 4 0
+    ret
+  end
+  put bm_arc 4 1
+  if or ne get bm_cfg 0 0 eq get bm_cls 6 0
+    ret
+  end
+  h = get bm_arc 5
+  dnm = bm_m0 dev 54
+  if ne dnm 0
+    dcs = bm_m0 dnm 5
+    if ne dcs 0
+      h = bm_fnv_bytes h dcs bm_c1 get bm_sys 9 dcs
+    end
+  end
+  bm_arc_paths h
+  ns = bm_nsstr_copy ulong libptr bm_cpath 0 512 get bm_cplen 0
+  if eq ns 0
+    ret
+  end
+  url = bm_m1 get bm_cls 1 9 ns
+  bm_drop ns
+  if eq url 0
+    ret
+  end
+  zr = bm_m0 url 2
+  put bm_arc 2 url
+  desc = bm_m0 get bm_cls 6 1
+  if eq desc 0
+    ret
+  end
+  ex = eq bm_i32 bm_c2 get bm_sys 13 ulong libptr bm_cpath 0 512 4 0
+  if ex
+    zs = bm_m1 desc 30 url
+  end
+  bm_p64 192 0
+  arc = bm_m2 dev 31 desc ulong libptr bm_sc 192 16
+  if and eq arc 0 ex
+    z0 = bm_m1 desc 30 0
+    bm_p64 192 0
+    arc = bm_m2 dev 31 desc ulong libptr bm_sc 192 16
+  end
+  bm_drop desc
+  if eq arc 0
+    ret
+  end
+  put bm_arc 0 arc
+  arr = bm_m1 get bm_cls 2 10 arc
+  if ne arr 0
+    za = bm_m0 arr 2
+    put bm_arc 1 arr
+  end
+  put bm_arc 3 0
+end
+
+fn bm_arc_flush to void
+  if or eq get bm_arc 3 0 eq get bm_arc 0 0
+    put bm_arc 3 0
+    ret
+  end
+  put bm_arc 3 0
+  pool = bm_pool_push
+  ns = bm_nsstr_copy ulong libptr bm_tpath 0 512 get bm_tplen 0
+  if eq ns 0
+    bm_pool_pop pool
+    ret
+  end
+  turl = bm_m1 get bm_cls 1 9 ns
+  bm_drop ns
+  if eq turl 0
+    bm_pool_pop pool
+    ret
+  end
+  bm_p64 192 0
+  ok = and bm_m2 get bm_arc 0 33 turl ulong libptr bm_sc 192 16 255
+  bm_pool_pop pool
+  if ne ok 0
+    rc = bm_i32 bm_c2 get bm_sys 14 ulong libptr bm_tpath 0 512 ulong libptr bm_cpath 0 512
+    if eq rc 0
+      put bm_arc_stat 3 add get bm_arc_stat 3 1
+      ret
+    end
+  end
+  zu = bm_c1 get bm_sys 15 ulong libptr bm_tpath 0 512
+end
+
+fn bm_arc_stats_get idx ulong to ulong
+  if ge idx 4
+    ret 0
+  end
+  ret get bm_arc_stat idx
+end
+
+note ---- Lazy PSO materialization (avoids compiling unused quant/split pipelines) ----
+
+fn bm_compile_pso dev ulong fn_o ulong to ulong
+  pool = bm_pool_push
+  bm_arc_ensure dev
+  desc = bm_m0 get bm_cls 5 1
+  if eq desc 0
+    bm_pool_pop pool
+    e0 = bm_fail bm_e_pso
+    ret 0
+  end
+  z0 = bm_m1 desc 24 fn_o
+  pso = ulong 0
+  arr = get bm_arc 1
+  if ne arr 0
+    z1 = bm_m1 desc 25 arr
+    bm_p64 192 0
+    pso = bm_m4 dev 26 desc BM_MTL_OPT_FAIL_MISS 0 ulong libptr bm_sc 192 16
+    if ne pso 0
+      put bm_arc_stat 0 add get bm_arc_stat 0 1
+    else
+      bm_p64 192 0
+      pso = bm_m4 dev 26 desc 0 0 ulong libptr bm_sc 192 16
+      if ne pso 0
+        put bm_arc_stat 1 add get bm_arc_stat 1 1
+        bm_p64 192 0
+        zadd = bm_m2 get bm_arc 0 32 desc ulong libptr bm_sc 192 16
+        put bm_arc 3 1
+      end
+    end
+  else
+    bm_p64 192 0
+    pso = bm_m4 dev 26 desc 0 0 ulong libptr bm_sc 192 16
+  end
+  bm_drop desc
+  if eq pso 0
+    e1 = bm_fail_ns bm_g64 192 bm_e_pso
+    bm_pool_pop pool
+    ret 0
+  end
+  bm_pool_pop pool
+  ret pso
+end
+
+fn bm_lp_alloc dev ulong fn_o ulong to ulong
+  for i ulong BM_LP_CAP
+    if eq get bm_lp_use i 0
+      put bm_lp_dev i dev
+      put bm_lp_fn i fn_o
+      put bm_lp_pso i 0
+      put bm_lp_use i 1
+      put bm_arc_stat 2 add get bm_arc_stat 2 1
+      ret or shl add i 1 2 1
+    end
+  end
+  ret 0
+end
+
+fn bm_mat_pipe h ulong to ulong
+  if eq h 0
+    ret 0
+  end
+  if or ne and h 3 1 gt h 4096
+    ret h
+  end
+  slot = sub shr h 2 1
+  if ge slot BM_LP_CAP
+    ret 0
+  end
+  if eq get bm_lp_use slot 0
+    ret 0
+  end
+  p = get bm_lp_pso slot
+  if ne p 0
+    ret p
+  end
+  fn_o = get bm_lp_fn slot
+  if eq fn_o 0
+    ret 0
+  end
+  pso = bm_compile_pso get bm_lp_dev slot fn_o
+  if eq pso 0
+    ret 0
+  end
+  bm_drop fn_o
+  put bm_lp_fn slot 0
+  put bm_lp_pso slot pso
+  ret pso
+end
+
+fn bm_lp_free h ulong to bool
+  if or ne and h 3 1 gt h 4096
+    ret false
+  end
+  slot = sub shr h 2 1
+  if ge slot BM_LP_CAP
+    ret true
+  end
+  if ne get bm_lp_use slot 0
+    bm_drop get bm_lp_pso slot
+    bm_drop get bm_lp_fn slot
+    put bm_lp_pso slot 0
+    put bm_lp_fn slot 0
+    put bm_lp_dev slot 0
+    put bm_lp_use slot 0
+  end
+  ret true
+end
+
+note ---- Public 23 bc_* Metal Bridge Functions (aligned with metal_bridge.h & blood.blood) ----
+
+fn bc_last_error b_ptr ulong b_len ulong to ulong
+  if or eq b_ptr 0 eq b_len 0
+    ret 0
+  end
+  if not bm_init_sys
+    ret 0
+  end
+  n = get bm_err_len 0
+  if gt n b_len
+    n = b_len
+  end
+  if gt n 0
+    z = bm_c3 get bm_sys 7 b_ptr ulong libptr bm_err 0 2048 n
+  end
+  ret n
+end
+
+fn bc_device_open o_dev ulong o_q ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_nodev
+  end
+  pool = bm_pool_push
+  dev = bm_c0 get bm_mtl 0
+  if eq dev 0
+    bm_pool_pop pool
+    ret bm_fail bm_e_nodev
+  end
+  q = bm_m0 dev 11
+  if eq q 0
+    bm_drop dev
+    bm_pool_pop pool
+    ret bm_fail bm_e_noq
+  end
+  bm_wr_u64 o_dev dev
+  bm_wr_u64 o_q q
+  bm_pool_pop pool
+  ret 0
+end
+
+fn bc_device_info dev ulong what uint to ulong
+  if not bm_init_mtl
+    ret 0
+  end
+  if eq what 5
+    ret and bm_c0 get bm_sys 6 4294967295
+  end
+  if eq dev 0
+    ret 0
+  end
+  if eq what 0
+    ret bm_m0 dev 12
+  end
+  if eq what 1
+    ret bm_m0 dev 13
+  end
+  if eq what 2
+    ret bm_m0 dev 14
+  end
+  if eq what 3
+    ret and bm_m1 dev 15 BM_MTL_APPLE9 255
+  end
+  ret 0
+end
+
+fn bm_mmap_ro fd ulong ml ulong to ulong
+  bm_p64 24 BM_MAP_SHARED
+  bm_p64 32 fd
+  bm_p64 40 0
+  ret bm_c3 get bm_sys 3 0 ml BM_PROT_READ
+end
+
+fn bm_map_align fsz ulong to ulong
+  pg = and bm_c0 get bm_sys 6 4294967295
+  if eq pg 0
+    pg = ulong 16384
+  end
+  pm = sub pg 1
+  mask = sub 18446744073709551615 pm
+  ret and add fsz pm mask
+end
+
+fn bm_open_stat p_ptr ulong p_len ulong to int
+  if not bm_copy_path p_ptr p_len
+    ret bm_fail bm_e_plong
+  end
+  fd = bm_i32 bm_c2 get bm_sys 0 ulong libptr bm_path 0 4096 BM_O_RDONLY_CLOEXEC
+  if lt fd 0
+    ret bm_fail_errno bm_e_open
+  end
+  for i ulong 256
+    put bm_sc add 240 i uchar 0
+  end
+  sr = bm_i32 bm_c2 get bm_sys 2 ulong fd ulong libptr bm_sc 240 256
+  fsz = bm_g64 336
+  if or ne sr 0 or eq fsz 0 ge fsz 9223372036854775808
+    zc = bm_c1 get bm_sys 1 ulong fd
+    ret bm_fail bm_e_stat
+  end
+  ret fd
+end
+
+fn bc_map_file dev ulong p_ptr ulong p_len ulong o_buf ulong o_len ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_sys
+  end
+  fd = bm_open_stat p_ptr p_len
+  if lt fd 0
+    ret fd
+  end
+  fsz = bm_g64 336
+  ml = bm_map_align fsz
+  addr = bm_mmap_ro ulong fd ml
+  zc2 = bm_c1 get bm_sys 1 ulong fd
+  if or eq addr BM_MAP_FAILED eq addr 0
+    ret bm_fail_errno bm_e_mmap
+  end
+  pool = bm_pool_push
+  b = bm_m4 dev 17 addr ml BM_MTL_SHARED 0
+  bm_pool_pop pool
+  if eq b 0
+    zu = bm_c2 get bm_sys 4 addr ml
+    ret bm_fail bm_e_nbnc
+  end
+  bm_bch_put b addr ml
+  bm_mm_add b addr ml
+  bm_wr_u64 o_buf b
+  bm_wr_u64 o_len fsz
+  ret 0
+end
+
+fn bc_buffer_new dev ulong blen ulong o_buf ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_sys
+  end
+  pool = bm_pool_push
+  b = bm_m2 dev 16 blen BM_MTL_SHARED
+  bm_pool_pop pool
+  if eq b 0
+    ret bm_fail bm_e_nbuf
+  end
+  bp = bm_m0 b 19
+  bm_bch_put b bp blen
+  bm_wr_u64 o_buf b
+  ret 0
+end
+
+fn bc_buffer_write buf ulong off ulong s_ptr ulong slen ulong to int
+  if eq buf 0
+    ret bm_fail bm_e_bwr
+  end
+  bl = bm_buf_len buf
+  if or gt off bl gt slen sub bl off
+    ret bm_fail bm_e_bwr
+  end
+  if gt slen 0
+    if eq s_ptr 0
+      ret bm_fail bm_e_bwr
+    end
+    z = bm_c3 get bm_sys 7 add bm_buf_ptr buf off s_ptr slen
+  end
+  ret 0
+end
+
+fn bc_buffer_read buf ulong off ulong d_ptr ulong dlen ulong to int
+  if eq buf 0
+    ret bm_fail bm_e_brd
+  end
+  bl = bm_buf_len buf
+  if or gt off bl gt dlen sub bl off
+    ret bm_fail bm_e_brd
+  end
+  if gt dlen 0
+    if eq d_ptr 0
+      ret bm_fail bm_e_brd
+    end
+    z = bm_c3 get bm_sys 7 d_ptr add bm_buf_ptr buf off dlen
+  end
+  ret 0
+end
+
+fn bc_buffer_copy dst ulong doff ulong src ulong soff ulong clen ulong to int
+  if or eq dst 0 eq src 0
+    ret bm_fail bm_e_bcnb
+  end
+  dl = bm_buf_len dst
+  if or gt doff dl gt clen sub dl doff
+    ret bm_fail bm_e_bcdst
+  end
+  sl = bm_buf_len src
+  if or gt soff sl gt clen sub sl soff
+    ret bm_fail bm_e_bcsrc
+  end
+  if gt clen 0
+    z = bm_c3 get bm_sys 8 add bm_buf_ptr dst doff add bm_buf_ptr src soff clen
+  end
+  ret 0
+end
+
+fn bc_disk_free p_ptr ulong p_len ulong o_bytes ulong to int
+  if not bm_init_sys
+    ret bm_fail bm_e_sys
+  end
+  if not bm_copy_path p_ptr p_len
+    ret bm_fail bm_e_plong
+  end
+  for i ulong 128
+    put bm_sc add 240 i uchar 0
+  end
+  rc = bm_i32 bm_c2 get bm_sys 5 ulong libptr bm_path 0 4096 ulong libptr bm_sc 240 128
+  if ne rc 0
+    ret bm_fail_errno bm_e_svfs
+  end
+  bm_wr_u64 o_bytes mul and bm_g64 264 4294967295 bm_g64 248
+  ret 0
+end
+
+fn bc_library_new dev ulong o_lib ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_sys
+  end
+  mptr = get bm_msl_ovr 0
+  mlen = get bm_msl_ovr 1
+  mfnv = BM_MSL_FNV
+  if eq mptr 0
+    mlen = bm_build_msl
+    if gt mlen BM_MSL_CAP
+      ret bm_fail bm_e_msl
+    end
+    mptr = ulong libptr bm_msl_buf 0 131072
+  else
+    mfnv = bm_fnv_bytes BM_FNV_OFF mptr mlen
+  end
+  pool = bm_pool_push
+  opts = bm_m0 get bm_cls 3 1
+  if ne opts 0
+    zl = bm_m1 opts 20 BM_MTL_LANG_3_2
+  end
+  ns = bm_nsstr_nocopy mptr mlen
+  bm_p64 192 0
+  lib = bm_m3 dev 21 ns opts ulong libptr bm_sc 192 16
+  bm_drop ns
+  bm_drop opts
+  if eq lib 0
+    rc = bm_fail_ns bm_g64 192 bm_e_lib
+    bm_pool_pop pool
+    ret rc
+  end
+  bm_arc_drop
+  put bm_arc 5 mfnv
+  bm_wr_u64 o_lib lib
+  bm_pool_pop pool
+  ret 0
+end
+
+fn bm_make_fcv cs_ptr ulong n_cs ulong to ulong
+  cv = bm_m0 get bm_cls 4 1
+  if eq cv 0
+    ret 0
+  end
+  if gt n_cs 0
+    if ne cs_ptr 0
+      for i ulong n_cs bound 256
+        z = bm_m3 cv 22 add cs_ptr mul i 4 BM_MTL_UINT i
+      end
+    end
+  end
+  ret cv
+end
+
+fn bc_pipeline_new dev ulong lib ulong nm_ptr ulong cs_ptr ulong lens ulong o_pipe ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_sys
+  end
+  pool = bm_pool_push
+  ns = bm_nsstr_copy nm_ptr and lens 4294967295
+  cv = bm_make_fcv cs_ptr shr lens 32
+  bm_p64 192 0
+  fn_o = bm_m3 lib 23 ns cv ulong libptr bm_sc 192 16
+  bm_drop ns
+  bm_drop cv
+  if eq fn_o 0
+    rc = bm_fail_ns bm_g64 192 bm_e_kfn
+    bm_pool_pop pool
+    ret rc
+  end
+  if eq get bm_cfg 1 0
+    lh = bm_lp_alloc dev fn_o
+    if ne lh 0
+      bm_wr_u64 o_pipe lh
+      bm_pool_pop pool
+      ret 0
+    end
+  end
+  pso = bm_compile_pso dev fn_o
+  bm_drop fn_o
+  if eq pso 0
+    bm_pool_pop pool
+    ret int -1
+  end
+  bm_wr_u64 o_pipe pso
+  bm_pool_pop pool
+  ret 0
+end
+
+fn bc_pipeline_info pipe ulong what uint to ulong
+  p = bm_mat_pipe pipe
+  if eq p 0
+    ret 0
+  end
+  if eq what 0
+    ret bm_m0 p 27
+  end
+  if eq what 1
+    ret bm_m0 p 28
+  end
+  ret bm_m0 p 29
+end
+
+fn bc_residency_new dev ulong queue ulong bs_ptr ulong n ulong o_set ulong to int
+  if not bm_init_mtl
+    ret bm_fail bm_e_sys
+  end
+  if eq get bm_cls 7 0
+    ret bm_fail bm_e_res
+  end
+  pool = bm_pool_push
+  d = bm_m0 get bm_cls 7 1
+  if eq d 0
+    bm_pool_pop pool
+    ret bm_fail bm_e_res
+  end
+  z0 = bm_m1 d 34 n
+  bm_p64 192 0
+  s = bm_m2 dev 35 d ulong libptr bm_sc 192 16
+  bm_drop d
+  if eq s 0
+    rc = bm_fail_ns bm_g64 192 bm_e_res
+    bm_pool_pop pool
+    ret rc
+  end
+  if gt n 0
+    if ne bs_ptr 0
+      for i ulong n bound 4096
+        za = bm_m1 s 36 bm_rd_u64 add bs_ptr mul i 8
+      end
+    end
+  end
+  zc = bm_m0 s 37
+  zr = bm_m0 s 38
+  zq = bm_m1 queue 39 s
+  bm_wr_u64 o_set s
+  bm_pool_pop pool
+  ret 0
+end
+
+fn bc_cb_begin queue ulong o_cb ulong o_enc ulong to int
+  pool = bm_pool_push
+  cb = bm_m0 queue 40
+  if eq cb 0
+    bm_pool_pop pool
+    ret bm_fail bm_e_cb
+  end
+  enc = bm_m1 cb 41 BM_MTL_CONCURRENT
+  if eq enc 0
+    bm_pool_pop pool
+    ret bm_fail bm_e_enc
+  end
+  zr1 = bm_m0 cb 2
+  zr2 = bm_m0 enc 2
+  bm_wr_u64 o_cb cb
+  bm_wr_u64 o_enc enc
+  bm_pool_pop pool
+  ret 0
+end
+
+fn bc_enc_pipeline enc ulong pipe ulong to int
+  p = bm_mat_pipe pipe
+  if eq p 0
+    ret int -1
+  end
+  z = bm_m1 enc 42 p
+  ret 0
+end
+
+fn bc_enc_buffer enc ulong index uint buf ulong off ulong to int
+  if or eq buf 0 gt index 30
+    ret bm_fail bm_e_bbuf
+  end
+  if ge off bm_buf_len buf
+    ret bm_fail bm_e_bbuf
+  end
+  z = bm_m3 enc 43 buf off ulong index
+  ret 0
+end
+
+fn bc_enc_u32s enc ulong index uint s_ptr ulong n ulong to int
+  if or eq n 0 or gt n 1024 or gt index 30 eq s_ptr 0
+    ret bm_fail bm_e_bprm
+  end
+  z = bm_m3 enc 44 s_ptr mul n 4 ulong index
+  ret 0
+end
+
+fn bc_enc_threadgroup_mem enc ulong index uint bytes ulong to int
+  if ne rem bytes 16 0
+    ret bm_fail bm_e_tgm
+  end
+  z = bm_m2 enc 45 bytes ulong index
+  ret 0
+end
+
+fn bc_enc_dispatch enc ulong gxy ulong gz_tx ulong tyz ulong to int
+  bm_p64 128 and gxy 4294967295
+  bm_p64 136 shr gxy 32
+  bm_p64 144 and gz_tx 4294967295
+  bm_p64 160 shr gz_tx 32
+  bm_p64 168 and tyz 4294967295
+  bm_p64 176 shr tyz 32
+  z = bm_m2 enc 46 ulong libptr bm_sc 128 32 ulong libptr bm_sc 160 32
+  ret 0
+end
+
+fn bc_enc_barrier enc ulong to int
+  z = bm_m1 enc 47 BM_MTL_BARRIER_BUF
+  ret 0
+end
+
+fn bc_cb_commit cb ulong enc ulong to int
+  z0 = bm_m0 enc 48
+  bm_drop enc
+  z1 = bm_m0 cb 37
+  if ne get bm_arc 3 0
+    bm_arc_flush
+  end
+  ret 0
+end
+
+fn bc_cb_wait cb ulong o_t0 ulong o_t1 ulong to int
+  pool = bm_pool_push
+  z0 = bm_m0 cb 49
+  t0s = bm_m0_f64 cb 50
+  t1s = bm_m0_f64 cb 51
+  bm_wr_u64 o_t0 ulong mul t0s 1000000000.0f64
+  bm_wr_u64 o_t1 ulong mul t1s 1000000000.0f64
+  st = bm_m0 cb 52
+  rc = int 0
+  if ne st BM_MTL_COMPLETED
+    rc = bm_fail_ns bm_m0 cb 53 bm_e_cbf
+  end
+  bm_drop cb
+  bm_pool_pop pool
+  ret rc
+end
+
+fn bc_release handle ulong to void
+  if eq handle 0
+    ret
+  end
+  if bm_lp_free handle
+    ret
+  end
+  bm_bch_evict handle
+  if bm_mm_release handle
+    ret
+  end
+  bm_drop handle
+end

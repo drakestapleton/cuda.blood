@@ -1,0 +1,968 @@
+om2
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/omc/tarball_lib.om: Pure OM-2 deterministic POSIX ustar + RFC 1952 gzip + RFC 1951 DEFLATE library.
+note Zero libc, zero host I/O, zero target-specific intrinsics, dynamic zero-BSS buffers.
+
+const TGZ_OK ulong 0
+const TGZ_ERR_NAME ulong 1
+const TGZ_ERR_MODE ulong 2
+const TGZ_ERR_SIZE ulong 3
+const TGZ_ERR_TYPE ulong 4
+const TGZ_ERR_STATE ulong 5
+const TGZ_ERR_OOM ulong 6
+
+const TGZ_TYPE_FILE ulong 48
+const TGZ_TYPE_DIR ulong 53
+const TGZ_MODE_EXEC ulong 493
+const TGZ_MODE_FILE ulong 420
+const TGZ_MODE_DIR ulong 493
+
+const TGZ_MAX_FILE ulong 2147483648
+const TGZ_BLK_SZ ulong 65535
+const TGZ_HASH_SZ ulong 16384
+const TGZ_HASH_MASK ulong 16383
+const TGZ_WIN_SZ ulong 32768
+const TGZ_WIN_MASK ulong 32767
+const TGZ_MAX_CHAIN ulong 16
+const TGZ_NONE_POS uint 4294967295
+
+global tgz_tar uchar *
+global tgz_gz uchar *
+global tgz_st ulong 16
+
+global tgz_crc_tab uint 256
+global tgz_lcode ushort 256
+global tgz_lbits uchar 256
+global tgz_rev5 uchar 32
+global tgz_rev7 uchar 128
+global tgz_rev8 uchar 256
+global tgz_len_base ushort 32
+global tgz_len_eb uchar 32
+global tgz_dist_base ushort 32
+global tgz_dist_eb uchar 32
+global tgz_lpack uint 259
+global tgz_lpb uchar 259
+global tgz_dpack uint 513
+global tgz_dpb uchar 513
+
+global tgz_head uint *
+global tgz_prev uint *
+global tgz_hgen uint *
+
+text tgz_t_lb "3 4 5 6 7 8 9 10 11 13 15 17 19 23 27 31 35 43 51 59 67 83 99 115 131 163 195 227 258"
+text tgz_t_le "0 0 0 0 0 0 0 0 1 1 1 1 2 2 2 2 3 3 3 3 4 4 4 4 5 5 5 5 0"
+text tgz_t_db "1 2 3 4 5 7 9 13 17 25 33 49 65 97 129 193 257 385 513 769 1025 1537 2049 3073 4097 6145 8193 12289 16385 24577"
+text tgz_t_de "0 0 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13"
+
+note ---- Buffer growth helpers ----
+
+fn tgz_ensure_tar need ulong to ulong
+  cur = len tgz_tar
+  if le need cur
+    ret TGZ_OK
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge tgz_tar nc
+  if lt r 0
+    ret TGZ_ERR_OOM
+  end
+  ret TGZ_OK
+end
+
+fn tgz_ensure_gz need ulong to ulong
+  cur = len tgz_gz
+  if le need cur
+    ret TGZ_OK
+  end
+  nc = mul cur 2
+  if lt nc 8192
+    nc = ulong 8192
+  end
+  if lt nc need
+    nc = need
+  end
+  r = enlarge tgz_gz nc
+  if lt r 0
+    ret TGZ_ERR_OOM
+  end
+  ret TGZ_OK
+end
+
+fn tgz_ensure_lz to ulong
+  if lt len tgz_head TGZ_HASH_SZ
+    r1 = enlarge tgz_head TGZ_HASH_SZ
+    if lt r1 0
+      ret TGZ_ERR_OOM
+    end
+  end
+  if lt len tgz_hgen TGZ_HASH_SZ
+    r2 = enlarge tgz_hgen TGZ_HASH_SZ
+    if lt r2 0
+      ret TGZ_ERR_OOM
+    end
+  end
+  if lt len tgz_prev TGZ_WIN_SZ
+    r3 = enlarge tgz_prev TGZ_WIN_SZ
+    if lt r3 0
+      ret TGZ_ERR_OOM
+    end
+  end
+  ret TGZ_OK
+end
+
+note ---- Public state and query functions ----
+
+fn tgz_reset to void
+  put tgz_st 0 ulong 0
+  put tgz_st 1 ulong 0
+  put tgz_st 2 ulong 0
+  put tgz_st 3 ulong 0
+  put tgz_st 4 ulong 0
+  put tgz_st 6 ulong 0
+  put tgz_st 7 ulong 0
+  put tgz_st 8 ulong 0
+  put tgz_st 9 ulong 0
+  put tgz_st 12 ulong 0
+end
+
+fn tgz_tar_len to ulong
+  ret get tgz_st 0
+end
+
+fn tgz_gz_len to ulong
+  ret get tgz_st 1
+end
+
+fn tgz_last_crc32 to uint
+  ret uint and get tgz_st 4 4294967295
+end
+
+note ---- Portable IEEE 802.3 CRC32 (poly 0xEDB88320) ----
+
+fn tgz_crc32_init to void
+  if ne get tgz_st 5 0
+    ret
+  end
+  for n uint 256
+    c = n
+    for k uint 8
+      if eq and c uint 1 uint 1
+        c = xor uint 3988292384 shr c 1
+      else
+        c = shr c 1
+      end
+    end
+    put tgz_crc_tab n c
+  end
+  put tgz_st 5 ulong 1
+end
+
+fn tgz_crc32 data view uchar * off ulong n ulong to uint
+  tgz_crc32_init
+  dl = len data
+  if gt off dl
+    ret uint 0
+  end
+  if gt n sub dl off
+    ret uint 0
+  end
+  crc = uint 4294967295
+  for i ulong n bound 2147483648
+    b = uint get data add off i
+    idx = ulong and xor crc b uint 255
+    crc = xor shr crc 8 get tgz_crc_tab idx
+  end
+  ret xor crc uint 4294967295
+end
+
+fn tgz_crc32_tar n ulong to uint
+  tgz_crc32_init
+  crc = uint 4294967295
+  for i ulong n bound 2147483648
+    b = uint get tgz_tar i
+    idx = ulong and xor crc b uint 255
+    crc = xor shr crc 8 get tgz_crc_tab idx
+  end
+  ret xor crc uint 4294967295
+end
+
+note ---- POSIX ustar header helpers ----
+
+fn tgz_put_oct dst ulong digits ulong val ulong to void
+  v = val
+  i = digits
+  while gt i 0 bound 16
+    i = sub i 1
+    d = and v 7
+    put tgz_tar add dst i uchar add 48 d
+    v = shr v 3
+  end
+  put tgz_tar add dst digits uchar 0
+end
+
+fn tgz_validate_path path view uchar * plen ulong is_dir ulong to ulong
+  if eq plen 0
+    ret TGZ_ERR_NAME
+  end
+  if gt plen len path
+    ret TGZ_ERR_NAME
+  end
+  if eq get path 0 47
+    ret TGZ_ERR_NAME
+  end
+  if eq is_dir 0
+    if eq get path sub plen 1 47
+      ret TGZ_ERR_NAME
+    end
+  end
+  seg_start = ulong 0
+  for i ulong plen bound 260
+    c = get path i
+    if eq c 0
+      ret TGZ_ERR_NAME
+    end
+    if eq c 47
+      seg_len = sub i seg_start
+      if eq seg_len 0
+        ret TGZ_ERR_NAME
+      end
+      if eq seg_len 2
+        if eq get path seg_start 46
+          if eq get path add seg_start 1 46
+            ret TGZ_ERR_NAME
+          end
+        end
+      end
+      seg_start = add i 1
+    end
+  end
+  tail_len = sub plen seg_start
+  if eq tail_len 2
+    if eq get path seg_start 46
+      if eq get path add seg_start 1 46
+        ret TGZ_ERR_NAME
+      end
+    end
+  end
+  ret TGZ_OK
+end
+
+fn tgz_find_split path view uchar * plen ulong eff_len ulong to ulong
+  best = ulong 0
+  limit = plen
+  if gt limit 156
+    limit = ulong 156
+  end
+  for i ulong limit bound 260
+    if gt i 0
+      if eq get path i 47
+        rem_len = sub sub eff_len i 1
+        if ge rem_len 1
+          if le rem_len 100
+            best = i
+          end
+        end
+      end
+    end
+  end
+  ret best
+end
+
+fn tgz_hdr_put_path hdr ulong path view uchar * plen ulong split ulong add_slash ulong to void
+  if eq split 0
+    for j ulong plen bound 104
+      put tgz_tar add hdr j get path j
+    end
+    if eq add_slash 1
+      put tgz_tar add hdr plen uchar 47
+    end
+    ret
+  end
+  for j ulong split bound 160
+    put tgz_tar add add hdr 345 j get path j
+  end
+  nstart = add split 1
+  ncnt = sub plen nstart
+  for j ulong ncnt bound 104
+    put tgz_tar add hdr j get path add nstart j
+  end
+  if eq add_slash 1
+    put tgz_tar add hdr ncnt uchar 47
+  end
+end
+
+fn tgz_hdr_fill_meta hdr ulong mode ulong dlen ulong tflag ulong to void
+  tgz_put_oct add hdr 100 7 mode
+  tgz_put_oct add hdr 108 7 0
+  tgz_put_oct add hdr 116 7 0
+  tgz_put_oct add hdr 124 11 dlen
+  tgz_put_oct add hdr 136 11 0
+  for s ulong 8
+    put tgz_tar add add hdr 148 s uchar 32
+  end
+  put tgz_tar add hdr 156 uchar tflag
+  put tgz_tar add hdr 257 uchar 117
+  put tgz_tar add hdr 258 uchar 115
+  put tgz_tar add hdr 259 uchar 116
+  put tgz_tar add hdr 260 uchar 97
+  put tgz_tar add hdr 261 uchar 114
+  put tgz_tar add hdr 262 uchar 0
+  put tgz_tar add hdr 263 uchar 48
+  put tgz_tar add hdr 264 uchar 48
+  tgz_put_oct add hdr 329 7 0
+  tgz_put_oct add hdr 337 7 0
+  csum = ulong 0
+  for k ulong 512
+    csum = add csum ulong get tgz_tar add hdr k
+  end
+  tgz_put_oct add hdr 148 6 csum
+  put tgz_tar add hdr 155 uchar 32
+end
+
+fn tgz_write_header path view uchar * plen ulong mode ulong dlen ulong tflag ulong to ulong
+  if ne get tgz_st 2 0
+    ret TGZ_ERR_STATE
+  end
+  if ne get tgz_st 9 0
+    ret TGZ_ERR_STATE
+  end
+  if eq mode 0
+    ret TGZ_ERR_MODE
+  end
+  if gt mode 4095
+    ret TGZ_ERR_MODE
+  end
+  is_dir = ulong 0
+  if eq tflag TGZ_TYPE_DIR
+    is_dir = ulong 1
+  else
+    if ne tflag TGZ_TYPE_FILE
+      ret TGZ_ERR_TYPE
+    end
+  end
+  if gt dlen TGZ_MAX_FILE
+    ret TGZ_ERR_SIZE
+  end
+  vrc = tgz_validate_path path plen is_dir
+  if ne vrc TGZ_OK
+    ret vrc
+  end
+  add_slash = ulong 0
+  if eq is_dir 1
+    if ne get path sub plen 1 47
+      add_slash = ulong 1
+    end
+  end
+  eff_len = add plen add_slash
+  if gt eff_len 255
+    ret TGZ_ERR_NAME
+  end
+  split = ulong 0
+  if gt eff_len 100
+    split = tgz_find_split path plen eff_len
+    if eq split 0
+      ret TGZ_ERR_NAME
+    end
+  end
+  hdr = get tgz_st 0
+  erc = tgz_ensure_tar add hdr 512
+  if ne erc TGZ_OK
+    ret erc
+  end
+  for z ulong 512
+    put tgz_tar add hdr z uchar 0
+  end
+  tgz_hdr_put_path hdr path plen split add_slash
+  tgz_hdr_fill_meta hdr mode dlen tflag
+  put tgz_st 0 add hdr 512
+  put tgz_st 3 add get tgz_st 3 1
+  ret TGZ_OK
+end
+
+note ---- Public tar archive entry functions ----
+
+fn tgz_add_dir path view uchar * plen ulong mode ulong to ulong
+  ret tgz_write_header path plen mode 0 TGZ_TYPE_DIR
+end
+
+fn tgz_begin_file path view uchar * plen ulong mode ulong dlen ulong to ulong
+  rc = tgz_write_header path plen mode dlen TGZ_TYPE_FILE
+  if ne rc TGZ_OK
+    ret rc
+  end
+  put tgz_st 8 dlen
+  put tgz_st 9 ulong 1
+  put tgz_st 12 dlen
+  ret TGZ_OK
+end
+
+fn tgz_write_data data view uchar * doff ulong n ulong to ulong
+  if ne get tgz_st 2 0
+    ret TGZ_ERR_STATE
+  end
+  if eq get tgz_st 9 0
+    ret TGZ_ERR_STATE
+  end
+  dl = len data
+  if gt doff dl
+    ret TGZ_ERR_SIZE
+  end
+  if gt n sub dl doff
+    ret TGZ_ERR_SIZE
+  end
+  left = get tgz_st 8
+  if gt n left
+    ret TGZ_ERR_SIZE
+  end
+  if eq n 0
+    ret TGZ_OK
+  end
+  pos = get tgz_st 0
+  erc = tgz_ensure_tar add pos n
+  if ne erc TGZ_OK
+    ret erc
+  end
+  for i ulong n bound 2147483648
+    put tgz_tar add pos i get data add doff i
+  end
+  put tgz_st 0 add pos n
+  put tgz_st 8 sub left n
+  ret TGZ_OK
+end
+
+fn tgz_end_file to ulong
+  if ne get tgz_st 2 0
+    ret TGZ_ERR_STATE
+  end
+  if eq get tgz_st 9 0
+    ret TGZ_ERR_STATE
+  end
+  if ne get tgz_st 8 0
+    ret TGZ_ERR_SIZE
+  end
+  pos = get tgz_st 0
+  rem512 = and pos 511
+  if ne rem512 0
+    pad = sub 512 rem512
+    erc = tgz_ensure_tar add pos pad
+    if ne erc TGZ_OK
+      ret erc
+    end
+    for i ulong pad bound 512
+      put tgz_tar add pos i uchar 0
+    end
+    put tgz_st 0 add pos pad
+  end
+  put tgz_st 9 ulong 0
+  put tgz_st 12 ulong 0
+  ret TGZ_OK
+end
+
+fn tgz_add_file path view uchar * plen ulong mode ulong data view uchar * doff ulong dlen ulong to ulong
+  dl = len data
+  if gt doff dl
+    ret TGZ_ERR_SIZE
+  end
+  if gt dlen sub dl doff
+    ret TGZ_ERR_SIZE
+  end
+  rc = tgz_begin_file path plen mode dlen
+  if ne rc TGZ_OK
+    ret rc
+  end
+  if gt dlen 0
+    wrc = tgz_write_data data doff dlen
+    if ne wrc TGZ_OK
+      put tgz_st 9 ulong 0
+      ret wrc
+    end
+  end
+  ret tgz_end_file
+end
+
+note ---- RFC 1951 Fixed Huffman tables ----
+
+fn tgz_revbits v uint n ulong to uint
+  r = uint 0
+  x = v
+  for i ulong n bound 16
+    r = or shl r 1 and x uint 1
+    x = shr x 1
+  end
+  ret r
+end
+
+fn tgz_load_tbl s view uchar * dst ulong cnt ulong to void
+  p = ulong 0
+  n = len s
+  for i ulong cnt bound 32
+    v = ulong 0
+    while lt p n bound 4
+      if ge get s p 48
+        break
+      end
+      p = add p 1
+    end
+    while lt p n bound 8
+      c = get s p
+      if lt c 48
+        break
+      end
+      v = add mul v 10 ulong sub c 48
+      p = add p 1
+    end
+    if eq dst 0
+      put tgz_len_base i ushort v
+    end
+    if eq dst 1
+      put tgz_len_eb i uchar v
+    end
+    if eq dst 2
+      put tgz_dist_base i ushort v
+    end
+    if eq dst 3
+      put tgz_dist_eb i uchar v
+    end
+  end
+end
+
+fn tgz_init_len_fast to void
+  for ml ulong 259
+    if ge ml 3
+      li = ulong 28
+      if lt ml 258
+        li = ulong 0
+        while lt li 28 bound 32
+          if lt ml ulong get tgz_len_base add li 1
+            break
+          end
+          li = add li 1
+        end
+      end
+      sym = add 257 li
+      c = ulong 0
+      cb = ulong 7
+      if le sym 279
+        c = ulong get tgz_rev7 sub sym 256
+      else
+        c = ulong get tgz_rev8 add 192 sub sym 280
+        cb = ulong 8
+      end
+      eb = ulong get tgz_len_eb li
+      ev = sub ml ulong get tgz_len_base li
+      put tgz_lpack ml uint or c shl ev cb
+      put tgz_lpb ml uchar add cb eb
+    end
+  end
+end
+
+fn tgz_init_dist_fast to void
+  for d ulong 513
+    if ge d 1
+      di = ulong 0
+      while lt di 18 bound 32
+        if lt d ulong get tgz_dist_base add di 1
+          break
+        end
+        di = add di 1
+      end
+      dc = ulong get tgz_rev5 di
+      deb = ulong get tgz_dist_eb di
+      dev = sub d ulong get tgz_dist_base di
+      put tgz_dpack d uint or dc shl dev 5
+      put tgz_dpb d uchar add 5 deb
+    end
+  end
+end
+
+fn tgz_huff_init to void
+  if ne get tgz_st 10 0
+    ret
+  end
+  for i ulong 32
+    put tgz_rev5 i uchar tgz_revbits uint i 5
+  end
+  for i ulong 128
+    put tgz_rev7 i uchar tgz_revbits uint i 7
+  end
+  for i ulong 256
+    put tgz_rev8 i uchar tgz_revbits uint i 8
+  end
+  for i ulong 144
+    put tgz_lcode i ushort tgz_revbits add uint 48 uint i 8
+    put tgz_lbits i uchar 8
+  end
+  for i ulong 112
+    sym = add 144 i
+    put tgz_lcode sym ushort tgz_revbits add uint 400 uint i 9
+    put tgz_lbits sym uchar 9
+  end
+  tgz_load_tbl tgz_t_lb 0 29
+  tgz_load_tbl tgz_t_le 1 29
+  tgz_load_tbl tgz_t_db 2 30
+  tgz_load_tbl tgz_t_de 3 30
+  tgz_init_len_fast
+  tgz_init_dist_fast
+  put tgz_st 10 ulong 1
+end
+
+note ---- DEFLATE LZ77 + Fixed Huffman + Stored fallback ----
+
+fn tgz_hash3 pos ulong to ulong
+  v = uint get tgz_tar pos
+  v = or v shl uint get tgz_tar add pos 1 8
+  v = or v shl uint get tgz_tar add pos 2 16
+  ret and ulong shr mul v uint 2654435761 18 TGZ_HASH_MASK
+end
+
+fn tgz_hash_insert pos ulong gen uint to uint
+  h = tgz_hash3 pos
+  prev_head = TGZ_NONE_POS
+  if eq get tgz_hgen h gen
+    prev_head = get tgz_head h
+  end
+  put tgz_prev and pos TGZ_WIN_MASK prev_head
+  put tgz_head h uint pos
+  put tgz_hgen h gen
+  ret prev_head
+end
+
+fn tgz_extend_match cur ulong pos ulong maxl ulong to ulong
+  if ne get tgz_tar cur get tgz_tar pos
+    ret ulong 0
+  end
+  if ne get tgz_tar add cur 1 get tgz_tar add pos 1
+    ret ulong 0
+  end
+  if ne get tgz_tar add cur 2 get tgz_tar add pos 2
+    ret ulong 0
+  end
+  ml = ulong 3
+  while lt ml maxl bound 258
+    if ne get tgz_tar add cur ml get tgz_tar add pos ml
+      break
+    end
+    ml = add ml 1
+  end
+  ret ml
+end
+
+fn tgz_find_match pos ulong blk_end ulong gen uint to ulong
+  if gt add pos 3 blk_end
+    ret ulong 0
+  end
+  cur_u = tgz_hash_insert pos gen
+  maxl = sub blk_end pos
+  if gt maxl 258
+    maxl = ulong 258
+  end
+  best_ml = ulong 0
+  best_dist = ulong 0
+  cur = ulong cur_u
+  for step ulong TGZ_MAX_CHAIN
+    if ge cur pos
+      break
+    end
+    dist = sub pos cur
+    if ge dist TGZ_WIN_SZ
+      break
+    end
+    ml = tgz_extend_match cur pos maxl
+    if gt ml best_ml
+      best_ml = ml
+      best_dist = dist
+      if eq best_ml maxl
+        break
+      end
+    end
+    nxt = ulong get tgz_prev and cur TGZ_WIN_MASK
+    if ge nxt cur
+      break
+    end
+    cur = nxt
+  end
+  if lt best_ml 3
+    ret ulong 0
+  end
+  ret or shl best_ml 16 best_dist
+end
+
+fn tgz_emit_match ml ulong dist ulong to void
+  b = get tgz_st 6
+  nb = get tgz_st 7
+  o = get tgz_st 1
+  b = or b shl ulong get tgz_lpack ml nb
+  nb = add nb ulong get tgz_lpb ml
+  if le dist 512
+    b = or b shl ulong get tgz_dpack dist nb
+    nb = add nb ulong get tgz_dpb dist
+  else
+    di = ulong 29
+    for k ulong 11
+      idx = add 18 k
+      if lt dist ulong get tgz_dist_base add idx 1
+        di = idx
+        break
+      end
+    end
+    b = or b shl ulong get tgz_rev5 di nb
+    nb = add nb 5
+    deb = ulong get tgz_dist_eb di
+    if gt deb 0
+      b = or b shl sub dist ulong get tgz_dist_base di nb
+      nb = add nb deb
+    end
+  end
+  while ge nb 8 bound 8
+    put tgz_gz o uchar and b 255
+    o = add o 1
+    b = shr b 8
+    nb = sub nb 8
+  end
+  put tgz_st 6 b
+  put tgz_st 7 nb
+  put tgz_st 1 o
+end
+
+fn tgz_emit_stored blk_start ulong blk_len ulong is_final ulong to void
+  b = get tgz_st 6
+  nb = get tgz_st 7
+  o = get tgz_st 1
+  b = or b shl is_final nb
+  nb = add nb 3
+  while ge nb 8 bound 4
+    put tgz_gz o uchar and b 255
+    o = add o 1
+    b = shr b 8
+    nb = sub nb 8
+  end
+  if gt nb 0
+    put tgz_gz o uchar and b 255
+    o = add o 1
+  end
+  put tgz_st 6 ulong 0
+  put tgz_st 7 ulong 0
+  put tgz_gz o uchar and blk_len 255
+  put tgz_gz add o 1 uchar and shr blk_len 8 255
+  nlen = xor blk_len 65535
+  put tgz_gz add o 2 uchar and nlen 255
+  put tgz_gz add o 3 uchar and shr nlen 8 255
+  o = add o 4
+  for i ulong blk_len bound 65536
+    put tgz_gz add o i get tgz_tar add blk_start i
+  end
+  put tgz_st 1 add o blk_len
+end
+
+fn tgz_insert_skip pos ulong ml ulong blk_end ulong gen uint to void
+  ins = sub ml 1
+  if gt ins 16
+    ins = ulong 16
+  end
+  for k ulong ins bound 20
+    np = add add pos k 1
+    if le add np 3 blk_end
+      dum = tgz_hash_insert np gen
+    end
+  end
+end
+
+fn tgz_deflate_fixed blk_start ulong blk_end ulong is_final ulong gen uint to void
+  b = get tgz_st 6
+  nb = get tgz_st 7
+  o = get tgz_st 1
+  b = or b shl or is_final 2 nb
+  nb = add nb 3
+  if ge nb 8
+    put tgz_gz o uchar and b 255
+    o = add o 1
+    b = shr b 8
+    nb = sub nb 8
+  end
+  pos = blk_start
+  while lt pos blk_end bound 65536
+    md = tgz_find_match pos blk_end gen
+    if ne md 0
+      put tgz_st 6 b
+      put tgz_st 7 nb
+      put tgz_st 1 o
+      ml = shr md 16
+      tgz_emit_match ml and md 65535
+      b = get tgz_st 6
+      nb = get tgz_st 7
+      o = get tgz_st 1
+      tgz_insert_skip pos ml blk_end gen
+      pos = add pos ml
+    else
+      idx = ulong get tgz_tar pos
+      b = or b shl ulong get tgz_lcode idx nb
+      nb = add nb ulong get tgz_lbits idx
+      if ge nb 8
+        put tgz_gz o uchar and b 255
+        o = add o 1
+        b = shr b 8
+        nb = sub nb 8
+        if ge nb 8
+          put tgz_gz o uchar and b 255
+          o = add o 1
+          b = shr b 8
+          nb = sub nb 8
+        end
+      end
+      pos = add pos 1
+    end
+  end
+  nb = add nb 7
+  while ge nb 8 bound 4
+    put tgz_gz o uchar and b 255
+    o = add o 1
+    b = shr b 8
+    nb = sub nb 8
+  end
+  put tgz_st 6 b
+  put tgz_st 7 nb
+  put tgz_st 1 o
+end
+
+fn tgz_deflate_block blk_start ulong blk_end ulong is_final ulong gen uint to ulong
+  blk_len = sub blk_end blk_start
+  saved_o = get tgz_st 1
+  saved_b = get tgz_st 6
+  saved_nb = get tgz_st 7
+  worst = add add blk_len shr blk_len 3 64
+  erc = tgz_ensure_gz add saved_o worst
+  if ne erc TGZ_OK
+    ret erc
+  end
+  tgz_deflate_fixed blk_start blk_end is_final gen
+  end_bits = add mul get tgz_st 1 8 get tgz_st 7
+  beg_bits = add mul saved_o 8 saved_nb
+  fixed_bits = sub end_bits beg_bits
+  pad_bits = and sub 8 and add saved_nb 3 7 7
+  stored_bits = add add 3 pad_bits add 32 mul blk_len 8
+  if gt fixed_bits stored_bits
+    put tgz_st 1 saved_o
+    put tgz_st 6 saved_b
+    put tgz_st 7 saved_nb
+    tgz_emit_stored blk_start blk_len is_final
+  end
+  ret TGZ_OK
+end
+
+fn tgz_write_gz_header to ulong
+  grc = tgz_ensure_gz 64
+  if ne grc TGZ_OK
+    ret grc
+  end
+  put tgz_gz 0 uchar 31
+  put tgz_gz 1 uchar 139
+  put tgz_gz 2 uchar 8
+  put tgz_gz 3 uchar 0
+  put tgz_gz 4 uchar 0
+  put tgz_gz 5 uchar 0
+  put tgz_gz 6 uchar 0
+  put tgz_gz 7 uchar 0
+  put tgz_gz 8 uchar 0
+  put tgz_gz 9 uchar 255
+  put tgz_st 1 ulong 10
+  put tgz_st 6 ulong 0
+  put tgz_st 7 ulong 0
+  ret TGZ_OK
+end
+
+fn tgz_write_gz_trailer crc uint tlen ulong to ulong
+  nb = get tgz_st 7
+  o = get tgz_st 1
+  b = get tgz_st 6
+  erc = tgz_ensure_gz add o 16
+  if ne erc TGZ_OK
+    ret erc
+  end
+  if gt nb 0
+    put tgz_gz o uchar and b 255
+    o = add o 1
+    put tgz_st 6 ulong 0
+    put tgz_st 7 ulong 0
+  end
+  put tgz_gz o uchar and crc uint 255
+  put tgz_gz add o 1 uchar and shr crc 8 uint 255
+  put tgz_gz add o 2 uchar and shr crc 16 uint 255
+  put tgz_gz add o 3 uchar and shr crc 24 uint 255
+  isize = uint and tlen 4294967295
+  put tgz_gz add o 4 uchar and isize uint 255
+  put tgz_gz add o 5 uchar and shr isize 8 uint 255
+  put tgz_gz add o 6 uchar and shr isize 16 uint 255
+  put tgz_gz add o 7 uchar and shr isize 24 uint 255
+  put tgz_st 1 add o 8
+  ret TGZ_OK
+end
+
+note ---- Public finalize to RFC 1952 .tar.gz ----
+
+fn tgz_finish_gz to ulong
+  if ne get tgz_st 2 0
+    ret TGZ_ERR_STATE
+  end
+  if ne get tgz_st 9 0
+    ret TGZ_ERR_STATE
+  end
+  tlen = get tgz_st 0
+  erc = tgz_ensure_tar add tlen 1024
+  if ne erc TGZ_OK
+    ret erc
+  end
+  for z ulong 1024
+    put tgz_tar add tlen z uchar 0
+  end
+  tlen = add tlen 1024
+  put tgz_st 0 tlen
+  tgz_huff_init
+  lrc = tgz_ensure_lz
+  if ne lrc TGZ_OK
+    ret lrc
+  end
+  gen_u = add get tgz_st 11 1
+  if ge gen_u 4000000000
+    for i ulong TGZ_HASH_SZ
+      put tgz_hgen i uint 0
+    end
+    gen_u = ulong 1
+  end
+  put tgz_st 11 gen_u
+  gen = uint gen_u
+  crc = tgz_crc32_tar tlen
+  put tgz_st 4 ulong crc
+  hrc = tgz_write_gz_header
+  if ne hrc TGZ_OK
+    ret hrc
+  end
+  blk_start = ulong 0
+  while lt blk_start tlen bound 65536
+    blk_end = add blk_start TGZ_BLK_SZ
+    if gt blk_end tlen
+      blk_end = tlen
+    end
+    is_final = ulong 0
+    if eq blk_end tlen
+      is_final = ulong 1
+    end
+    brc = tgz_deflate_block blk_start blk_end is_final gen
+    if ne brc TGZ_OK
+      ret brc
+    end
+    blk_start = blk_end
+  end
+  trc = tgz_write_gz_trailer crc tlen
+  if ne trc TGZ_OK
+    ret trc
+  end
+  put tgz_st 2 ulong 1
+  ret TGZ_OK
+end

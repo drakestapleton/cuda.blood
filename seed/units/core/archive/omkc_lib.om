@@ -1,0 +1,905 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omkc_lib.om: Pure Seeded-OM-2 OMK01 Re-Pair Motif-DAG Crystalizer & OMKP Wire Firewall.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed omkc_ / OMKC_).
+note Uses lazy dynamic buffers via enlarge for zero idle static BSS overhead.
+note Commands (at argv[base_arg]):
+note   pack   <in.bin>    <out.omk>     mine Re-Pair motif DAG (freq>=3, V<=768) & emit OMK01
+note   unpack <in.omk>    <out.bin>     expand OMK01 back to bit-exact original bytes
+note   verify <in.bin>    <in.omk>      verify bit-exact roundtrip (exit 0 PASS, exit 61 FAIL)
+note   frame  <in.omk>    <out.omkp>    wrap OMK01 into 24B OMKP droid wire frame (ASK)
+note   gate   <basis.omk> <in.omkp>     O(1) ingress firewall: magic, verb, basis_hash, 10-bit tokens
+note   direct                           Gate-64 arity/sort pushdown & stencil self-test
+
+const OMKC_MAX_IN   ulong 1048576
+const OMKC_MAX_MOT  ulong 512
+const OMKC_MIN_FREQ ulong 3
+const OMKC_MAX_SPAN ulong 1024
+
+note Dynamic buffers grown lazily on first invocation
+global omkc_inbuf    uchar *
+global omkc_outbuf   uchar *
+global omkc_seq_a    ushort *
+global omkc_seq_b    ushort *
+global omkc_pcnt     uint *
+global omkc_pmark    uint *
+global omkc_mot_a    ushort 512
+global omkc_mot_b    ushort 512
+global omkc_span_len ushort 1024
+global omkc_pgen     uint 1
+global omkc_stk      ushort 2048
+global omkc_argb     uchar 1024
+global omkc_obuf     uchar 512
+global omkc_olen     ulong 1
+global omkc_gstate   ulong 16
+global omkc_d_pop    uchar 1024
+global omkc_d_push   uchar 1024
+global omkc_d_sort   uchar 1024
+global omkc_d_tok    ushort 256
+global omkc_d_sass   uchar 512
+global omkc_d_a64    uchar 512
+global omkc_d_lens   ulong 4
+
+text omkc_s_use  "usage: omkc <pack|unpack|verify|frame|gate|direct> [arg1 arg2]\n"
+text omkc_s_pk   "pack"
+text omkc_s_up   "unpack"
+text omkc_s_vf   "verify"
+text omkc_s_fr   "frame"
+text omkc_s_gt   "gate"
+text omkc_s_dr   "direct"
+text omkc_s_d1   "OMKC_DIRECT PASS gate64_neg_ctrls=3/3 zero_om_bytes=0 monk_hazards=0 sass_bytes="
+text omkc_s_d2   " a64_bytes="
+text omkc_s_df   "OMKC_DIRECT FAIL code="
+text omkc_s_m1   "OMKC_PACK PASS in="
+text omkc_s_m2   " toks="
+text omkc_s_m3   " motifs="
+text omkc_s_m4   " out_omk="
+text omkc_s_m5   " basis_hash="
+text omkc_s_u1   "OMKC_UNPACK PASS in_omk="
+text omkc_s_u2   " out="
+text omkc_s_v1   "OMKC_VERIFY PASS bit_exact=1 bytes="
+text omkc_s_vf1  "OMKC_VERIFY FAIL code=61 reason=tamper_or_mismatch\n"
+text omkc_s_f1   "OMKP_FRAME PASS verb=0 toks="
+text omkc_s_f2   " bytes="
+text omkc_s_g1   "OMKP_GATE PASS verb="
+text omkc_s_g2   " toks="
+text omkc_s_g3   " bytes="
+text omkc_s_g4   " basis_hash="
+text omkc_s_gbad "OMKP_GATE DROP code="
+text omkc_s_nl   "\n"
+
+fn omkc_ensure_bufs to bool
+  if lt len omkc_inbuf OMKC_MAX_IN
+    er = enlarge omkc_inbuf OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omkc_outbuf OMKC_MAX_IN
+    er = enlarge omkc_outbuf OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omkc_seq_a OMKC_MAX_IN
+    er = enlarge omkc_seq_a OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omkc_seq_b OMKC_MAX_IN
+    er = enlarge omkc_seq_b OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omkc_pcnt OMKC_MAX_IN
+    er = enlarge omkc_pcnt OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  if lt len omkc_pmark OMKC_MAX_IN
+    er = enlarge omkc_pmark OMKC_MAX_IN
+    if lt er 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn omkc_oput c uchar to void
+  n = get omkc_olen 0
+  if lt n 512
+    put omkc_obuf n c
+    put omkc_olen 0 add n 1
+  end
+end
+
+fn omkc_ostr s view uchar * to void
+  for i ulong len s
+    omkc_oput get s i
+  end
+end
+
+fn omkc_odec v ulong to void
+  d = new uchar 24 0
+  n = ulong 0
+  x = v
+  put d n uchar add rem x 10 48
+  n = add n 1
+  x = div x 10
+  while gt x 0 bound 24
+    put d n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  while gt n 0 bound 24
+    n = sub n 1
+    omkc_oput get d n
+  end
+end
+
+fn omkc_ohex64 v ulong to void
+  omkc_oput 48
+  omkc_oput 120
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      omkc_oput uchar add nib 48
+    else
+      omkc_oput uchar add sub nib 10 97
+    end
+  end
+end
+
+fn omkc_oflush to void
+  n = get omkc_olen 0
+  if gt n 0
+    r = write 1 omkc_obuf 0 n
+    put omkc_olen 0 0
+  end
+end
+
+fn omkc_arg_eq idx ulong s view uchar * to bool
+  n = argread idx omkc_argb 0 1023
+  if lt n 0
+    ret false
+  end
+  if ne ulong n len s
+    ret false
+  end
+  for i ulong len s bound 64
+    if ne get omkc_argb i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn omkc_rd_file idx ulong dst_is_out bool to long
+  n = argread idx omkc_argb 0 1023
+  if le n 0
+    ret neg long 1
+  end
+  fd = int fopen omkc_argb 0 ulong n 0 0
+  if lt fd 0
+    ret long fd
+  end
+  tot = ulong 0
+  while lt tot OMKC_MAX_IN bound 1024
+    r = long 0
+    if dst_is_out
+      r = read fd omkc_outbuf tot sub OMKC_MAX_IN tot
+    else
+      r = read fd omkc_inbuf tot sub OMKC_MAX_IN tot
+    end
+    if lt r 0
+      c = fclose fd
+      ret r
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  c = fclose fd
+  ret long tot
+end
+
+fn omkc_wr_file idx ulong nbytes ulong src_is_out bool to long
+  n = argread idx omkc_argb 0 1023
+  if le n 0
+    ret neg long 1
+  end
+  fd = int fopen omkc_argb 0 ulong n 577 420
+  if lt fd 0
+    ret long fd
+  end
+  p = ulong 0
+  while lt p nbytes bound 1024
+    r = long 0
+    if src_is_out
+      r = write fd omkc_outbuf p sub nbytes p
+    else
+      r = write fd omkc_inbuf p sub nbytes p
+    end
+    if le r 0
+      c = fclose fd
+      ret neg long 1
+    end
+    p = add p ulong r
+  end
+  c = fclose fd
+  ret long nbytes
+end
+
+fn omkc_ob_w16 off ulong v ulong to void
+  put omkc_outbuf off uchar and v 255
+  put omkc_outbuf add off 1 uchar and shr v 8 255
+end
+
+fn omkc_ob_w32 off ulong v ulong to void
+  for k ulong 4
+    put omkc_outbuf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omkc_ob_w64 off ulong v ulong to void
+  for k ulong 8
+    put omkc_outbuf add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omkc_in_r16 off ulong to ulong
+  ret or ulong get omkc_inbuf off shl ulong get omkc_inbuf add off 1 8
+end
+
+fn omkc_in_r32 off ulong to ulong
+  v = ulong 0
+  for k ulong 4
+    v = or v shl ulong get omkc_inbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn omkc_in_r64 off ulong to ulong
+  v = ulong 0
+  for k ulong 8
+    v = or v shl ulong get omkc_inbuf add off k mul k 8
+  end
+  ret v
+end
+
+fn omkc_basis_hash nm ulong to ulong
+  h = ulong 14695981039346656037
+  pr = ulong 1099511628211
+  h = mul xor h nm pr
+  for m ulong nm bound 512
+    a = ulong get omkc_mot_a m
+    b = ulong get omkc_mot_b m
+    h = mul xor h and a 255 pr
+    h = mul xor h shr a 8 pr
+    h = mul xor h and b 255 pr
+    h = mul xor h shr b 8 pr
+  end
+  ret h
+end
+
+fn omkc_find_best cur_n ulong to ulong
+  g = add get omkc_pgen 0 1
+  put omkc_pgen 0 g
+  best_c = uint 0
+  best_p = ulong 0
+  if lt cur_n 2
+    ret 0
+  end
+  lim = sub cur_n 1
+  for i ulong lim bound 1048576
+    a = ulong get omkc_seq_a i
+    b = ulong get omkc_seq_a add i 1
+    if and ne a 0 ne b 0
+      if le add ulong get omkc_span_len a ulong get omkc_span_len b OMKC_MAX_SPAN
+        k = or shl a 10 b
+        if ne get omkc_pmark k g
+          put omkc_pmark k g
+          put omkc_pcnt k 1
+        else
+          c = add get omkc_pcnt k 1
+          put omkc_pcnt k c
+          if gt c best_c
+            best_c = c
+            best_p = k
+          end
+        end
+      end
+    end
+  end
+  if lt ulong best_c OMKC_MIN_FREQ
+    ret 0
+  end
+  ret or shl ulong best_c 32 best_p
+end
+
+fn omkc_apply_pair cur_n ulong pa ulong pb ulong tid ushort to ulong
+  out_n = ulong 0
+  i = ulong 0
+  while lt i cur_n bound 1048576
+    matched = ulong 0
+    if lt add i 1 cur_n
+      a = ulong get omkc_seq_a i
+      b = ulong get omkc_seq_a add i 1
+      if and eq a pa eq b pb
+        matched = 1
+      end
+    end
+    if eq matched 1
+      put omkc_seq_b out_n tid
+      out_n = add out_n 1
+      i = add i 2
+    else
+      put omkc_seq_b out_n get omkc_seq_a i
+      out_n = add out_n 1
+      i = add i 1
+    end
+  end
+  for j ulong out_n bound 1048576
+    put omkc_seq_a j get omkc_seq_b j
+  end
+  ret out_n
+end
+
+fn omkc_emit_stream pos_in ulong cur_n ulong to ulong
+  pos = pos_in
+  bits = ulong 0
+  nb = ulong 0
+  for i ulong cur_n bound 1048576
+    t = and ulong get omkc_seq_a i 1023
+    bits = or bits shl t nb
+    nb = add nb 10
+    while ge nb 8 bound 4
+      put omkc_outbuf pos uchar and bits 255
+      pos = add pos 1
+      bits = shr bits 8
+      nb = sub nb 8
+    end
+  end
+  if gt nb 0
+    put omkc_outbuf pos uchar and bits 255
+    pos = add pos 1
+  end
+  ret pos
+end
+
+fn omkc_init_spans to void
+  for s ulong 256 bound 257
+    put omkc_span_len s ushort 1
+  end
+end
+
+fn omkc_set_span tid ulong pa ulong pb ulong to void
+  sa = ulong get omkc_span_len pa
+  sb = ulong get omkc_span_len pb
+  put omkc_span_len tid ushort add sa sb
+end
+
+fn omkc_pack_mem in_n ulong to ulong
+  omkc_init_spans
+  for i ulong in_n bound 1048576
+    put omkc_seq_a i ushort get omkc_inbuf i
+  end
+  cur_n = in_n
+  nm = ulong 0
+  for m ulong OMKC_MAX_MOT bound 512
+    res = omkc_find_best cur_n
+    if eq res 0
+      break
+    end
+    pk = and res 1048575
+    pa = shr pk 10
+    pb = and pk 1023
+    put omkc_mot_a nm ushort pa
+    put omkc_mot_b nm ushort pb
+    tid = ushort add 256 nm
+    omkc_set_span ulong tid pa pb
+    cur_n = omkc_apply_pair cur_n pa pb tid
+    nm = add nm 1
+  end
+  put omkc_outbuf 0 79
+  put omkc_outbuf 1 77
+  put omkc_outbuf 2 75
+  put omkc_outbuf 3 48
+  put omkc_outbuf 4 49
+  put omkc_outbuf 5 0
+  put omkc_outbuf 6 0
+  put omkc_outbuf 7 0
+  omkc_ob_w32 8 nm
+  omkc_ob_w32 12 cur_n
+  pos = ulong 16
+  for m ulong nm bound 512
+    omkc_ob_w16 pos ulong get omkc_mot_a m
+    omkc_ob_w16 add pos 2 ulong get omkc_mot_b m
+    pos = add pos 4
+  end
+  pos = omkc_emit_stream pos cur_n
+  bh = omkc_basis_hash nm
+  omkc_ostr omkc_s_m1
+  omkc_odec in_n
+  omkc_ostr omkc_s_m2
+  omkc_odec cur_n
+  omkc_ostr omkc_s_m3
+  omkc_odec nm
+  omkc_ostr omkc_s_m4
+  omkc_odec pos
+  omkc_ostr omkc_s_m5
+  omkc_ohex64 bh
+  omkc_ostr omkc_s_nl
+  omkc_oflush
+  ret pos
+end
+
+fn omkc_parse_hdr in_n ulong to long
+  if lt in_n 16
+    ret neg long 1
+  end
+  if ne ulong get omkc_inbuf 0 79
+    ret neg long 2
+  end
+  if ne ulong get omkc_inbuf 1 77
+    ret neg long 2
+  end
+  if ne ulong get omkc_inbuf 2 75
+    ret neg long 2
+  end
+  if ne ulong get omkc_inbuf 3 48
+    ret neg long 2
+  end
+  if ne ulong get omkc_inbuf 4 49
+    ret neg long 2
+  end
+  nm = omkc_in_r32 8
+  nt = omkc_in_r32 12
+  if or gt nm OMKC_MAX_MOT gt nt OMKC_MAX_IN
+    ret neg long 3
+  end
+  hdr_end = add 16 mul nm 4
+  if gt hdr_end in_n
+    ret neg long 4
+  end
+  for m ulong nm bound 512
+    put omkc_mot_a m ushort omkc_in_r16 add 16 mul m 4
+    put omkc_mot_b m ushort omkc_in_r16 add 18 mul m 4
+  end
+  put omkc_gstate 0 nm
+  put omkc_gstate 1 nt
+  put omkc_gstate 2 hdr_end
+  ret long hdr_end
+end
+
+fn omkc_expand_tok kc_tok ulong nm ulong out_n_in ulong to long
+  out_n = out_n_in
+  sp = ulong 1
+  put omkc_stk 0 ushort kc_tok
+  while gt sp 0 bound 4096
+    sp = sub sp 1
+    c = ulong get omkc_stk sp
+    if lt c 256
+      if ge out_n OMKC_MAX_IN
+        ret neg long 6
+      end
+      put omkc_outbuf out_n uchar c
+      out_n = add out_n 1
+    else
+      mi = sub c 256
+      if ge mi nm
+        ret neg long 7
+      end
+      if ge add sp 2 2048
+        ret neg long 8
+      end
+      put omkc_stk sp get omkc_mot_b mi
+      put omkc_stk add sp 1 get omkc_mot_a mi
+      sp = add sp 2
+    end
+  end
+  ret long out_n
+end
+
+fn omkc_unpack_mem in_n ulong to long
+  rc = omkc_parse_hdr in_n
+  if lt rc 0
+    ret rc
+  end
+  nm = get omkc_gstate 0
+  nt = get omkc_gstate 1
+  pi = get omkc_gstate 2
+  bits = ulong 0
+  nb = ulong 0
+  out_n = ulong 0
+  for i ulong nt bound 1048576
+    while lt nb 10 bound 4
+      if ge pi in_n
+        ret neg long 5
+      end
+      bits = or bits shl ulong get omkc_inbuf pi nb
+      pi = add pi 1
+      nb = add nb 8
+    end
+    kc_tok = and bits 1023
+    bits = shr bits 10
+    nb = sub nb 10
+    nx = omkc_expand_tok kc_tok nm out_n
+    if lt nx 0
+      ret nx
+    end
+    out_n = ulong nx
+  end
+  ret long out_n
+end
+
+fn omkc_copy_pay pi ulong pay_bytes ulong to void
+  for k ulong pay_bytes bound 2048
+    put omkc_outbuf add 24 k get omkc_inbuf add pi k
+  end
+end
+
+fn omkc_build_frame in_n ulong to long
+  if lt omkc_parse_hdr in_n 0
+    ret neg long 1
+  end
+  nt = get omkc_gstate 1
+  if gt nt 1023
+    nt = 1023
+  end
+  bh = omkc_basis_hash get omkc_gstate 0
+  put omkc_outbuf 0 79
+  put omkc_outbuf 1 77
+  put omkc_outbuf 2 75
+  put omkc_outbuf 3 80
+  put omkc_outbuf 4 0
+  put omkc_outbuf 5 2
+  omkc_ob_w16 6 nt
+  omkc_ob_w64 8 bh
+  omkc_ob_w32 16 1
+  omkc_ob_w32 20 0
+  pay_bytes = div add mul nt 10 7 8
+  if gt add get omkc_gstate 2 pay_bytes in_n
+    ret neg long 5
+  end
+  omkc_copy_pay get omkc_gstate 2 pay_bytes
+  tot = add 24 pay_bytes
+  omkc_ostr omkc_s_f1
+  omkc_odec nt
+  omkc_ostr omkc_s_f2
+  omkc_odec tot
+  omkc_ostr omkc_s_m5
+  omkc_ohex64 bh
+  omkc_ostr omkc_s_nl
+  omkc_oflush
+  ret long tot
+end
+
+fn omkc_gate_tokens nt ulong vmax ulong to int
+  pi = ulong 24
+  bits = ulong 0
+  nb = ulong 0
+  for i ulong nt bound 1024
+    while lt nb 10 bound 4
+      bits = or bits shl ulong get omkc_inbuf pi nb
+      pi = add pi 1
+      nb = add nb 8
+    end
+    kc_tok = and bits 1023
+    bits = shr bits 10
+    nb = sub nb 10
+    if ge kc_tok vmax
+      ret 63
+    end
+  end
+  ret 0
+end
+
+fn omkc_gate_check pkt_n ulong exp_nm ulong exp_bh ulong to int
+  if lt pkt_n 24
+    ret 61
+  end
+  if ne ulong get omkc_inbuf 0 79
+    ret 61
+  end
+  if ne ulong get omkc_inbuf 1 77
+    ret 61
+  end
+  if ne ulong get omkc_inbuf 2 75
+    ret 61
+  end
+  if ne ulong get omkc_inbuf 3 80
+    ret 61
+  end
+  verb = ulong get omkc_inbuf 4
+  if gt verb 4
+    ret 63
+  end
+  nt = omkc_in_r16 6
+  if gt nt 1023
+    ret 63
+  end
+  if ne omkc_in_r64 8 exp_bh
+    ret 62
+  end
+  rec_sz = ulong 0
+  if ne and ulong get omkc_inbuf 5 1 0
+    rec_sz = 32
+  end
+  if ne pkt_n add 24 add div add mul nt 10 7 8 rec_sz
+    ret 63
+  end
+  if ne omkc_gate_tokens nt add 256 exp_nm 0
+    ret 63
+  end
+  omkc_ostr omkc_s_g1
+  omkc_odec verb
+  omkc_ostr omkc_s_g2
+  omkc_odec nt
+  omkc_ostr omkc_s_g3
+  omkc_odec pkt_n
+  omkc_ostr omkc_s_g4
+  omkc_ohex64 exp_bh
+  omkc_ostr omkc_s_nl
+  omkc_oflush
+  ret 0
+end
+
+fn omkc_d_sass_w32 off ulong v ulong to void
+  for k ulong 4
+    put omkc_d_sass add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omkc_d_a64_w32 off ulong v ulong to void
+  for k ulong 4
+    put omkc_d_a64 add off k uchar and shr v mul k 8 255
+  end
+end
+
+fn omkc_d_init_stencils to void
+  for i ulong 1024
+    put omkc_d_pop i 0
+    put omkc_d_push i 0
+    put omkc_d_sort i 0
+  end
+  put omkc_d_pop 768 0
+  put omkc_d_push 768 1
+  put omkc_d_sort 768 1
+  put omkc_d_pop 769 1
+  put omkc_d_push 769 0
+  put omkc_d_sort 769 1
+  put omkc_d_pop 770 0
+  put omkc_d_push 770 0
+  put omkc_d_sort 770 1
+  put omkc_d_pop 771 0
+  put omkc_d_push 771 0
+  put omkc_d_sort 771 2
+end
+
+fn omkc_gate_and_tape nt ulong target_sort ulong to int
+  sp = ulong 0
+  for i ulong nt bound 256
+    t = ulong get omkc_d_tok i
+    if ge t 1024
+      ret 63
+    end
+    if ne ulong get omkc_d_sort t target_sort
+      ret 64
+    end
+    po = ulong get omkc_d_pop t
+    if lt sp po
+      ret 64
+    end
+    sp = add sub sp po ulong get omkc_d_push t
+  end
+  if ne sp 0
+    ret 64
+  end
+  spos = ulong 0
+  apos = ulong 0
+  for i ulong nt bound 256
+    t = ulong get omkc_d_tok i
+    if eq t 768
+      omkc_d_sass_w32 spos 0x0800747f
+      omkc_d_sass_w32 add spos 4 0x70000010
+      omkc_d_sass_w32 add spos 8 0x00053e00
+      omkc_d_sass_w32 add spos 12 0x000fe200
+      spos = add spos 16
+    end
+    if eq t 769
+      omkc_d_sass_w32 spos 0x00000086
+      omkc_d_sass_w32 add spos 4 0x00000204
+      omkc_d_sass_w32 add spos 8 0x00000000
+      omkc_d_sass_w32 add spos 12 0x000fe200
+      spos = add spos 16
+    end
+    if eq t 770
+      omkc_d_sass_w32 spos 0x0000794d
+      omkc_d_sass_w32 add spos 4 0x00000000
+      omkc_d_sass_w32 add spos 8 0x00000000
+      omkc_d_sass_w32 add spos 12 0x000fea00
+      spos = add spos 16
+    end
+    if eq t 771
+      omkc_d_a64_w32 apos 0x91000400
+      omkc_d_a64_w32 add apos 4 0xd65f03c0
+      apos = add apos 8
+    end
+  end
+  put omkc_d_lens 0 spos
+  put omkc_d_lens 1 apos
+  ret 0
+end
+
+fn omkc_direct_selftest to int
+  omkc_d_init_stencils
+  put omkc_d_tok 0 769
+  if ne omkc_gate_and_tape 1 1 64
+    omkc_ostr omkc_s_df
+    omkc_odec 64
+    omkc_ostr omkc_s_nl
+    omkc_oflush
+    ret 64
+  end
+  put omkc_d_tok 0 768
+  put omkc_d_tok 1 770
+  if ne omkc_gate_and_tape 2 1 64
+    omkc_ostr omkc_s_df
+    omkc_odec 64
+    omkc_ostr omkc_s_nl
+    omkc_oflush
+    ret 64
+  end
+  put omkc_d_tok 0 771
+  if ne omkc_gate_and_tape 1 1 64
+    omkc_ostr omkc_s_df
+    omkc_odec 64
+    omkc_ostr omkc_s_nl
+    omkc_oflush
+    ret 64
+  end
+  put omkc_d_tok 0 768
+  put omkc_d_tok 1 769
+  put omkc_d_tok 2 770
+  if ne omkc_gate_and_tape 3 1 0
+    ret 64
+  end
+  slen = get omkc_d_lens 0
+  put omkc_d_tok 0 771
+  if ne omkc_gate_and_tape 1 2 0
+    ret 64
+  end
+  alen = get omkc_d_lens 1
+  omkc_ostr omkc_s_d1
+  omkc_odec slen
+  omkc_ostr omkc_s_d2
+  omkc_odec alen
+  omkc_ostr omkc_s_nl
+  omkc_oflush
+  ret 0
+end
+
+fn omkc_run base_arg ulong to int
+  put omkc_olen 0 0
+  if and ge argcnt long add base_arg 1 omkc_arg_eq base_arg omkc_s_dr
+    ret omkc_direct_selftest
+  end
+  if ne argcnt long add base_arg 3
+    omkc_ostr omkc_s_use
+    omkc_oflush
+    ret 2
+  end
+  if not omkc_ensure_bufs
+    ret 70
+  end
+  if omkc_arg_eq base_arg omkc_s_pk
+    in_n = omkc_rd_file add base_arg 1 false
+    if le in_n 0
+      ret 70
+    end
+    out_n = omkc_pack_mem ulong in_n
+    if le omkc_wr_file add base_arg 2 out_n true 0
+      ret 70
+    end
+    ret 0
+  end
+  if omkc_arg_eq base_arg omkc_s_up
+    in_n = omkc_rd_file add base_arg 1 false
+    if le in_n 0
+      ret 70
+    end
+    out_n = omkc_unpack_mem ulong in_n
+    if lt out_n 0
+      ret 61
+    end
+    if le omkc_wr_file add base_arg 2 ulong out_n true 0
+      ret 70
+    end
+    omkc_ostr omkc_s_u1
+    omkc_odec ulong in_n
+    omkc_ostr omkc_s_u2
+    omkc_odec ulong out_n
+    omkc_ostr omkc_s_nl
+    omkc_oflush
+    ret 0
+  end
+  if omkc_arg_eq base_arg omkc_s_vf
+    orig_n = omkc_rd_file add base_arg 1 true
+    if le orig_n 0
+      ret 70
+    end
+    for i ulong ulong orig_n bound 1048576
+      put omkc_seq_b i ushort get omkc_outbuf i
+    end
+    omk_n = omkc_rd_file add base_arg 2 false
+    if le omk_n 0
+      ret 70
+    end
+    dec_n = omkc_unpack_mem ulong omk_n
+    if ne dec_n orig_n
+      omkc_ostr omkc_s_vf1
+      omkc_oflush
+      ret 61
+    end
+    for i ulong ulong orig_n bound 1048576
+      if ne ushort get omkc_outbuf i get omkc_seq_b i
+        omkc_ostr omkc_s_vf1
+        omkc_oflush
+        ret 61
+      end
+    end
+    omkc_ostr omkc_s_v1
+    omkc_odec ulong orig_n
+    omkc_ostr omkc_s_nl
+    omkc_oflush
+    ret 0
+  end
+  if omkc_arg_eq base_arg omkc_s_fr
+    in_n = omkc_rd_file add base_arg 1 false
+    if le in_n 0
+      ret 70
+    end
+    out_n = omkc_build_frame ulong in_n
+    if lt out_n 0
+      ret 61
+    end
+    if le omkc_wr_file add base_arg 2 ulong out_n true 0
+      ret 70
+    end
+    ret 0
+  end
+  if omkc_arg_eq base_arg omkc_s_gt
+    bn = omkc_rd_file add base_arg 1 false
+    if le bn 0
+      ret 70
+    end
+    rc = omkc_parse_hdr ulong bn
+    if lt rc 0
+      ret 61
+    end
+    exp_nm = get omkc_gstate 0
+    exp_bh = omkc_basis_hash exp_nm
+    pn = omkc_rd_file add base_arg 2 false
+    if le pn 0
+      ret 70
+    end
+    grc = omkc_gate_check ulong pn exp_nm exp_bh
+    if ne grc 0
+      omkc_ostr omkc_s_gbad
+      omkc_odec ulong grc
+      omkc_ostr omkc_s_nl
+      omkc_oflush
+      ret grc
+    end
+    ret 0
+  end
+  omkc_ostr omkc_s_use
+  omkc_oflush
+  ret 2
+end

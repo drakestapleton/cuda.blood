@@ -1,0 +1,729 @@
+om2
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Clean Upbeat Rhythmic + Sparse Event SFX 48 kHz 16-bit Stereo WAV Synthesizer for omega_vs_blood.mp4
+note Pure Seeded OM-2. Zero LFSR/PRNG white noise, zero hi-hat static, zero L-R panning, zero aliasing.
+note Usage: synth_sfx [metrics.tsv] > sfx.wav
+
+const SR ulong 48000
+const DUR_SEC ulong 38
+const TOTAL_FRAMES ulong 1824000
+const CHUNK_FRAMES ulong 4096
+const CHUNK_BYTES ulong 16384
+const O_RDONLY int 0
+
+const PI f64 3.141592653589793
+const TAU f64 6.283185307179586
+
+note WAV output chunk buffer (4096 stereo i16 frames = 16384 bytes)
+global wbuf uchar 16384
+global hdr uchar 44
+global pbuf uchar 512
+global mbuf uchar 16384
+
+note Parsed metrics (in hundredths): 0=attn_omega, 1=attn_blood, 2=compile_omega, 3=compile_blood
+global mval ulong 8
+
+note Synthesizer state (pure continuous phases + smoothers + DC blocker)
+note 0=bass_phase, 1=bass_freq_sm, 2=groove_gain_sm
+note 3..7=pad_phases, 8..9=DC blocker, 12=arp_phase, 13=arp_freq_sm, 15=riser_phase
+global sst f64 32
+
+note Dynamic lock times in samples: 1=attn_lock_s, 2=compile_lock_s
+global ist ulong 8
+
+note 16-step upbeat warm bass sequence (2.0 s at 120 BPM) + 16-step bright melodic arpeggio
+global bseq f64 16
+global bvel f64 16
+global aseq f64 16
+global avel f64 16
+
+note Keystroke onset times in samples (46 chars across 25.05s..26.08s)
+global key_t ulong 64
+
+text tk_ao "attn_omega_ms"
+text tk_ab "attn_blood_ms"
+text tk_to "ttft_omega_ms"
+text tk_tb "ttft_blood_ms"
+text tk_co "compile_omega_ms"
+text tk_cb "compile_blood_ms"
+
+fn put_u16_le idx ulong v ulong to void
+  put hdr idx uchar and v 255
+  put hdr add idx 1 uchar and shr v 8 255
+end
+
+fn put_u32_le idx ulong v ulong to void
+  put hdr idx uchar and v 255
+  put hdr add idx 1 uchar and shr v 8 255
+  put hdr add idx 2 uchar and shr v 16 255
+  put hdr add idx 3 uchar and shr v 24 255
+end
+
+fn write_all fd int n ulong to void
+  off = ulong 0
+  while lt off n bound 65536
+    k = write fd wbuf off sub n off
+    if le k 0
+      exit 2
+    end
+    off = add off ulong k
+  end
+end
+
+fn write_hdr fd int to void
+  put hdr 0 uchar 82
+  put hdr 1 uchar 73
+  put hdr 2 uchar 70
+  put hdr 3 uchar 70
+  data_bytes = mul TOTAL_FRAMES 4
+  put_u32_le 4 add data_bytes 36
+  put hdr 8 uchar 87
+  put hdr 9 uchar 65
+  put hdr 10 uchar 86
+  put hdr 11 uchar 69
+  put hdr 12 uchar 102
+  put hdr 13 uchar 109
+  put hdr 14 uchar 116
+  put hdr 15 uchar 32
+  put_u32_le 16 16
+  put_u16_le 20 1
+  put_u16_le 22 2
+  put_u32_le 24 SR
+  put_u32_le 28 mul SR 4
+  put_u16_le 32 4
+  put_u16_le 34 16
+  put hdr 36 uchar 100
+  put hdr 37 uchar 97
+  put hdr 38 uchar 116
+  put hdr 39 uchar 97
+  put_u32_le 40 data_bytes
+  off = ulong 0
+  while lt off 44 bound 64
+    k = write fd hdr off sub 44 off
+    if le k 0
+      exit 2
+    end
+    off = add off ulong k
+  end
+end
+
+note Clean high-precision sine (9th-order Taylor on [-pi/2, pi/2], error < 1e-6)
+fn fsin x f64 to f64
+  k = long div x TAU
+  p = sub x mul f64 k TAU
+  if gt p PI
+    p = sub p TAU
+  end
+  if lt p neg PI
+    p = add p TAU
+  end
+  if gt p 1.5707963267948966
+    p = sub PI p
+  end
+  if lt p -1.5707963267948966
+    p = sub neg PI p
+  end
+  p2 = mul p p
+  t = sub 1.0 mul p2 0.013888888888888888
+  t = sub 1.0 mul mul p2 0.023809523809523808 t
+  t = sub 1.0 mul mul p2 0.05 t
+  t = sub 1.0 mul mul p2 0.16666666666666666 t
+  ret mul p t
+end
+
+note Fast smooth exp(-x) for x >= 0
+fn expn x f64 to f64
+  if le x 0.0
+    ret 1.0
+  end
+  if ge x 18.0
+    ret 0.0
+  end
+  u = mul x 0.0625
+  d = add 1.0 add u mul 0.5 mul u u
+  r = div 1.0 d
+  r = mul r r
+  r = mul r r
+  r = mul r r
+  r = mul r r
+  ret r
+end
+
+note Smooth fade-out tail window at end of any finite note/event (eliminates step clicks!)
+fn end_fade dt f64 dur f64 fade f64 to f64
+  rem_t = sub dur dt
+  if ge rem_t fade
+    ret 1.0
+  end
+  if le rem_t 0.0
+    ret 0.0
+  end
+  ret div rem_t fade
+end
+
+note Transparent gentle headroom limiter keeping peaks <= -3.2 dB (~0.68 full scale, zero flat-clip)
+fn gentle_limit x f64 to f64
+  ax = fabs x
+  if le ax 0.56
+    ret x
+  end
+  s = f64 1.0
+  if lt x 0.0
+    s = -1.0
+  end
+  e = sub ax 0.56
+  y = add 0.56 div e add 1.0 mul e 8.0
+  if gt y 0.68
+    y = 0.68
+  end
+  ret mul s y
+end
+
+fn init_tables to void
+  put ist 1 ulong 453600
+  put ist 2 ulong 626000
+  put sst 1 65.406
+  put sst 2 0.0
+  put sst 13 261.626
+
+  note Upbeat modern C-minor/Dorian driving bassline (C2=65.41, G1=49.00, Bb1=58.27, F1=43.65, D2=73.42, Eb2=77.78)
+  put bseq 0 65.406
+  put bseq 1 65.406
+  put bseq 2 130.813
+  put bseq 3 65.406
+  put bseq 4 77.782
+  put bseq 5 65.406
+  put bseq 6 97.999
+  put bseq 7 77.782
+  put bseq 8 58.270
+  put bseq 9 58.270
+  put bseq 10 116.541
+  put bseq 11 97.999
+  put bseq 12 65.406
+  put bseq 13 73.416
+  put bseq 14 97.999
+  put bseq 15 87.307
+
+  put bvel 0 0.92
+  put bvel 1 0.35
+  put bvel 2 0.84
+  put bvel 3 0.45
+  put bvel 4 0.88
+  put bvel 5 0.30
+  put bvel 6 0.90
+  put bvel 7 0.55
+  put bvel 8 0.92
+  put bvel 9 0.38
+  put bvel 10 0.85
+  put bvel 11 0.62
+  put bvel 12 0.88
+  put bvel 13 0.48
+  put bvel 14 0.90
+  put bvel 15 0.60
+
+  note Bright upbeat pure-sine/triangle melodic synth arpeggio (C4..G5, warm & crisp!)
+  put aseq 0 261.626
+  put aseq 1 391.995
+  put aseq 2 523.251
+  put aseq 3 391.995
+  put aseq 4 311.127
+  put aseq 5 391.995
+  put aseq 6 587.330
+  put aseq 7 523.251
+  put aseq 8 233.082
+  put aseq 9 349.228
+  put aseq 10 466.164
+  put aseq 11 391.995
+  put aseq 12 261.626
+  put aseq 13 391.995
+  put aseq 14 523.251
+  put aseq 15 659.255
+
+  put avel 0 0.80
+  put avel 1 0.45
+  put avel 2 0.92
+  put avel 3 0.50
+  put avel 4 0.78
+  put avel 5 0.48
+  put avel 6 0.95
+  put avel 7 0.62
+  put avel 8 0.82
+  put avel 9 0.46
+  put avel 10 0.90
+  put avel 11 0.55
+  put avel 12 0.84
+  put avel 13 0.52
+  put avel 14 0.92
+  put avel 15 0.70
+
+  base_t = ulong 1202400
+  i = ulong 0
+  while lt i 46 bound 64
+    jit = mul rem mul add i 7 13 5 110
+    put key_t i add base_t add mul i 1040 jit
+    i = add i 1
+  end
+end
+
+fn parse_dec_100 pos ulong n ulong to ulong
+  val = ulong 0
+  frac = ulong 0
+  fdig = ulong 0
+  seen_dot = false
+  i = pos
+  while lt i n bound 64
+    c = get mbuf i
+    if eq c 46
+      seen_dot = true
+    else
+      if and ge c 48 le c 57
+        d = ulong sub c 48
+        if not seen_dot
+          val = add mul val 10 d
+        else
+          if lt fdig 2
+            frac = add mul frac 10 d
+            fdig = add fdig 1
+          end
+        end
+      else
+        break
+      end
+    end
+    i = add i 1
+  end
+  if eq fdig 1
+    frac = mul frac 10
+  end
+  ret add mul val 100 frac
+end
+
+fn match_key pos ulong klen ulong k view uchar * to bool
+  if ne klen len k
+    ret false
+  end
+  i = ulong 0
+  while lt i klen bound 64
+    if ne get mbuf add pos i get k i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn load_metrics to void
+  put mval 0 ulong 479
+  put mval 1 ulong 949
+  put mval 2 ulong 6800
+  put mval 3 ulong 270200
+  ac = argcnt
+  if lt ac 2
+    ret
+  end
+  pn = argread 1 pbuf 0 512
+  if le pn 0
+    ret
+  end
+  fd = fopen pbuf 0 ulong pn O_RDONLY 0
+  if lt fd 0
+    ret
+  end
+  tot = ulong 0
+  while lt tot 16384 bound 256
+    k = read int fd mbuf tot sub 16384 tot
+    if le k 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  pos = ulong 0
+  while lt pos tot bound 16384
+    ls = pos
+    while lt pos tot bound 16384
+      if eq get mbuf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    le_p = pos
+    if lt pos tot
+      pos = add pos 1
+    end
+    if and lt ls le_p ne get mbuf ls 35
+      tab = ls
+      while lt tab le_p bound 1024
+        if eq get mbuf tab 9
+          break
+        end
+        tab = add tab 1
+      end
+      if lt tab le_p
+        klen = sub tab ls
+        vs = add tab 1
+        v = parse_dec_100 vs le_p
+        if match_key ls klen view tk_ao
+          put mval 0 v
+        end
+        if match_key ls klen view tk_ab
+          put mval 1 v
+        end
+        if or match_key ls klen view tk_co match_key ls klen view tk_to
+          put mval 2 v
+        end
+        if or match_key ls klen view tk_cb match_key ls klen view tk_tb
+          put mval 3 v
+        end
+      end
+    end
+  end
+
+  ao = get mval 0
+  ab = get mval 1
+  if and gt ao 0 gt ab 0
+    rf = div f64 ao f64 ab
+    if gt rf 0.92
+      rf = 0.92
+    end
+    if lt rf 0.15
+      rf = 0.15
+    end
+    t_a = add 9.0 mul 1.72 rf
+    put ist 1 ulong mul t_a 48000.0
+  end
+
+  to_v = get mval 2
+  tb_v = get mval 3
+  if and gt to_v 0 gt tb_v 0
+    rt = div f64 to_v f64 tb_v
+    if gt rt 0.92
+      rt = 0.92
+    end
+    if lt rt 0.03
+      rt = 0.03
+    end
+    t_t = add 13.0 mul 1.72 rt
+    put ist 2 ulong mul t_t 48000.0
+  end
+end
+
+note Clean centered pure-sine sub-bass slam thump (zero white noise, smooth attack & fade)
+fn slam_thump dt f64 strength f64 to f64
+  if or lt dt 0.0 gt dt 0.72
+    ret 0.0
+  end
+  att = sub 1.0 expn mul 450.0 dt
+  tail = end_fade dt 0.72 0.05
+  phase = mul TAU add mul 40.0 dt mul 3.6 sub 1.0 expn mul 20.0 dt
+  sub_w = mul fsin phase expn mul 7.2 dt
+  p2 = mul TAU add mul 80.0 dt mul 2.8 sub 1.0 expn mul 34.0 dt
+  body = mul fsin p2 expn mul 18.0 dt
+  ret mul strength mul mul att tail add mul 0.78 sub_w mul 0.22 body
+end
+
+note Pure crystalline harmonic fifth sine chime
+fn fifth_chime dt f64 freq f64 amp f64 to f64
+  if or lt dt 0.0 gt dt 1.15
+    ret 0.0
+  end
+  att = sub 1.0 expn mul 260.0 dt
+  dec = expn mul 4.8 dt
+  tail = end_fade dt 1.15 0.08
+  w1 = fsin mul TAU mul freq dt
+  w2 = fsin mul TAU mul mul freq 1.5 dt
+  w3 = fsin mul TAU mul mul freq 2.0 dt
+  ret mul amp mul mul mul att dec tail add mul 0.64 w1 add mul 0.25 w2 mul 0.11 w3
+end
+
+note Crisp, clean, short woodblock/marimba pure-sine click (smooth attack & end fade)
+fn wood_tick dt f64 freq f64 amp f64 to f64
+  if or lt dt 0.0 gt dt 0.038
+    ret 0.0
+  end
+  att = sub 1.0 expn mul 750.0 dt
+  dec = expn mul 115.0 dt
+  tail = end_fade dt 0.038 0.008
+  w = fsin mul TAU mul freq dt
+  ret mul amp mul mul mul att dec tail w
+end
+
+note Clean, upbeat, centered 120 BPM musical groove:
+note pure-sine punchy kick + band-limited 3-harmonic plucked bass + bright warm triangle-like sine arp
+note Zero white noise, zero hi-hat static, zero L-R panning, smooth end_fade on every step!
+fn upbeat_groove t f64 to f64
+  tgt = f64 0.0
+  if and ge t 0.25 lt t 30.88
+    tgt = 1.0
+    if and ge t 2.0 lt t 4.8
+      tgt = 0.68
+    end
+    if and ge t 25.0 lt t 26.20
+      tgt = 0.22
+    end
+    if ge t 30.55
+      tgt = mul sub 30.88 t 3.0303
+      if lt tgt 0.0
+        tgt = 0.0
+      end
+    end
+  end
+  gg = add mul 0.9965 get sst 2 mul 0.0035 tgt
+  put sst 2 gg
+  if lt gg 0.0001
+    ret 0.0
+  end
+
+  bt = sub t 0.25
+  if lt bt 0.0
+    bt = 0.0
+  end
+  b_idx = long div bt 0.5
+  b_dt = sub bt mul f64 b_idx 0.5
+
+  note 1) Tight centered pure-sine 120 BPM kick pulse (smooth attack + end_fade before next beat)
+  katt = sub 1.0 expn mul 650.0 b_dt
+  ktail = end_fade b_dt 0.50 0.03
+  kp = mul TAU add mul 44.0 b_dt mul 2.7 sub 1.0 expn mul 34.0 b_dt
+  kenv = expn mul 13.0 b_dt
+  kick = mul 0.34 mul mul mul katt ktail kenv fsin kp
+
+  note Subtle rhythmic pump ducking bass/arp cleanly around kick
+  duck = sub 1.0 mul 0.36 expn mul 15.0 b_dt
+
+  note 2) Warm upbeat 16th-note plucked bass (3 pure band-limited harmonics <= 390 Hz, smooth step fade)
+  s_idx = long div bt 0.125
+  s_dt = sub bt mul f64 s_idx 0.125
+  step = ulong rem s_idx 16
+  bv = get bvel step
+
+  bfreq = add mul 0.985 get sst 1 mul 0.015 get bseq step
+  put sst 1 bfreq
+  bph = add get sst 0 div bfreq 48000.0
+  if ge bph 1.0
+    bph = sub bph 1.0
+  end
+  put sst 0 bph
+
+  batt = sub 1.0 expn mul 380.0 s_dt
+  bdec = expn mul 18.0 s_dt
+  btail = end_fade s_dt 0.125 0.014
+  benv = mul mul batt btail bdec
+  ph = mul TAU bph
+  bwave = add mul 0.72 fsin ph add mul 0.22 fsin mul 2.0 ph mul 0.06 fsin mul 3.0 ph
+  bass = mul 0.25 mul duck mul bv mul benv bwave
+
+  note 3) Bright upbeat melodic synth arpeggio (band-limited warm triangle = sin(p) - 0.11*sin(3p) + 0.04*sin(2p))
+  av = get avel step
+  afreq = add mul 0.975 get sst 13 mul 0.025 get aseq step
+  put sst 13 afreq
+  aph = add get sst 12 div afreq 48000.0
+  if ge aph 1.0
+    aph = sub aph 1.0
+  end
+  put sst 12 aph
+
+  aatt = sub 1.0 expn mul 480.0 s_dt
+  adec = expn mul 22.0 s_dt
+  atail = end_fade s_dt 0.125 0.016
+  aenv = mul mul aatt atail adec
+  aph_r = mul TAU aph
+  awave = add mul 0.84 fsin aph_r add mul 0.10 fsin mul 2.0 aph_r mul -0.06 fsin mul 3.0 aph_r
+  note Lift arpeggio energy slightly during active benchmark races
+  a_gain = f64 0.135
+  if and ge t 5.0 lt t 23.0
+    a_gain = 0.165
+  end
+  arp = mul a_gain mul duck mul av mul aenv awave
+
+  ret mul gg add kick add bass arp
+end
+
+note Warm gentle pure-sine sovereign chord pad on the finale (31.0s..38.0s, centered)
+fn finale_pad t f64 to f64
+  dt = sub t 31.0
+  if lt dt 0.0
+    ret 0.0
+  end
+  att = sub 1.0 expn mul 6.5 dt
+  dec = expn mul 0.34 dt
+  tail = end_fade dt 7.0 0.85
+  env = mul att mul dec tail
+
+  p0 = add get sst 3 0.0013626
+  p1 = add get sst 4 0.0020417
+  p2 = add get sst 5 0.0027253
+  p3 = add get sst 6 0.0030590
+  p4 = add get sst 7 0.0040833
+  if ge p0 1.0
+    p0 = sub p0 1.0
+  end
+  if ge p1 1.0
+    p1 = sub p1 1.0
+  end
+  if ge p2 1.0
+    p2 = sub p2 1.0
+  end
+  if ge p3 1.0
+    p3 = sub p3 1.0
+  end
+  if ge p4 1.0
+    p4 = sub p4 1.0
+  end
+  put sst 3 p0
+  put sst 4 p1
+  put sst 5 p2
+  put sst 6 p3
+  put sst 7 p4
+
+  w0 = fsin mul TAU p0
+  w1 = fsin mul TAU p1
+  w2 = fsin mul TAU p2
+  w3 = fsin mul TAU p3
+  w4 = fsin mul TAU p4
+  s = add mul 0.34 w0 add mul 0.24 w1 add mul 0.20 w2 add mul 0.11 w3 mul 0.11 w4
+  ret mul 0.34 mul env s
+end
+
+note Clean event-synced SFX (zero noise, zero scratch, smooth attack/release)
+fn event_sfx s ulong t f64 to f64
+  v = f64 0.0
+
+  note 00:00.00..00:00.25: Smooth pure-sine rise fading cleanly into Beat 1 slam
+  if lt t 0.25
+    rf = add 110.0 mul 900.0 mul t t
+    rph = add get sst 15 div rf 48000.0
+    put sst 15 rph
+    renv = mul sub 1.0 expn mul 60.0 t end_fade t 0.25 0.025
+    v = add v mul 0.15 mul renv fsin mul TAU rph
+  end
+
+  note Clean tight centered sub-thumps on every major slam cut
+  v = add v slam_thump sub t 0.25 0.48
+  v = add v slam_thump sub t 2.00 0.40
+  v = add v slam_thump sub t 7.00 0.46
+  v = add v slam_thump sub t 11.00 0.50
+  v = add v slam_thump sub t 15.00 0.46
+  v = add v slam_thump sub t 21.00 0.50
+  v = add v slam_thump sub t 23.00 0.44
+  v = add v slam_thump sub t 31.00 0.52
+
+  note 00:01.20: Subtle clean pure-sine downward blip on Beat 1 glitch shear
+  if and ge t 1.20 lt t 1.29
+    dtg = sub t 1.20
+    gatt = sub 1.0 expn mul 650.0 dtg
+    gdec = expn mul 42.0 dtg
+    gtail = end_fade dtg 0.09 0.015
+    gph = mul TAU add mul 210.0 dtg mul 9.0 sub 1.0 expn mul 42.0 dtg
+    v = add v mul 0.14 mul mul mul gatt gdec gtail fsin gph
+  end
+
+  note 00:02.02: Hero cyan square fifth chime
+  v = add v fifth_chime sub t 2.02 523.25 0.16
+
+  note 00:05.05..00:06.75: Ascending clean woodblock ticks as 10 KB cells fill
+  if and ge t 5.05 lt t 6.75
+    u5 = sub t 5.05
+    ci = long div u5 0.055
+    cdt = sub u5 mul f64 ci 0.055
+    cfreq = add 380.0 mul f64 ci 16.0
+    v = add v wood_tick cdt cfreq 0.075
+  end
+
+  note 00:09.00..00:11.00: Shared-prefix attention lock-in fifth chime
+  al_t = div f64 get ist 1 48000.0
+  v = add v fifth_chime sub t al_t 659.25 0.20
+
+  note 00:13.00..00:14.75: Clean dial ticks + omega cold-compile built fifth chime
+  if and ge t 13.00 lt t 14.75
+    u13 = sub t 13.00
+    ti = long div u13 0.08
+    tdt = sub u13 mul f64 ti 0.08
+    v = add v wood_tick tdt 920.0 0.06
+  end
+  tl_t = div f64 get ist 2 48000.0
+  v = add v fifth_chime sub t tl_t 783.99 0.22
+
+  note 00:23.08: Clean chime on ZERO NETWORK globe reveal
+  v = add v fifth_chime sub t 23.08 440.0 0.16
+
+  note 00:25.05..00:26.25: Crisp warm tactile pure-sine keycap clicks + Enter thock
+  if and ge s 1200000 lt s 1265000
+    ki = ulong 0
+    while lt ki 46 bound 64
+      kt = get key_t ki
+      if and ge s kt lt sub s kt 960
+        kdt = div f64 sub s kt 48000.0
+        kf = add 290.0 mul f64 rem ki 5 26.0
+        katt = sub 1.0 expn mul 1400.0 kdt
+        kdec = expn mul 220.0 kdt
+        ktail = end_fade kdt 0.020 0.005
+        kw = add mul 0.74 fsin mul TAU mul kf kdt mul 0.26 fsin mul TAU mul mul kf 2.0 kdt
+        v = add v mul 0.14 mul mul mul katt kdec ktail kw
+      end
+      ki = add ki 1
+    end
+    if and ge s 1255200 lt s 1261000
+      edt = div f64 sub s 1255200 48000.0
+      eatt = sub 1.0 expn mul 900.0 edt
+      edec = expn mul 68.0 edt
+      etail = end_fade edt 0.12 0.02
+      v = add v mul 0.24 mul mul mul eatt edec etail fsin mul TAU mul 185.0 edt
+    end
+  end
+
+  note 00:31.48: Finale logo reveal harmonic fifth chime
+  v = add v fifth_chime sub t 31.48 523.25 0.18
+
+  ret v
+end
+
+fn store_i16 pos ulong val f64 to void
+  cl = mul val 31000.0
+  if gt cl 32767.0
+    cl = 32767.0
+  end
+  if lt cl -32767.0
+    cl = -32767.0
+  end
+  si = int cl
+  u = and uint add long si 65536 65535
+  put wbuf pos uchar and u 255
+  put wbuf add pos 1 uchar and shr u 8 255
+end
+
+fn main to int
+  init_tables
+  load_metrics
+  write_hdr 1
+  s = ulong 0
+  while lt s TOTAL_FRAMES bound 2000000
+    rem_f = sub TOTAL_FRAMES s
+    cnt = CHUNK_FRAMES
+    if lt rem_f cnt
+      cnt = rem_f
+    end
+    i = ulong 0
+    while lt i cnt bound 4096
+      idx = add s i
+      t = div f64 idx 48000.0
+      x = add upbeat_groove t add event_sfx idx t finale_pad t
+
+      note Clean DC blocker filter (R=0.996)
+      y = add sub x get sst 8 mul 0.996 get sst 9
+      put sst 8 x
+      put sst 9 y
+
+      out_s = gentle_limit mul 1.20 y
+      off = mul i 4
+      note Perfectly centered stereo (identical L/R, zero back-and-forth panning!)
+      store_i16 off out_s
+      store_i16 add off 2 out_s
+      i = add i 1
+    end
+    write_all 1 mul cnt 4
+    s = add s cnt
+  end
+  ret 0
+end

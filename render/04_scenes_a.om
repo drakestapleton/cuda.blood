@@ -1,0 +1,607 @@
+note Module 04: Scenes Beat 1 through Beat 6 (00:00 - 00:13)
+note Beat 1: 00:00-00:02 WE KILLED <blood_KB> KB
+note Beat 2: 00:02-00:05 Hero cyan square <omega_KB> KB
+note Beat 3: 00:05-00:07 BINARY SIZE grid comparison (1 cell = 10 KB)
+note Beat 4: 00:07-00:09 <ratio>x SMALLER cyan banner slam
+note Beat 5: 00:09-00:11 SHARED-PREFIX ATTENTION 8-agent fanout
+note Beat 6: 00:11-00:13 <ratio>x FASTER full-bleed cyan slam
+
+note Draw subtle preview badge ONLY if data_badge is present in metrics.tsv (top-right on Beat 12 to avoid cmd bar)
+fn draw_preview_badge frame ulong to void
+  blen = get m_slen 13
+  if eq blen 0
+    ret
+  end
+  sb_clear
+  sb_mslot 13
+  tw = measure_sbuf F_MONO_TERM
+  pw = add tw 28
+  px = sub 960 div pw 2
+  tx = long 960
+  if and ge frame 1500 lt frame 1860
+    px = sub 1860 pw
+    tx = add px div pw 2
+  end
+  set_pen 6 8 11 195
+  fill_rect px 14 pw 30
+  set_pen 0 229 255 185
+  stroke_rect px 14 pw 30 1
+  set_pen 0 229 255 240
+  draw_sbuf F_MONO_TERM tx 36 1
+end
+
+note Beat 1 (00:00-00:02): Omega flash -> Full-bleed cyan slam WE KILLED <blood_KB> KB + glitch shear
+fn scene_beat1 t f64 to void
+  note 0.00..0.25s: Matte black with expanding glowing cyan Omega emblem bursting into cyan
+  if lt t 0.25
+    clear_fb BG_R BG_G BG_B
+    u = div t 0.25
+    rad = add 95.0 mul 720.0 mul u mul u u
+    set_pen 0 229 255 255
+    add_radial_glow 960 540 long mul rad 1.6 110
+    set_pen 0 229 255 255
+    draw_omega_emblem 960.0 540.0 rad true
+    if gt u 0.72
+      fa = long mul div sub u 0.72 0.28 255.0
+      set_pen 0 229 255 fa
+      fill_rect 0 0 1920 1080
+    end
+    ret
+  end
+
+  note 0.25..2.00s: Full-bleed Electric Cyan slam
+  clear_fb CY_R CY_G CY_B
+  dt = sub t 0.25
+
+  note Crisp kinetic micro-shake on impact (first 0.10s)
+  shx = long 0
+  shy = long 0
+  if lt dt 0.10
+    k = ulong mul dt 60.0
+    if eq rem k 2 0
+      shx = 7
+      shy = -5
+    else
+      shx = -6
+      shy = 4
+    end
+  end
+
+  note Line 1: WE KILLED
+  set_shear -1 0
+  set_pen 6 8 11 255
+  draw_text F_SLAM_XL view tx_we_killed add 960 shx add 446 shy 1
+
+  note Line 2: <blood_KB> KB (pops in cleanly at 0.30s; horizontal glitch shear at 1.20s!)
+  if ge t 0.30
+    if ge t 1.20
+      set_shear 704 26
+    else
+      set_shear -1 0
+    end
+    sb_clear
+    sb_mslot 0
+    sb_str view tx_kb
+    set_pen 6 8 11 255
+    draw_sbuf F_SLAM_XL add 960 shx add 824 shy 1
+    set_shear -1 0
+    if ge t 1.20
+      note Razor-sharp horizontal tear line across sheared headline
+      set_pen 0 229 255 255
+      fill_rect 180 701 1560 4
+    end
+  end
+
+  note Bottom-right crisp attribution
+  set_pen 6 8 11 235
+  draw_text F_MONO_UI view tx_vs_blood_as 1840 1028 2
+end
+
+note Compute exact Beat 3 cell pitch & geometrically exact cyan hero square (ocx, ocy, ohs)
+note Writes g_tmp[20]=rows, [21]=cols, [22]=pitch, [23]=csz, [24]=tot_cells, [25]=ocx, [26]=ocy, [27]=ohs
+fn compute_binsize_geom to void
+  b_kb_100 = get m_num 0
+  o_kb_100 = get m_num 1
+  if eq b_kb_100 0
+    b_kb_100 = 66700
+  end
+  if eq o_kb_100 0
+    o_kb_100 = 14800
+  end
+  b_kb = div add b_kb_100 50 100
+  tot_cells = div add b_kb 9 10
+  if lt tot_cells 10
+    tot_cells = 10
+  end
+  if gt tot_cells 300
+    tot_cells = 300
+  end
+
+  rows = ulong 6
+  if gt tot_cells 72
+    rows = 8
+  end
+  if gt tot_cells 130
+    rows = 10
+  end
+  if gt tot_cells 210
+    rows = 12
+  end
+  cols = div add tot_cells sub rows 1 rows
+  if lt cols 6
+    cols = 6
+  end
+
+  pitch_x = div 1140 cols
+  pitch_y = div 520 rows
+  pitch = pitch_x
+  if lt pitch_y pitch
+    pitch = pitch_y
+  end
+  if gt pitch 88
+    pitch = 88
+  end
+  if lt pitch 24
+    pitch = 24
+  end
+  csz = sub pitch 8
+  if lt csz 16
+    csz = 16
+  end
+
+  note Geometrically exact side length: sqrt(omega_kb / 10.0) * cell_pitch (1 cell = 10 KB)
+  o_cells_f = div f64 o_kb_100 1000.0
+  if lt o_cells_f 0.1
+    o_cells_f = 0.1
+  end
+  o_side = long add mul fsqrt o_cells_f f64 pitch 0.5
+  if lt o_side 16
+    o_side = 16
+  end
+  if gt o_side 490
+    o_side = 490
+  end
+  ohs = div o_side 2
+  ocx = add 96 ohs
+  ocy = sub 886 ohs
+
+  put g_tmp 20 long rows
+  put g_tmp 21 long cols
+  put g_tmp 22 long pitch
+  put g_tmp 23 long csz
+  put g_tmp 24 long tot_cells
+  put g_tmp 25 ocx
+  put g_tmp 26 ocy
+  put g_tmp 27 ohs
+end
+
+note Beat 2 (00:02-00:05): Hero Electric Cyan distressed square <omega_KB> KB on Matte Black
+fn scene_beat2 t f64 to void
+  clear_fb BG_R BG_G BG_B
+  dt = sub t 2.0
+
+  note Center position & half-size animate smoothly into Beat 3 geometrically exact resting square during 4.50..5.00s
+  cx = f64 960.0
+  cy = f64 490.0
+  hs = f64 218.0
+  sub_a = long 255
+
+  if lt dt 0.16
+    e = ease_out3 div dt 0.16
+    hs = add 22.0 mul 196.0 e
+    sub_a = 0
+  else
+    if lt dt 0.50
+      sub_a = long mul clamp01 div sub dt 0.22 0.28 255.0
+    end
+  end
+
+  note Glide transition 4.50..5.00s seamlessly into Beat 3 (ocx, ocy, ohs)
+  if gt t 4.50
+    compute_binsize_geom
+    tx_c = f64 get g_tmp 25
+    ty_c = f64 get g_tmp 26
+    th_s = f64 get g_tmp 27
+    g = smoothstep div sub t 4.50 0.50
+    cx = add 960.0 mul sub tx_c 960.0 g
+    cy = add 490.0 mul sub ty_c 490.0 g
+    hs = add 218.0 mul sub th_s 218.0 g
+    sub_a = long mul sub 1.0 clamp01 mul g 2.5 255.0
+  end
+
+  note Soft cyan radial ambient glow behind hero square
+  set_pen 0 229 255 255
+  add_radial_glow long cx long cy long mul hs 2.35 60
+
+  note Distressed cyan square
+  set_pen 0 229 255 255
+  fill_distressed_sq long cx long cy long hs 1021
+
+  note Distressed black <omega_KB> KB centered inside square (fade out as square glides)
+  if lt t 4.55
+    ta = long 255
+    if gt t 4.45
+      ta = long mul sub 1.0 div sub t 4.45 0.10 255.0
+    end
+    if gt hs 120.0
+      sb_clear
+      sb_mslot 1
+      sb_str view tx_kb
+      set_pen 6 8 11 ta
+      draw_sbuf F_SLAM_LG long cx add long cy 52 1
+    end
+  end
+
+  note Subtitle below hero square
+  if gt sub_a 0
+    set_pen 224 236 244 sub_a
+    draw_text F_MONO_HDR view tx_hero_sub 960 825 1
+  end
+end
+
+note Beat 3 (00:05-00:07): BINARY SIZE grid comparison (1 cell = 10 KB, exact geometric area parity)
+fn scene_beat3_prog prog f64 to void
+  clear_fb BG_R BG_G BG_B
+  compute_binsize_geom
+  rows = ulong get g_tmp 20
+  pitch = ulong get g_tmp 22
+  csz = ulong get g_tmp 23
+  tot_cells = ulong get g_tmp 24
+  ocx = get g_tmp 25
+  ocy = get g_tmp 26
+  ohs = get g_tmp 27
+
+  note Top header bar
+  set_pen 244 248 251 255
+  draw_text F_MONO_HDR view tx_bin_size 90 78 0
+  set_pen 142 156 170 255
+  draw_text F_MONO_UI view tx_on_disk 1830 76 2
+
+  note Left column: omega.blood
+  sb_clear
+  sb_mslot 1
+  sb_str view tx_kb
+  set_pen 0 229 255 255
+  draw_sbuf F_SLAM_LG 90 232 0
+  set_pen 0 229 255 240
+  draw_text F_MONO_HDR view tx_omega_blood 90 282 0
+
+  note Left cyan square: exact area proportional to omega_kb / 10 cells (side = sqrt(omega_kb/10) * pitch)
+  set_pen 0 229 255 255
+  add_radial_glow ocx ocy add ohs 90 52
+  set_pen 0 229 255 255
+  fill_distressed_sq ocx ocy ohs 3001
+
+  note Right column: blood.cpp live count-up + muted-crimson speckled grid
+  b_kb = div add get m_num 0 50 100
+  if eq b_kb 0
+    b_kb = 667
+  end
+  cur_kb = ulong mul f64 b_kb prog
+  shown_cells = ulong mul f64 tot_cells prog
+  if ge prog 0.995
+    cur_kb = b_kb
+    shown_cells = tot_cells
+  end
+
+  sb_clear
+  sb_u64 cur_kb
+  sb_str view tx_kb
+  set_pen 244 248 251 255
+  draw_sbuf F_SLAM_LG 650 232 0
+  set_pen 201 48 62 255
+  draw_text F_MONO_HDR view tx_blood_cpp 650 282 0
+
+  note Draw blood.cpp speckled/halftone cells column-by-column bottom-aligned at y=886
+  grid_h = mul rows pitch
+  gy0 = sub 894 long grid_h
+  ci = ulong 0
+  while lt ci shown_cells bound 320
+    col = div ci rows
+    row = rem ci rows
+    cx0 = add 650 long mul col pitch
+    cy0 = add gy0 long mul row pitch
+    if eq rem hash2 long col long row 97 3 0
+      set_pen 158 38 48 240
+    else
+      set_pen 201 48 62 245
+    end
+    draw_halftone_cell cx0 cy0 long csz add 4000 ci
+    ci = add ci 1
+  end
+
+  note Baseline divider and footer
+  set_pen 42 54 66 255
+  fill_rect 90 916 1740 2
+  set_pen 142 156 170 255
+  draw_text F_MONO_UI view tx_cell_10kb 90 968 0
+end
+
+fn scene_beat3 t f64 to void
+  p = clamp01 div sub t 5.0 1.65
+  scene_beat3_prog p
+end
+
+note Beat 4 (00:07-00:09): Full-width Electric Cyan distressed banner <ratio>x SMALLER over dimmed Beat 3
+fn scene_beat4 t f64 to void
+  scene_beat3_prog 1.0
+  dim_fb 64
+
+  dt = sub t 7.0
+  e = ease_out3 clamp01 div dt 0.11
+  half_h = long mul 276.0 e
+  by0 = sub 540 half_h
+  by1 = add 540 half_h
+
+  shx = long 0
+  if lt dt 0.08
+    if eq rem ulong mul dt 60.0 2 0
+      shx = 6
+    else
+      shx = -5
+    end
+  end
+
+  set_pen 0 229 255 255
+  fill_distressed_banner by0 by1 4401
+
+  if gt e 0.55
+    ta = long mul clamp01 div sub e 0.55 0.45 255.0
+    sb_clear
+    sb_fixed1 get m_num 10
+    sb_str view tx_x_smaller
+    set_pen 6 8 11 ta
+    draw_sbuf F_SLAM_XL add 960 shx 636 1
+
+    sb_clear
+    sb_mslot 0
+    sb_str view tx_kb
+    sb_str view tx_arrow
+    sb_mslot 1
+    sb_str view tx_kb
+    sb_str view tx_mac_noclang
+    set_pen 6 8 11 ta
+    draw_sbuf F_MONO_HDR 960 754 1
+  end
+end
+
+note Beat 5 (00:09-00:11): SHARED-PREFIX ATTENTION 8-agent fanout comparison
+fn scene_beat5 t f64 to void
+  clear_fb BG_R BG_G BG_B
+  dt = sub t 9.0
+
+  note Header
+  set_pen 244 248 251 255
+  draw_text F_MONO_HDR view tx_sp_attn 90 78 0
+  sb_clear
+  sb_str view tx_attn_top
+  sb_mslot 10
+  set_pen 142 156 170 255
+  draw_sbuf F_MONO_UI 1830 76 2
+
+  ao = get m_num 3
+  ab = get m_num 2
+  if eq ao 0
+    ao = 295
+  end
+  if eq ab 0
+    ab = 840
+  end
+  mx_ms = ab
+  if gt ao mx_ms
+    mx_ms = ao
+  end
+
+  note Race clock spans 1.72s across [0 .. mx_ms]
+  u = clamp01 div dt 1.72
+  cur_sim = mul f64 mx_ms u
+
+  o_done = ge cur_sim f64 ao
+  o_cur = ulong cur_sim
+  if o_done
+    o_cur = ao
+  end
+  o_prog = clamp01 div cur_sim f64 ao
+
+  b_done = ge cur_sim f64 ab
+  b_cur = ulong cur_sim
+  if b_done
+    b_cur = ab
+  end
+  b_prog = clamp01 div cur_sim f64 ab
+
+  note === TOP LANE: omega.blood (Electric Cyan) ===
+  set_pen 0 229 255 255
+  draw_text F_MONO_HDR view tx_ob_fused 90 192 0
+  sb_clear
+  sb_fixed2 o_cur
+  sb_str view tx_ms
+  set_pen 0 229 255 255
+  draw_sbuf F_SLAM_LG 90 340 0
+  set_pen 180 238 248 235
+  draw_text F_MONO_UI view tx_kv_1x 90 400 0
+
+  note Cyan shared KV halftone block (8 cols x 10 rows of 24px cells at x=775, y=150)
+  kv_col = ulong 0
+  while lt kv_col 8 bound 12
+    kv_row = ulong 0
+    while lt kv_row 10 bound 12
+      kx = add 775 long mul kv_col 28
+      ky = add 152 long mul kv_row 28
+      cf = div f64 kv_col 8.0
+      if le cf o_prog
+        set_pen 0 229 255 235
+      else
+        set_pen 0 92 112 165
+      end
+      draw_halftone_cell kx ky 23 add 5100 add mul kv_row 16 kv_col
+      kv_row = add kv_row 1
+    end
+    kv_col = add kv_col 1
+  end
+  note Bright scan bar sweeping across KV block while active
+  if and gt o_prog 0.01 not o_done
+    sx = add 775 long mul o_prog 220.0
+    set_pen 244 248 251 220
+    fill_rect sx 150 4 282
+  end
+  set_pen 142 156 170 220
+  draw_text F_MONO_TERM view tx_shared_kv 887 466 1
+
+  note Fanout stem + 8 smooth cyan Bezier curves to agent 0..7 + glowing white hub node ON TOP
+  hub_x = f64 1142.0
+  hub_y = f64 292.0
+  stem_p = clamp01 mul o_prog 3.0
+  set_pen 0 229 255 255
+  draw_aa_line 1004.0 hub_y add 1004.0 mul 138.0 stem_p hub_y 3.2
+
+  curve_p = clamp01 div sub o_prog 0.25 0.72
+  ag = ulong 0
+  while lt ag 8 bound 12
+    ay = add 160.0 mul f64 ag 38.0
+    if gt curve_p 0.01
+      set_pen 0 229 255 235
+      draw_bezier_curve hub_x hub_y 1555.0 ay curve_p
+    end
+    if o_done
+      set_pen 0 229 255 255
+      add_radial_glow 1555 long ay 22 72
+      set_pen 0 229 255 255
+      draw_aa_disc 1555.0 ay 9.0
+      set_pen 244 248 251 255
+    else
+      set_pen 52 68 78 210
+      draw_aa_disc 1555.0 ay 8.0
+      set_pen 110 124 136 220
+    end
+    sb_clear
+    sb_str view tx_agent_sp
+    sb_u64 ag
+    draw_sbuf F_MONO_UI 1584 add long ay 8 0
+    ag = add ag 1
+  end
+  if gt o_prog 0.28
+    set_pen 0 229 255 255
+    add_radial_glow 1142 292 40 95
+    set_pen 244 248 251 255
+    draw_aa_disc hub_x hub_y 11.0
+  end
+
+  note Mid divider
+  set_pen 34 46 58 255
+  fill_rect 90 526 1740 2
+
+  note === BOTTOM LANE: blood.cpp (Muted Crimson) ===
+  set_pen 201 48 62 255
+  draw_text F_MONO_HDR view tx_bc_base 90 612 0
+  sb_clear
+  sb_fixed2 b_cur
+  sb_str view tx_ms
+  set_pen 244 248 251 255
+  draw_sbuf F_SLAM_LG 90 760 0
+  set_pen 201 48 62 230
+  draw_text F_MONO_UI view tx_kv_base 90 820 0
+
+  note Muted crimson shared KV halftone block (8x10 at x=775, y=574) — single-pass 1x shared KV sweep at true measured ms ratio
+  kv_col = ulong 0
+  while lt kv_col 8 bound 12
+    kv_row = ulong 0
+    while lt kv_row 10 bound 12
+      kx = add 775 long mul kv_col 28
+      ky = add 574 long mul kv_row 28
+      cf = div f64 kv_col 8.0
+      if le cf b_prog
+        set_pen 201 48 62 230
+      else
+        set_pen 92 26 34 155
+      end
+      draw_halftone_cell kx ky 23 add 5600 add mul kv_row 16 kv_col
+      kv_row = add kv_row 1
+    end
+    kv_col = add kv_col 1
+  end
+  if and gt b_prog 0.01 not b_done
+    sx = add 775 long mul b_prog 220.0
+    set_pen 244 248 251 200
+    fill_rect sx 572 4 282
+  end
+  set_pen 142 156 170 220
+  draw_text F_MONO_TERM view tx_shared_kv 887 888 1
+
+  note Slower-sweeping 1x shared-KV 8-agent Bezier fan-out (technically accurate: blood.cpp also reads shared KV 1x!)
+  bhub_x = f64 1142.0
+  bhub_y = f64 714.0
+  bstem_p = clamp01 mul b_prog 3.0
+  set_pen 201 48 62 245
+  draw_aa_line 1004.0 bhub_y add 1004.0 mul 138.0 bstem_p bhub_y 3.0
+
+  bcurve_p = clamp01 div sub b_prog 0.25 0.72
+  ag = ulong 0
+  while lt ag 8 bound 12
+    ay = add 582.0 mul f64 ag 38.0
+    if gt bcurve_p 0.01
+      set_pen 192 48 62 230
+      draw_bezier_curve bhub_x bhub_y 1555.0 ay bcurve_p
+    end
+    if b_done
+      set_pen 201 48 62 255
+      add_radial_glow 1555 long ay 20 62
+      set_pen 201 48 62 255
+      draw_aa_disc 1555.0 ay 8.8
+      set_pen 232 238 244 250
+    else
+      set_pen 52 60 68 205
+      draw_aa_disc 1555.0 ay 8.0
+      set_pen 102 114 126 215
+    end
+    sb_clear
+    sb_str view tx_agent_sp
+    sb_u64 ag
+    draw_sbuf F_MONO_UI 1584 add long ay 8 0
+    ag = add ag 1
+  end
+  if gt b_prog 0.28
+    set_pen 201 48 62 255
+    add_radial_glow 1142 714 36 80
+    set_pen 244 248 251 245
+    draw_aa_disc bhub_x bhub_y 10.5
+  end
+
+  note Footer
+  set_pen 130 144 158 235
+  draw_text F_MONO_UI view tx_attn_foot 90 1024 0
+end
+
+note Beat 6 (00:11-00:13): Full-bleed Electric Cyan slam <ratio>x FASTER
+fn scene_beat6 t f64 to void
+  clear_fb CY_R CY_G CY_B
+  dt = sub t 11.0
+  shx = long 0
+  shy = long 0
+  if lt dt 0.09
+    if eq rem ulong mul dt 60.0 2 0
+      shx = 7
+      shy = -4
+    else
+      shx = -6
+      shy = 4
+    end
+  end
+
+  sb_clear
+  sb_fixed1 get m_num 11
+  sb_str view tx_x_faster
+  set_pen 6 8 11 255
+  draw_sbuf F_SLAM_XL add 960 shx add 620 shy 1
+
+  sb_clear
+  sb_mslot 3
+  sb_str view tx_ms
+  sb_str view tx_vs
+  sb_mslot 2
+  sb_str view tx_ms
+  sb_str view tx_attn_sub_tail
+  sb_mslot 10
+  set_pen 6 8 11 240
+  draw_sbuf F_MONO_HDR 960 806 1
+end

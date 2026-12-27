@@ -1,0 +1,104 @@
+Omega 2.1 vs blood.cpp - Apple Silicon M2 Physical Qualification Receipt
+========================================================================
+Verified on 2026-12-27 (UTC) | Scope: PHYSICAL | Branch: codex/omega21-blood-metal-1227
+Machine: Mac14,2 (MacBook Air), Apple M2 (8-core CPU, 10-core GPU, 100 GB/s unified memory, 8 GB RAM, fanless)
+OS: macOS 26.6.2 (25G83), Darwin 25.6.0 arm64, 16,384 B page size
+Model: Llama-3.2-3B-Instruct Q4_0 (`l32-3b-q4_0.gguf`, 1.92 GB, sha256 4d491003bf6b470e4d04233824c5c939b76d6c81974ba17a3ff207343e1d8e85)
+
+What This Proves
+----------------
+Omega 2.1 compiles the exact, byte-for-byte unmodified `blood.cpp` CLI (22 `.blood` files, 0 upstream edits)
+directly into a native Apple Silicon ARM64 Mach-O binary (`omega_blood`) from a 408-byte cold-bootstrapped seed
+with zero Blood compiler, zero clang, zero Objective-C source compilation, and zero network symbols.
+Both Spark AArch64 cross-compilation (`seed/out/omc`) and native Apple M2 compilation (`seed/out/omc-macos`)
+emit the exact same 330,432-byte Mach-O binary (byte-for-byte identical SHA-256).
+
+Frozen Artifacts & Digests
+--------------------------
+- Upstream blood.cpp commit: b725c792a00561ce2406c39f865bef27572a77e1 (0 edits; 22/22 SHA-256 manifest in UPSTREAM_SHA256.txt)
+- Omega 2.1 Spark compiler (`seed/out/omc`, a64linux, 3-stage cold-birth fixpoint):
+    13,061,940 B | sha256 17410cfee6b1e65bfea3e255132af1c236488a3875a52ae4d4b528e1211170ef
+- Omega 2.1 macOS compiler (`seed/out/omc-macos`, a64macos, Mach-O arm64):
+    13,358,368 B | sha256 45650adbf0f81c2b1c3b28a7130e57d1db5382ba46a2acaf2d15e698e6bdf364
+- Emitted `omega_blood` (a64macos, embedded LC_CODE_SIGNATURE, Spark == M2 byte-exact):
+    330,432 B    | sha256 62267f746e3a47a4a5b4a85faae059cc26faa99472dcc36723748225a68aeb93
+    otool -L: /usr/lib/libSystem.B.dylib only (1 dylib) | nm -u: 0 symbols | 0 network symbols
+- Reference `blood_cpp` (blood 0.0.22 + clang Metal/Foundation):
+    667,030 B    | sha256 2c8af109d532c8a89b34822974e873725a590cb896d1b9bff3f6ba77ca300989
+    otool -L: Metal, Foundation, libSystem.B.dylib, libobjc.A.dylib (4 dylibs) | nm -u: 75 symbols | 0 network symbols
+
+Head-to-Head Apple M2 Physical Results (Alternating Order + Thermal Rest)
+-------------------------------------------------------------------------
+Metric                                     omega_blood        blood_cpp          Ratio / Delta
+------------------------------------------------------------------------------------------------
+Binary size (arm64 Mach-O)                 330,432 B (330 KB) 667,030 B (667 KB) 2.02x smaller
+Cold compile (same Apple M2 CPU, median)   68.106 ms          2,701.946 ms       39.67x faster
+  raw M2 cold runs (3x):                   [73.37, 65.57, 68.11] vs [3398.97, 2701.95, 2575.68] ms
+  (blood 0.0.22 warm incremental median:   156.006 ms; omega cold is still 2.29x faster than blood warm)
+Shared-prefix attention (8x3072 KV, 28L)   4.790 ms (73.5GB/s) 9.490 ms (37.1GB/s) 1.98x faster
+Shared-prefix attention (16x3072 KV, 28L)  8.647 ms (40.7GB/s) 14.806 ms (23.8GB/s) 1.71x faster
+8-agent decode (3,072 KV, -n 64, 3 pairs)  227.71 tok/s med   186.60 tok/s med   1.220x faster (+41.1 tok/s)
+  step_ms median (peak tok/s):             35.132 ms (228.82) 42.872 ms (190.06)
+  raw runs (O/B, B/O, O/B, 20s rest):      [227.71, 221.65, 228.82] vs [190.06, 183.65, 186.60] tok/s
+16-agent decode (3,072 KV, -n 64, 3 pairs) 287.99 tok/s med   235.46 tok/s med   1.223x faster (+52.5 tok/s)
+  step_ms median (peak tok/s):             55.558 ms (291.61) 67.953 ms (243.43)
+  raw runs (O/B, B/O, O/B, 25s rest):      [291.61, 284.50, 287.99] vs [243.43, 235.46, 230.39] tok/s
+8-agent --demo (suffixes.json, -n 64)      218.92 tok/s       182.58 tok/s       1.199x faster
+  step_ms (93 steps, 160x48 PTY 94 frames) 36.543 ms (rc=0)   43.817 ms
+selfcheck (Gpu.open + shader compile)      26.815 ms (5.28MB) 30.588 ms (5.62MB) 1.14x faster
+
+Honest Trade-Off Note: Short-Prompt Warm TTFT & Host Subcommands
+----------------------------------------------------------------
+- Short-prompt warm TTFT (`generate -n 1 --ignore-eos --json` on "Hello there", 5 alternating rounds):
+  - `omega_blood`: median 479.385 ms (min 474.437, max 496.495) = init 246.261 + prefill 211.016 + decode 25.381 ms (151.86 MB)
+  - `blood_cpp`:   median 380.938 ms (min 371.616, max 390.878) = init 141.045 + prefill 216.326 + decode 28.917 ms (141.56 MB)
+  - Breakdown: `omega_blood` beats `blood_cpp` on GPU prefill (-5.3 ms) and GPU decode (-3.5 ms), while
+    `blood_cpp`'s native AOT CPU binary leads by ~105 ms on one-time GGUF/tokenizer CPU init (246.3 vs 141.0 ms).
+- Host-only CPU subcommands:
+  - `info`:          omega 66.109 ms (23.35 MB) vs blood 33.561 ms (22.54 MB) | BYTE-EXACT
+  - `tokenize_3072`: omega 153.765 ms (50.79 MB) vs blood 46.325 ms (41.16 MB) | BYTE-EXACT
+- Memory & thermal note (8 GB unified RAM MacBook Air, fanless):
+  - All alternating 8-agent and 16-agent rounds completed cleanly with low swap-ins (`d_swapin = 27..138` on npl=16,
+    peak footprint `718.2 MB` omega vs `704.4 MB` blood; `601.3 MB` omega vs `587.9 MB` blood on npl=8).
+
+Bit-Exact Parity & Negative Controls (Effect: 100%, 9 of 9 PASS)
+----------------------------------------------------------------
+1. `selfcheck`:                PASS (max buffer 4294967296, page size 16384)
+2. `info`:                     PASS (byte-exact diff = 0)
+3. `tokenize` (shared_3072):   PASS (byte-exact diff = 0, 3,072 tokens)
+4. Greedy `-n 64` x 3 prompts: PASS (192/192 tokens EXACT: capital_of_france 64/64, once_upon_a_time 64/64, explain_mutex 64/64)
+5. 8-agent decode `-n 64`:     PASS (8/8 agents, 512/512 tokens EXACT)
+6. 16-agent decode `-n 64`:    PASS (16/16 agents, 1,024/1,024 tokens EXACT)
+7. 8-agent `--demo` `-n 64`:   PASS (8/8 agents, 512/512 tokens EXACT; 160x48 PTY rc=0, 94 frames)
+8. Kernel parity suite:        PASS (43/43 kernels PASS, 0 failures; attn_prefix max_abs <= 2.68e-7, mul_mm_dec max_rel <= 5.38e-7)
+9. 1-token flip mutant check:  CAUGHT (mutating token[0] by +1 fails exact parity assertion as expected)
+
+Exact Reproduction Commands
+---------------------------
+1. Cold-compile unmodified blood.cpp natively on Apple Silicon M2 (zero clang, zero blood compiler):
+   ./seed/out/omc-macos --mode blood --target a64macos --blood-pkg "$BCPP/src/package.blood" \
+     $(ls "$BCPP"/src/*.blood | grep -v '_tests\.blood$') \
+     "$GGUF_PKG/gguf.blood" "$GGUF_PKG/gguf_kv.blood" --out omega_blood
+   shasum -a 256 omega_blood   # 62267f746e3a47a4a5b4a85faae059cc26faa99472dcc36723748225a68aeb93 (330,432 B)
+   otool -L omega_blood        # /usr/lib/libSystem.B.dylib only
+   nm -u omega_blood           # no symbols (0 network symbols)
+
+2. Verify reference blood_cpp build (cold, clearing .blood/store-main):
+   rm -rf "$BCPP/.blood/store-main" && (cd "$BCPP" && blood build bcpp.main --release -o blood_cpp)
+
+3. Verify 8-agent / 16-agent alternating throughput & parity:
+   ./omega_blood agents "$MODEL" --prefix "$BCPP/tests/prompts/shared_3072.txt" \
+     --suffixes suf16.json -n 64 --ignore-eos --json
+
+4. Capture live 8-agent --demo output (`demo_capture.txt`):
+   ./omega_blood agents "$MODEL" --prefix "$BCPP/tests/prompts/shared_3072.txt" \
+     --suffixes "$BCPP/tests/prompts/suffixes.json" -n 64 > demo_capture.txt
+   ./omega_blood agents "$MODEL" --prefix "$BCPP/tests/prompts/shared_3072.txt" \
+     --suffixes "$BCPP/tests/prompts/suffixes.json" -n 64 --demo
+
+Companion Files
+---------------
+- examples/macos/omega-vs-blood/results.json       (complete structured raw runs & metadata)
+- examples/macos/omega-vs-blood/metrics.tsv        (video renderer metrics, zero placeholder badge)
+- examples/macos/omega-vs-blood/demo_capture.txt   (real M2 8-agent live text output)
+- examples/macos/omega-vs-blood/UPSTREAM_SHA256.txt (22 frozen upstream .blood SHA-256 digests)

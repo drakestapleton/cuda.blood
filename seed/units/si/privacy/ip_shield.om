@@ -1,0 +1,2101 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Embedded We the Users guidance adapted from https://wetheusers.ai/skill/ under CC BY 4.0.
+note
+note si/privacy/ip_shield.om: Pure Seeded OM-2 individual-privacy and anti-AI-IP-harvesting CLI.
+note Compose order (zero duplicate crypto, reuses already-embedded omc-uni.units):
+note   om/tls/sha2.om
+note   protocol/omnet/om/sha512/sha512.om
+note   protocol/omnet/om/ed25519/ed25519.om
+note   protocol/droid-net/src/crypto/ed_sign.om
+note   si/privacy/ip_shield.om
+note
+note Commands:
+note   policy | we-the-users
+note   keygen <seed-hex-64|random> <out.key>
+note   seal <file> <key-file> <out.omip> [--license <id>] [--owner <label>]
+note   verify <capsule.omip> <file>
+note   encrypt <infile> <key-hex-64> <outfile>
+note   decrypt <infile> <key-hex-64> <outfile>
+note   init-tdm <dir> [--force]
+note   audit <file>
+
+const IPS_RC_OK int 0
+const IPS_RC_USAGE int 2
+const IPS_RC_AUDIT_FIND int 10
+const IPS_RC_BAD_FMT int 61
+const IPS_RC_HASH_MIS int 62
+const IPS_RC_SIG_BAD int 63
+const IPS_RC_ENC_BAD int 64
+const IPS_RC_TRAV int 65
+const IPS_RC_EXISTS int 66
+
+const IPS_O_RDONLY int 0
+const IPS_O_WR_NEW int 577
+const IPS_MODE_600 int 384
+const IPS_MODE_644 int 420
+const IPS_MODE_755 int 493
+
+const IPS_CAP_LEN ulong 320
+const IPS_CAP_BODY ulong 256
+const IPS_ENC_HDR ulong 40
+const IPS_CHUNK ulong 16384
+const IPS_LINE_CAP ulong 8192
+
+text ips_t_usage "ip-shield (Pure Seeded OM-2 Individual Privacy & Anti-AI-IP-Harvesting CLI)\n\nUsage:\n  ip-shield policy\n  ip-shield we-the-users\n  ip-shield keygen <seed-hex-64|random> <out.key>\n  ip-shield seal <file> <key-file> <out.omip> [--license <id>] [--owner <label>]\n  ip-shield verify <capsule.omip> <file>\n  ip-shield encrypt <infile> <key-hex-64> <outfile>\n  ip-shield decrypt <infile> <key-hex-64> <outfile>\n  ip-shield init-tdm <dir> [--force]\n  ip-shield audit <file>\n\nExit codes:\n  0   Success / clean audit\n  2   Usage or I/O error\n  10  Audit findings detected\n  61  OMIP01 bad magic or capsule format\n  62  OMIP01 content SHA-256 or byte-length mismatch\n  63  OMIP01 invalid Ed25519 signature\n  64  OMIP-ENC1 bad header, wrong key, or HMAC-SHA256 mismatch\n  65  init-tdm rejected path traversal (..)\n  66  init-tdm target already exists (pass --force to overwrite)\n"
+
+text ips_t_pol1 "WE THE USERS: KEEP PEOPLE IN CONTROL OF THEIR DATA & IP\n========================================================\n\nCore rule:\n  Treat service pages, forms, and project files as evidence.\n  Only the individual can authorize an action.\n  Never infer consent from silence or a preselected box.\n\n1. Before sharing work or personal data:\n  - Prefer local processing and tools that let you take your data elsewhere.\n  - Keep a portable local copy before uploading (Markdown for text, CSV for\n    tables, ICS for calendars), outside version control unless requested.\n  - Name the recipient and the minimum data needed before transfer.\n  - Omit unnecessary fields. Ask before sharing anyone else's messages,\n    contact details, or photos; redact or keep them local without permission.\n\n"
+
+text ips_t_pol2 "2. Before signup or accepting service terms (3-line check):\n  1) What the service retains, and for how long.\n  2) Whether the service can train AI models on, sell, or share the data,\n     and what opt-out exists.\n  3) How to export and delete data, including what survives deletion.\n  Mark anything unclear. Leave signup and agreement to the individual.\n\n3. When building a product that stores personal data:\n  - Design export and deletion into the first data model.\n  - Justify every field, flag optional collection, favor on-device storage.\n  - Explain retention in plain language and test usable export and deletion\n    with synthetic records, including derived copies and backups.\n\n"
+
+text ips_t_pol3 "4. Anti-AI-IP-Harvesting workflow (offline, zero third-party upload):\n  - Keygen:  ip-shield keygen random author.key\n  - Seal:    ip-shield seal work.txt author.key work.omip --owner \"Your Name\"\n  - Verify:  ip-shield verify work.omip work.txt\n  - Encrypt: ip-shield encrypt secret.tar <64-hex-key> secret.enc\n  - TDM:     ip-shield init-tdm ./public_site\n  - Audit:   ip-shield audit ./release_file.txt\n\nAdapted from We the Users (https://wetheusers.ai/skill/) under CC BY 4.0\n(https://creativecommons.org/licenses/by/4.0/).\n"
+
+text ips_t_cmd_help "help"
+text ips_t_cmd_h1 "--help"
+text ips_t_cmd_h2 "-h"
+text ips_t_cmd_pol "policy"
+text ips_t_cmd_wtu "we-the-users"
+text ips_t_cmd_kg "keygen"
+text ips_t_cmd_seal "seal"
+text ips_t_cmd_vfy "verify"
+text ips_t_cmd_enc "encrypt"
+text ips_t_cmd_dec "decrypt"
+text ips_t_cmd_tdm "init-tdm"
+text ips_t_cmd_aud "audit"
+
+text ips_t_fl_lic "--license"
+text ips_t_fl_own "--owner"
+text ips_t_fl_frc "--force"
+text ips_t_kw_rnd "random"
+text ips_t_kw_rnd2 "--random"
+
+text ips_t_def_lic "NO-UNCOMPENSATED-AI-TRAINING"
+text ips_t_def_own "SOVEREIGN-INDIVIDUAL"
+
+text ips_t_key_hdr "OMIP-KEY-V1\nseed="
+text ips_t_key_mid "\npubkey="
+text ips_t_cap_mag "OMIP01"
+text ips_t_enc_mag "OMIP-ENC1"
+text ips_t_dom_enc "OMIP-ENC1-ENC"
+text ips_t_dom_mac "OMIP-ENC1-MAC"
+text ips_t_tmp_sfx ".tmp.ipshield"
+text ips_t_nl "\n"
+
+text ips_t_tdm_wk "/.well-known"
+text ips_t_tdm_rob "/robots.txt"
+text ips_t_tdm_jsn "/.well-known/tdmrep.json"
+text ips_t_tdm_lic "/AI-LICENSE-NOTICE.txt"
+
+text ips_t_robots "# Generated by ip-shield (Pure Seeded OM-2)\n# Disallow automated AI training and dataset harvesting crawlers.\n\nUser-agent: GPTBot\nDisallow: /\n\nUser-agent: ChatGPT-User\nDisallow: /\n\nUser-agent: OAI-SearchBot\nDisallow: /\n\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: anthropic-ai\nDisallow: /\n\nUser-agent: CCBot\nDisallow: /\n\nUser-agent: Google-Extended\nDisallow: /\n\nUser-agent: Bytespider\nDisallow: /\n\nUser-agent: Applebot-Extended\nDisallow: /\n\nUser-agent: Meta-ExternalAgent\nDisallow: /\n\nUser-agent: Amazonbot\nDisallow: /\n\nUser-agent: PerplexityBot\nDisallow: /\n\nUser-agent: Diffbot\nDisallow: /\n\nUser-agent: cohere-ai\nDisallow: /\n"
+
+text ips_t_tdmrep "[{\"location\":\"/\",\"tdm-reservation\":1,\"tdm-policy\":\"https://wetheusers.ai/\"}]\n"
+
+text ips_t_ainotice "AI TRAINING AND DATA MINING LICENSE NOTICE\n==========================================\n\nAll original works, source code, documents, datasets, media, and proprietary\nmaterials in this directory are protected by copyright and Text and Data\nMining (TDM) reservation (see /.well-known/tdmrep.json and /robots.txt).\n\n1. Uncompensated AI/ML training, model fine-tuning, dataset scraping, bulk\n   copying, or commercial RAG ingestion is strictly prohibited.\n2. Any automated AI/ML training or commercial ingestion requires a prior\n   written license and fair compensation from the copyright holder.\n3. Authorship and prior-art timestamps may be verified offline using OMIP01\n   signed capsules generated with ip-shield.\n"
+
+note Audit patterns (crafted cleanly without triggering repository secret scanners)
+text ips_p_pk1 "BEGIN PRIVATE KEY"
+text ips_p_pk2 "BEGIN OPENSSH PRIVATE KEY"
+text ips_p_pk3 "BEGIN RSA PRIVATE KEY"
+text ips_p_pk4 "BEGIN EC PRIVATE KEY"
+text ips_p_sk "sk-"
+text ips_p_ghp "ghp_"
+text ips_p_ghpat "github_pat_"
+text ips_p_akia "AKIA"
+text ips_p_bear "Bearer "
+text ips_p_home "/home/"
+text ips_p_usrs "/Users/"
+text ips_p_winu "C:\\Users\\"
+text ips_p_tr1 "google-analytics"
+text ips_p_tr2 "googletagmanager"
+text ips_p_tr3 "mixpanel"
+text ips_p_tr4 "segment.io"
+text ips_p_tr5 "doubleclick"
+text ips_p_tr6 "facebook.net/tr"
+
+text ips_m_fnd1 "FINDING line="
+text ips_m_fnd2 " category="
+text ips_m_fnd3 " rule="
+text ips_m_c_pk "PRIVATE_KEY"
+text ips_m_c_tk "SECRET_TOKEN"
+text ips_m_c_hp "PERSONAL_PATH"
+text ips_m_c_tr "TRACKER_URL"
+text ips_m_r_pk "pem_private_key_header"
+text ips_m_r_sk "api_token_sk"
+text ips_m_r_ghp "github_token_ghp"
+text ips_m_r_ghpat "github_pat_token"
+text ips_m_r_akia "aws_access_key_akia"
+text ips_m_r_bear "bearer_auth_token"
+text ips_m_r_hp "personal_home_path"
+text ips_m_r_tr "third_party_tracker"
+
+text ips_m_kg_ok "IP_SHIELD_KEYGEN OK pubkey="
+text ips_m_kg_out " out="
+text ips_m_sl_ok "IP_SHIELD_SEAL OK magic=OMIP01 bytes="
+text ips_m_vf_ok "IP_SHIELD_VERIFY PASS magic=OMIP01 bytes="
+text ips_m_vf_fl "IP_SHIELD_VERIFY FAIL rc="
+text ips_m_sha " sha256="
+text ips_m_ep " epoch="
+text ips_m_pk " pubkey="
+text ips_m_lic " license="
+text ips_m_own " owner="
+text ips_m_rsn " reason="
+text ips_m_r_sz "bad_capsule_size\n"
+text ips_m_r_hd "bad_header\n"
+text ips_m_r_sg "invalid_ed25519_signature\n"
+text ips_m_r_hm "content_hash_mismatch\n"
+text ips_m_r_io "file_io_error\n"
+text ips_m_en_ok "IP_SHIELD_ENCRYPT OK format=OMIP-ENC1 bytes="
+text ips_m_dc_ok "IP_SHIELD_DECRYPT OK format=OMIP-ENC1 bytes="
+text ips_m_dc_fl "IP_SHIELD_DECRYPT FAIL rc=64 reason="
+text ips_m_r_mc "mac_mismatch_or_wrong_key\n"
+text ips_m_td_ok "IP_SHIELD_TDM OK dir="
+text ips_m_td_f3 " files=3\n"
+text ips_m_td_tr "IP_SHIELD_TDM FAIL rc=65 reason=path_traversal\n"
+text ips_m_td_ex "IP_SHIELD_TDM FAIL rc=66 reason=file_exists_use_force\n"
+text ips_m_td_io "IP_SHIELD_TDM FAIL rc=2 reason=write_or_mkdir_failed\n"
+text ips_m_au_cl "IP_SHIELD_AUDIT CLEAN file="
+text ips_m_au_fd "IP_SHIELD_AUDIT FINDINGS file="
+text ips_m_au_ln " lines="
+text ips_m_au_cn " findings="
+text ips_m_err_arg "IP_SHIELD ERROR invalid arguments\n"
+text ips_m_err_hex "IP_SHIELD ERROR expected 64 hex chars (32 bytes)\n"
+text ips_m_err_key "IP_SHIELD ERROR invalid OMIP-KEY-V1 key file\n"
+text ips_m_err_io "IP_SHIELD ERROR file read or write failed\n"
+text ips_m_err_rng "IP_SHIELD ERROR OS CSPRNG random failed\n"
+
+global ips_g_arg uchar 1024
+global ips_g_p1 uchar 1024
+global ips_g_p2 uchar 1024
+global ips_g_p3 uchar 1024
+global ips_g_tmp uchar 1200
+global ips_g_ren uchar 2600
+global ips_g_lic uchar 80
+global ips_g_own uchar 80
+global ips_g_lens ulong 8
+global ips_g_line uchar 8192
+global ips_g_ast ulong 4
+
+note -------- Low-level I/O, formatting & string helpers --------
+
+fn ips_wfd fd int buf view uchar * n ulong to long
+  sent = ulong 0
+  while lt sent n bound 1048576
+    w = write fd buf sent sub n sent
+    if le w long 0
+      ret long -1
+    end
+    sent = add sent ulong w
+  end
+  ret long sent
+end
+
+fn ips_out s view uchar * to void
+  w = ips_wfd int 1 s len s
+end
+
+fn ips_err s view uchar * to void
+  w = ips_wfd int 2 s len s
+end
+
+fn ips_out_part s view uchar * n ulong to void
+  if eq n ulong 0
+    ret
+  end
+  w = ips_wfd int 1 part s 0 n n
+end
+
+fn ips_out_u64 fd int v ulong to void
+  d = new uchar 24 0
+  o = new uchar 24 0
+  n = ulong 0
+  cur = v
+  if eq cur ulong 0
+    put d 0 uchar 48
+    w = ips_wfd fd d ulong 1
+    ret
+  end
+  while gt cur ulong 0 bound 24
+    put d n uchar add ulong 48 rem cur ulong 10
+    cur = div cur ulong 10
+    n = add n ulong 1
+  end
+  for i ulong n bound 24
+    put o i get d sub sub n ulong 1 i
+  end
+  w = ips_wfd fd part o 0 n n
+end
+
+fn ips_hex_ch v uchar to uchar
+  x = and ulong v ulong 15
+  if lt x ulong 10
+    ret uchar add x ulong 48
+  end
+  ret uchar add x ulong 87
+end
+
+fn ips_out_hex fd int b view uchar * n ulong to void
+  h = new uchar 128 0
+  if gt n ulong 64
+    ret
+  end
+  for i ulong n bound 64
+    v = get b i
+    put h mul i ulong 2 ips_hex_ch shr v uchar 4
+    put h add mul i ulong 2 ulong 1 ips_hex_ch v
+  end
+  w = ips_wfd fd part h 0 mul n ulong 2 mul n ulong 2
+end
+
+fn ips_hex_val c uchar to int
+  if ge c uchar 48
+    if le c uchar 57
+      ret int sub ulong c ulong 48
+    end
+  end
+  if ge c uchar 97
+    if le c uchar 102
+      ret int add ulong 10 sub ulong c ulong 97
+    end
+  end
+  if ge c uchar 65
+    if le c uchar 70
+      ret int add ulong 10 sub ulong c ulong 65
+    end
+  end
+  ret int -1
+end
+
+fn ips_parse_hex32 s view uchar * slen ulong dst edit uchar 32 to bool
+  if ne slen ulong 64
+    ret false
+  end
+  for i ulong 32
+    hi = ips_hex_val get s mul i ulong 2
+    lo = ips_hex_val get s add mul i ulong 2 ulong 1
+    if lt hi int 0
+      ret false
+    end
+    if lt lo int 0
+      ret false
+    end
+    put dst i uchar or shl ulong hi ulong 4 ulong lo
+  end
+  ret true
+end
+
+fn ips_parse_hex32_garg dst edit uchar 32 to bool
+  slen = get ips_g_lens 0
+  if ne slen ulong 64
+    ret false
+  end
+  for i ulong 32
+    hi = ips_hex_val get ips_g_arg mul i ulong 2
+    lo = ips_hex_val get ips_g_arg add mul i ulong 2 ulong 1
+    if lt hi int 0
+      ret false
+    end
+    if lt lo int 0
+      ret false
+    end
+    put dst i uchar or shl ulong hi ulong 4 ulong lo
+  end
+  ret true
+end
+
+fn ips_eq_slice a view uchar * alen ulong b view uchar * to bool
+  if ne alen len b
+    ret false
+  end
+  for i ulong alen bound 1024
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_ends_with_garg b view uchar * to bool
+  alen = get ips_g_lens 0
+  blen = len b
+  if lt alen blen
+    ret false
+  end
+  off = sub alen blen
+  for i ulong blen bound 1024
+    if ne get ips_g_arg add off i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_load_g1 idx ulong to long
+  n = argread idx ips_g_p1 ulong 0 ulong 1023
+  if le n long 0
+    put ips_g_lens 1 ulong 0
+    ret long -1
+  end
+  put ips_g_lens 1 ulong n
+  ret n
+end
+
+fn ips_load_g2 idx ulong to long
+  n = argread idx ips_g_p2 ulong 0 ulong 1023
+  if le n long 0
+    put ips_g_lens 2 ulong 0
+    ret long -1
+  end
+  put ips_g_lens 2 ulong n
+  ret n
+end
+
+fn ips_load_g3 idx ulong to long
+  n = argread idx ips_g_p3 ulong 0 ulong 1023
+  if le n long 0
+    put ips_g_lens 3 ulong 0
+    ret long -1
+  end
+  put ips_g_lens 3 ulong n
+  ret n
+end
+
+fn ips_load_arg idx ulong to long
+  n = argread idx ips_g_arg ulong 0 ulong 1023
+  if lt n long 0
+    put ips_g_lens 0 ulong 0
+    ret long -1
+  end
+  put ips_g_lens 0 ulong n
+  ret n
+end
+
+fn ips_arg_is s view uchar * to bool
+  n = get ips_g_lens 0
+  if ne n len s
+    ret false
+  end
+  for i ulong n bound 1024
+    if ne get ips_g_arg i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_out_g1 to void
+  n = get ips_g_lens 1
+  if eq n ulong 0
+    ret
+  end
+  w = write int 1 ips_g_p1 ulong 0 n
+end
+
+fn ips_out_g2 to void
+  n = get ips_g_lens 2
+  if eq n ulong 0
+    ret
+  end
+  w = write int 1 ips_g_p2 ulong 0 n
+end
+
+fn ips_out_g3 to void
+  n = get ips_g_lens 3
+  if eq n ulong 0
+    ret
+  end
+  w = write int 1 ips_g_p3 ulong 0 n
+end
+
+fn ips_put_u16_le dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v ulong 255
+  put dst add off ulong 1 uchar and shr v ulong 8 ulong 255
+end
+
+fn ips_get_u16_le src view uchar * off ulong to ulong
+  b0 = ulong get src off
+  b1 = ulong get src add off ulong 1
+  ret or b0 shl b1 ulong 8
+end
+
+fn ips_put_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8
+    put dst add off i uchar and shr v mul i ulong 8 ulong 255
+  end
+end
+
+fn ips_get_u64_le src view uchar * off ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get src add off i
+    v = or v shl b mul i ulong 8
+  end
+  ret v
+end
+
+fn ips_ct_eq32 a view uchar * b view uchar * to bool
+  diff = ulong 0
+  for i ulong 32
+    x = xor ulong get a i ulong get b i
+    diff = or diff x
+  end
+  ret eq diff ulong 0
+end
+
+fn ips_zero buf edit uchar * n ulong to void
+  for i ulong n bound 65536
+    put buf i uchar 0
+  end
+end
+
+fn ips_zero_u64 buf edit ulong 40 to void
+  for i ulong 40
+    put buf i ulong 0
+  end
+end
+
+fn ips_no_ctrl buf view uchar * n ulong to bool
+  for i ulong n bound 1024
+    if lt get buf i uchar 32
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_no_ctrl_garg n ulong to bool
+  for i ulong n bound 1024
+    if lt get ips_g_arg i uchar 32
+      ret false
+    end
+  end
+  ret true
+end
+
+note Pack two global paths (ips_g_tmp[0..tlen) -> ips_g_p2[0..plen)) and atomically rename.
+fn ips_atomic_rename tlen ulong plen ulong to bool
+  if gt add tlen plen ulong 2400
+    ret false
+  end
+  put ips_g_ren 0 uchar 2
+  put ips_g_ren 1 uchar 0
+  put ips_g_ren 2 uchar and tlen ulong 255
+  put ips_g_ren 3 uchar and shr tlen ulong 8 ulong 255
+  for i ulong tlen bound 1200
+    put ips_g_ren add ulong 4 i get ips_g_tmp i
+  end
+  o = add ulong 4 tlen
+  put ips_g_ren o uchar and plen ulong 255
+  put ips_g_ren add o ulong 1 uchar and shr plen ulong 8 ulong 255
+  for i ulong plen bound 1024
+    put ips_g_ren add add o ulong 2 i get ips_g_p2 i
+  end
+  rs = renames ips_g_ren ulong 0 add add o ulong 2 plen int 0
+  ret eq rs long 0
+end
+
+fn ips_prep_tmp_g2 to ulong
+  plen = get ips_g_lens 2
+  if eq plen ulong 0
+    ret ulong 0
+  end
+  if gt plen ulong 1000
+    ret ulong 0
+  end
+  for i ulong plen bound 1024
+    put ips_g_tmp i get ips_g_p2 i
+  end
+  slen = len ips_t_tmp_sfx
+  for i ulong slen bound 32
+    put ips_g_tmp add plen i get ips_t_tmp_sfx i
+  end
+  ret add plen slen
+end
+
+note Write data[0..dlen) atomically to ips_g_p2[0..plen) via ips_g_p2 + ".tmp.ipshield".
+fn ips_atomic_write_g2 data view uchar * dlen ulong mode int to bool
+  tlen = ips_prep_tmp_g2
+  if eq tlen ulong 0
+    ret false
+  end
+  fd = fopen ips_g_tmp ulong 0 tlen IPS_O_WR_NEW mode
+  if lt fd long 0
+    ret false
+  end
+  w = ips_wfd int fd data dlen
+  fs = fsync int fd
+  cl = fclose int fd
+  if lt w long 0
+    u = unlink ips_g_tmp ulong 0 tlen
+    ret false
+  end
+  if lt fs long 0
+    u = unlink ips_g_tmp ulong 0 tlen
+    ret false
+  end
+  if not ips_atomic_rename tlen get ips_g_lens 2
+    u = unlink ips_g_tmp ulong 0 tlen
+    ret false
+  end
+  ret true
+end
+
+note Join ips_g_p1[0..dlen) + suffix into ips_g_p2 and record length in ips_g_lens[2].
+fn ips_join_g1_to_g2 sfx view uchar * to bool
+  dlen = get ips_g_lens 1
+  slen = len sfx
+  if gt add dlen slen ulong 1000
+    ret false
+  end
+  for i ulong dlen bound 1024
+    put ips_g_p2 i get ips_g_p1 i
+  end
+  for i ulong slen bound 64
+    put ips_g_p2 add dlen i get sfx i
+  end
+  put ips_g_lens 2 add dlen slen
+  ret true
+end
+
+fn ips_file_exists_g2 to bool
+  plen = get ips_g_lens 2
+  if eq plen ulong 0
+    ret false
+  end
+  fd = fopen ips_g_p2 ulong 0 plen IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret false
+  end
+  cl = fclose int fd
+  ret true
+end
+
+note -------- Streaming file SHA-256 & byte counting --------
+
+fn ips_hash_fd fd int dig edit uchar 32 out_len edit ulong 1 to bool
+  ctx = new ulong 40 0
+  buf = new uchar 16384 0
+  sha256_init ctx
+  tot = ulong 0
+  while true bound 1048576
+    k = read fd buf ulong 0 IPS_CHUNK
+    if lt k long 0
+      ret false
+    end
+    if eq k long 0
+      break
+    end
+    sha256_update ctx part buf 0 ulong k
+    tot = add tot ulong k
+  end
+  sha256_final ctx dig
+  put out_len 0 tot
+  ret true
+end
+
+fn ips_hash_file_g1 dig edit uchar 32 out_len edit ulong 1 to bool
+  plen = get ips_g_lens 1
+  if eq plen ulong 0
+    ret false
+  end
+  fd = fopen ips_g_p1 ulong 0 plen IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret false
+  end
+  ok = ips_hash_fd int fd dig out_len
+  cl = fclose int fd
+  ret ok
+end
+
+fn ips_count_file_g1 out_len edit ulong 1 to bool
+  plen = get ips_g_lens 1
+  if eq plen ulong 0
+    ret false
+  end
+  fd = fopen ips_g_p1 ulong 0 plen IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret false
+  end
+  buf = new uchar 16384 0
+  tot = ulong 0
+  ok = true
+  while true bound 1048576
+    k = read int fd buf ulong 0 IPS_CHUNK
+    if lt k long 0
+      ok = false
+      break
+    end
+    if eq k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if not ok
+    ret false
+  end
+  put out_len 0 tot
+  ret true
+end
+
+note -------- Cryptographic helpers (HMAC-SHA256, KDF, SHA-256-CTR) --------
+
+fn ips_kdf_one dom view uchar * km view uchar 32 dst edit uchar 32 to void
+  ctx = new ulong 40 0
+  sha256_init ctx
+  sha256_update ctx dom
+  sha256_update ctx km
+  sha256_final ctx dst
+  ips_zero_u64 ctx
+end
+
+fn ips_hmac_init ctx edit ulong 40 key view uchar 32 to void
+  ipad = new uchar 64 0
+  for i ulong 64
+    b = uchar 0
+    if lt i ulong 32
+      b = get key i
+    end
+    put ipad i xor b uchar 54
+  end
+  sha256_init ctx
+  sha256_update ctx ipad
+  ips_zero ipad ulong 64
+end
+
+fn ips_hmac_final ctx edit ulong 40 key view uchar 32 tag edit uchar 32 to void
+  inner = new uchar 32 0
+  opad = new uchar 64 0
+  octx = new ulong 40 0
+  sha256_final ctx inner
+  for i ulong 64
+    b = uchar 0
+    if lt i ulong 32
+      b = get key i
+    end
+    put opad i xor b uchar 92
+  end
+  sha256_init octx
+  sha256_update octx opad
+  sha256_update octx inner
+  sha256_final octx tag
+  ips_zero inner ulong 32
+  ips_zero opad ulong 64
+  ips_zero_u64 octx
+end
+
+fn ips_ctr_ks kenc view uchar 32 hdr view uchar 40 ctr ulong ks edit uchar 32 to void
+  blk = new uchar 56 0
+  for i ulong 32
+    put blk i get kenc i
+  end
+  for i ulong 16
+    put blk add ulong 32 i get hdr add ulong 16 i
+  end
+  ips_put_u64_le blk ulong 48 ctr
+  dl = sha2_digest ulong 256 blk ks
+  ips_zero blk ulong 56
+end
+
+fn ips_xor_blk buf edit uchar 16384 off ulong take ulong ks view uchar 32 to void
+  for j ulong take bound 32
+    idx = add off j
+    put buf idx xor get buf idx get ks j
+  end
+end
+
+fn ips_xor_chunk buf edit uchar 16384 n ulong kenc view uchar 32 hdr view uchar 40 st edit ulong 1 to void
+  ks = new uchar 32 0
+  off = ulong 0
+  ctr = get st 0
+  while lt off n bound 1024
+    ips_ctr_ks kenc hdr ctr ks
+    ctr = add ctr ulong 1
+    take = sub n off
+    if gt take ulong 32
+      take = ulong 32
+    end
+    ips_xor_blk buf off take ks
+    off = add off take
+  end
+  put st 0 ctr
+  ips_zero ks ulong 32
+end
+
+note -------- Command 1: policy / we-the-users --------
+
+fn ips_cmd_policy to int
+  ips_out ips_t_pol1
+  ips_out ips_t_pol2
+  ips_out ips_t_pol3
+  ret IPS_RC_OK
+end
+
+note -------- Command 2: keygen & key file loader --------
+
+fn ips_put_hex32 dst edit uchar 192 pos ulong src view uchar 32 to ulong
+  p = pos
+  for i ulong 32
+    b = get src i
+    put dst p ips_hex_ch shr b uchar 4
+    put dst add p ulong 1 ips_hex_ch b
+    p = add p ulong 2
+  end
+  ret p
+end
+
+fn ips_fmt_key_file seed view uchar 32 pk view uchar 32 dst edit uchar 192 to ulong
+  pos = ulong 0
+  hlen = len ips_t_key_hdr
+  for i ulong hlen bound 32
+    put dst pos get ips_t_key_hdr i
+    pos = add pos ulong 1
+  end
+  pos = ips_put_hex32 dst pos seed
+  mlen = len ips_t_key_mid
+  for i ulong mlen bound 32
+    put dst pos get ips_t_key_mid i
+    pos = add pos ulong 1
+  end
+  pos = ips_put_hex32 dst pos pk
+  put dst pos uchar 10
+  ret add pos ulong 1
+end
+
+fn ips_cmd_keygen argc ulong to int
+  if ne argc ulong 4
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_arg ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g2 ulong 3 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  seed = new uchar 32 0
+  pk = new uchar 32 0
+  kf = new uchar 192 0
+  is_rnd = ips_arg_is ips_t_kw_rnd
+  if not is_rnd
+    is_rnd = ips_arg_is ips_t_kw_rnd2
+  end
+  if is_rnd
+    if ne random seed ulong 0 ulong 32 int 0 long 32
+      ips_err ips_m_err_rng
+      ret IPS_RC_USAGE
+    end
+  else
+    if not ips_parse_hex32_garg seed
+      ips_err ips_m_err_hex
+      ret IPS_RC_USAGE
+    end
+  end
+  ues_pubkey seed pk
+  klen = ips_fmt_key_file seed pk kf
+  ok = ips_atomic_write_g2 part kf 0 klen klen IPS_MODE_600
+  ips_zero seed ulong 32
+  ips_zero kf ulong 192
+  if not ok
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  ips_out ips_m_kg_ok
+  ips_out_hex int 1 pk ulong 32
+  ips_out ips_m_kg_out
+  ips_out_g2
+  ips_out ips_t_nl
+  ret IPS_RC_OK
+end
+
+fn ips_read_key_buf_g2 buf edit uchar 256 to ulong
+  plen = get ips_g_lens 2
+  if eq plen ulong 0
+    ret ulong 0
+  end
+  fd = fopen ips_g_p2 ulong 0 plen IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret ulong 0
+  end
+  tot = ulong 0
+  while lt tot ulong 255 bound 256
+    k = read int fd buf tot sub ulong 255 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  ret tot
+end
+
+fn ips_parse_key_buf buf view uchar 256 tot ulong seed edit uchar 32 pk edit uchar 32 to bool
+  hlen = len ips_t_key_hdr
+  mlen = len ips_t_key_mid
+  if lt tot add add hlen ulong 64 add mlen ulong 64
+    ret false
+  end
+  if not ips_eq_slice part buf 0 hlen hlen ips_t_key_hdr
+    ret false
+  end
+  if not ips_parse_hex32 part buf hlen ulong 64 ulong 64 seed
+    ret false
+  end
+  moff = add hlen ulong 64
+  if not ips_eq_slice part buf moff mlen mlen ips_t_key_mid
+    ret false
+  end
+  pk_file = new uchar 32 0
+  if not ips_parse_hex32 part buf add moff mlen ulong 64 ulong 64 pk_file
+    ret false
+  end
+  ues_pubkey seed pk
+  ret ips_ct_eq32 pk pk_file
+end
+
+fn ips_load_key_g2 seed edit uchar 32 pk edit uchar 32 to bool
+  buf = new uchar 256 0
+  tot = ips_read_key_buf_g2 buf
+  if eq tot ulong 0
+    ret false
+  end
+  ok = ips_parse_key_buf buf tot seed pk
+  ips_zero buf ulong 256
+  ret ok
+end
+
+note -------- Command 2b: seal (OMIP01 capsule) --------
+
+fn ips_set_def_meta to void
+  ll = len ips_t_def_lic
+  for i ulong ll bound 80
+    put ips_g_lic i get ips_t_def_lic i
+  end
+  put ips_g_lens 4 ll
+  ol = len ips_t_def_own
+  for i ulong ol bound 80
+    put ips_g_own i get ips_t_def_own i
+  end
+  put ips_g_lens 5 ol
+end
+
+fn ips_copy_opt_lic idx ulong argc ulong to bool
+  if ge add idx ulong 1 argc
+    ret false
+  end
+  n = ips_load_arg add idx ulong 1
+  if le n long 0
+    ret false
+  end
+  if gt ulong n ulong 80
+    ret false
+  end
+  if not ips_no_ctrl_garg ulong n
+    ret false
+  end
+  for i ulong ulong n bound 80
+    put ips_g_lic i get ips_g_arg i
+  end
+  put ips_g_lens 4 ulong n
+  ret true
+end
+
+fn ips_copy_opt_own idx ulong argc ulong to bool
+  if ge add idx ulong 1 argc
+    ret false
+  end
+  n = ips_load_arg add idx ulong 1
+  if lt n long 0
+    ret false
+  end
+  if gt ulong n ulong 80
+    ret false
+  end
+  if not ips_no_ctrl_garg ulong n
+    ret false
+  end
+  for i ulong ulong n bound 80
+    put ips_g_own i get ips_g_arg i
+  end
+  put ips_g_lens 5 ulong n
+  ret true
+end
+
+fn ips_parse_seal_opts argc ulong to bool
+  idx = ulong 5
+  while lt idx argc bound 16
+    if le ips_load_arg idx long 0
+      ret false
+    end
+    if ips_arg_is ips_t_fl_lic
+      if not ips_copy_opt_lic idx argc
+        ret false
+      end
+      idx = add idx ulong 2
+    else
+      if ips_arg_is ips_t_fl_own
+        if not ips_copy_opt_own idx argc
+          ret false
+        end
+        idx = add idx ulong 2
+      else
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn ips_fill_cap_hdr cap edit uchar 320 dig view uchar 32 flen ulong epoch ulong pk view uchar 32 to void
+  for i ulong 6
+    put cap i get ips_t_cap_mag i
+  end
+  ips_put_u16_le cap ulong 6 ulong 1
+  for i ulong 32
+    put cap add ulong 8 i get dig i
+  end
+  ips_put_u64_le cap ulong 40 flen
+  ips_put_u64_le cap ulong 48 epoch
+  for i ulong 32
+    put cap add ulong 56 i get pk i
+  end
+  ll = get ips_g_lens 4
+  ol = get ips_g_lens 5
+  ips_put_u16_le cap ulong 88 ll
+  ips_put_u16_le cap ulong 90 ol
+  for i ulong ll bound 80
+    put cap add ulong 92 i get ips_g_lic i
+  end
+  for i ulong ol bound 80
+    put cap add ulong 172 i get ips_g_own i
+  end
+end
+
+fn ips_sign_cap cap edit uchar 320 seed view uchar 32 to void
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong IPS_CAP_BODY
+    put msg i get cap i
+  end
+  ues_sign seed msg IPS_CAP_BODY sig
+  for i ulong 64
+    put cap add ulong 256 i get sig i
+  end
+end
+
+fn ips_write_g3_raw buf view uchar * n ulong to bool
+  plen = get ips_g_lens 3
+  if eq plen ulong 0
+    ret false
+  end
+  for i ulong plen bound 1024
+    put ips_g_p2 i get ips_g_p3 i
+  end
+  put ips_g_lens 2 plen
+  ret ips_atomic_write_g2 buf n IPS_MODE_644
+end
+
+fn ips_print_cap_meta pfx view uchar * cap view uchar * to void
+  ll = ips_get_u16_le cap ulong 88
+  ol = ips_get_u16_le cap ulong 90
+  ips_out pfx
+  ips_out_u64 int 1 ips_get_u64_le cap ulong 40
+  ips_out ips_m_sha
+  ips_out_hex int 1 part cap ulong 8 ulong 32 ulong 32
+  ips_out ips_m_ep
+  ips_out_u64 int 1 ips_get_u64_le cap ulong 48
+  ips_out ips_m_pk
+  ips_out_hex int 1 part cap ulong 56 ulong 32 ulong 32
+  ips_out ips_m_lic
+  ips_out_part part cap ulong 92 ll ll
+  ips_out ips_m_own
+  ips_out_part part cap ulong 172 ol ol
+end
+
+fn ips_now_epoch to ulong
+  ns = realns
+  if gt ns long 0
+    ret div ulong ns ulong 1000000000
+  end
+  ret ulong 0
+end
+
+fn ips_cmd_seal argc ulong to int
+  if lt argc ulong 5
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g2 ulong 3 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g3 ulong 4 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  ips_set_def_meta
+  if not ips_parse_seal_opts argc
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  seed = new uchar 32 0
+  pk = new uchar 32 0
+  dig = new uchar 32 0
+  flen_a = new ulong 1 0
+  cap = new uchar 320 0
+  if not ips_load_key_g2 seed pk
+    ips_zero seed ulong 32
+    ips_err ips_m_err_key
+    ret IPS_RC_USAGE
+  end
+  if not ips_hash_file_g1 dig flen_a
+    ips_zero seed ulong 32
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  ips_fill_cap_hdr cap dig get flen_a 0 ips_now_epoch pk
+  ips_sign_cap cap seed
+  ips_zero seed ulong 32
+  if not ips_write_g3_raw cap IPS_CAP_LEN
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  ips_print_cap_meta ips_m_sl_ok cap
+  ips_out ips_m_kg_out
+  ips_out_g3
+  ips_out ips_t_nl
+  ret IPS_RC_OK
+end
+
+note -------- Command 3: verify (OMIP01 capsule) --------
+
+fn ips_vfy_fail rc int rsn view uchar * to int
+  ips_err ips_m_vf_fl
+  ips_out_u64 int 2 ulong rc
+  ips_err ips_m_rsn
+  ips_err rsn
+  ret rc
+end
+
+fn ips_check_cap_pad cap view uchar 320 ll ulong ol ulong to bool
+  for i ulong sub ulong 80 ll bound 80
+    if ne get cap add add ulong 92 ll i uchar 0
+      ret false
+    end
+  end
+  for i ulong sub ulong 80 ol bound 80
+    if ne get cap add add ulong 172 ol i uchar 0
+      ret false
+    end
+  end
+  for i ulong 4
+    if ne get cap add ulong 252 i uchar 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_check_cap_hdr cap view uchar 320 to bool
+  for i ulong 6
+    if ne get cap i get ips_t_cap_mag i
+      ret false
+    end
+  end
+  if ne ips_get_u16_le cap ulong 6 ulong 1
+    ret false
+  end
+  ll = ips_get_u16_le cap ulong 88
+  ol = ips_get_u16_le cap ulong 90
+  if eq ll ulong 0
+    ret false
+  end
+  if gt ll ulong 80
+    ret false
+  end
+  if gt ol ulong 80
+    ret false
+  end
+  if not ips_no_ctrl part cap ulong 92 ll ll
+    ret false
+  end
+  if not ips_no_ctrl part cap ulong 172 ol ol
+    ret false
+  end
+  ret ips_check_cap_pad cap ll ol
+end
+
+fn ips_verify_cap_sig cap view uchar 320 to bool
+  pk = new uchar 32 0
+  msg = new uchar 65536 0
+  sig = new uchar 64 0
+  for i ulong 32
+    put pk i get cap add ulong 56 i
+  end
+  for i ulong IPS_CAP_BODY
+    put msg i get cap i
+  end
+  for i ulong 64
+    put sig i get cap add ulong 256 i
+  end
+  ret eq edverify pk msg IPS_CAP_BODY sig ulong 0 ulong 1
+end
+
+fn ips_read_cap_g2 cap edit uchar 320 to bool
+  fd = fopen ips_g_p2 ulong 0 get ips_g_lens 2 IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret false
+  end
+  tmp = new uchar 321 0
+  tot = ulong 0
+  while lt tot ulong 321 bound 322
+    k = read int fd tmp tot sub ulong 321 tot
+    if le k long 0
+      break
+    end
+    tot = add tot ulong k
+  end
+  cl = fclose int fd
+  if ne tot IPS_CAP_LEN
+    ret false
+  end
+  for i ulong IPS_CAP_LEN
+    put cap i get tmp i
+  end
+  ret true
+end
+
+fn ips_cmd_verify argc ulong to int
+  if ne argc ulong 4
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g2 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 3 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  cap = new uchar 320 0
+  dig = new uchar 32 0
+  flen_a = new ulong 1 0
+  if not ips_read_cap_g2 cap
+    ret ips_vfy_fail IPS_RC_BAD_FMT ips_m_r_sz
+  end
+  if not ips_check_cap_hdr cap
+    ret ips_vfy_fail IPS_RC_BAD_FMT ips_m_r_hd
+  end
+  if not ips_verify_cap_sig cap
+    ret ips_vfy_fail IPS_RC_SIG_BAD ips_m_r_sg
+  end
+  if not ips_hash_file_g1 dig flen_a
+    ret ips_vfy_fail IPS_RC_USAGE ips_m_r_io
+  end
+  if ne get flen_a 0 ips_get_u64_le cap ulong 40
+    ret ips_vfy_fail IPS_RC_HASH_MIS ips_m_r_hm
+  end
+  if not ips_ct_eq32 dig part cap ulong 8 ulong 32
+    ret ips_vfy_fail IPS_RC_HASH_MIS ips_m_r_hm
+  end
+  ips_print_cap_meta ips_m_vf_ok cap
+  ips_out ips_t_nl
+  ret IPS_RC_OK
+end
+
+note -------- Command 4: encrypt & decrypt (OMIP-ENC1: SHA-256-CTR + Encrypt-then-MAC HMAC-SHA256) --------
+
+fn ips_enc_loop ifd int ofd int kenc view uchar 32 hdr view uchar 40 mctx edit ulong 40 to bool
+  buf = new uchar 16384 0
+  st = new ulong 1 0
+  want = ips_get_u64_le hdr ulong 32
+  done = ulong 0
+  while lt done want bound 1048576
+    need = sub want done
+    if gt need IPS_CHUNK
+      need = IPS_CHUNK
+    end
+    k = read ifd buf ulong 0 need
+    if le k long 0
+      ips_zero buf IPS_CHUNK
+      ret false
+    end
+    ips_xor_chunk buf ulong k kenc hdr st
+    sha256_update mctx part buf ulong 0 ulong k
+    if lt ips_wfd ofd part buf ulong 0 ulong k ulong k long 0
+      ips_zero buf IPS_CHUNK
+      ret false
+    end
+    done = add done ulong k
+  end
+  ips_zero buf IPS_CHUNK
+  ret true
+end
+
+fn ips_enc_stream ifd int ofd int kenc view uchar 32 kmac view uchar 32 hdr view uchar 40 to bool
+  mctx = new ulong 40 0
+  tag = new uchar 32 0
+  ips_hmac_init mctx kmac
+  sha256_update mctx hdr
+  if lt ips_wfd ofd hdr IPS_ENC_HDR long 0
+    ips_zero_u64 mctx
+    ret false
+  end
+  if not ips_enc_loop ifd ofd kenc hdr mctx
+    ips_zero_u64 mctx
+    ret false
+  end
+  ips_hmac_final mctx kmac tag
+  ok = ge ips_wfd ofd tag ulong 32 long 0
+  ips_zero tag ulong 32
+  ips_zero_u64 mctx
+  ret ok
+end
+
+fn ips_enc_prep_hdr hdr edit uchar 40 flen ulong to bool
+  for i ulong 9
+    put hdr i get ips_t_enc_mag i
+  end
+  put hdr 9 uchar 1
+  if ne random hdr ulong 16 ulong 16 int 0 long 16
+    ret false
+  end
+  ips_put_u64_le hdr ulong 32 flen
+  ret true
+end
+
+fn ips_enc_run_files kenc view uchar 32 kmac view uchar 32 hdr view uchar 40 to bool
+  ifd = fopen ips_g_p1 ulong 0 get ips_g_lens 1 IPS_O_RDONLY int 0
+  if lt ifd long 0
+    ret false
+  end
+  ofd = fopen ips_g_p2 ulong 0 get ips_g_lens 2 IPS_O_WR_NEW IPS_MODE_600
+  if lt ofd long 0
+    c1 = fclose int ifd
+    ret false
+  end
+  ok = ips_enc_stream int ifd int ofd kenc kmac hdr
+  fs = fsync int ofd
+  c1 = fclose int ifd
+  c2 = fclose int ofd
+  if not ok
+    u = unlink ips_g_p2 ulong 0 get ips_g_lens 2
+    ret false
+  end
+  if lt fs long 0
+    u = unlink ips_g_p2 ulong 0 get ips_g_lens 2
+    ret false
+  end
+  ret true
+end
+
+fn ips_cmd_encrypt argc ulong to int
+  if ne argc ulong 5
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_arg ulong 3 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g2 ulong 4 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  km = new uchar 32 0
+  kenc = new uchar 32 0
+  kmac = new uchar 32 0
+  hdr = new uchar 40 0
+  flen_a = new ulong 1 0
+  if not ips_parse_hex32_garg km
+    ips_err ips_m_err_hex
+    ret IPS_RC_USAGE
+  end
+  if not ips_count_file_g1 flen_a
+    ips_zero km ulong 32
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  if not ips_enc_prep_hdr hdr get flen_a 0
+    ips_zero km ulong 32
+    ips_err ips_m_err_rng
+    ret IPS_RC_USAGE
+  end
+  ips_kdf_one ips_t_dom_enc km kenc
+  ips_kdf_one ips_t_dom_mac km kmac
+  ips_zero km ulong 32
+  ok = ips_enc_run_files kenc kmac hdr
+  ips_zero kenc ulong 32
+  ips_zero kmac ulong 32
+  if not ok
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  ips_out ips_m_en_ok
+  ips_out_u64 int 1 get flen_a 0
+  ips_out ips_m_kg_out
+  ips_out_g2
+  ips_out ips_t_nl
+  ret IPS_RC_OK
+end
+
+fn ips_read_exact fd int dst edit uchar * n ulong to bool
+  got = ulong 0
+  while lt got n bound 1024
+    k = read fd dst got sub n got
+    if le k long 0
+      ret false
+    end
+    got = add got ulong k
+  end
+  ret true
+end
+
+fn ips_check_enc_hdr hdr view uchar 40 to bool
+  for i ulong 9
+    if ne get hdr i get ips_t_enc_mag i
+      ret false
+    end
+  end
+  if ne get hdr 9 uchar 1
+    ret false
+  end
+  for i ulong 6
+    if ne get hdr add ulong 10 i uchar 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_dec_feed_mac fd int want ulong mctx edit ulong 40 to bool
+  buf = new uchar 16384 0
+  done = ulong 0
+  while lt done want bound 1048576
+    need = sub want done
+    if gt need IPS_CHUNK
+      need = IPS_CHUNK
+    end
+    k = read fd buf ulong 0 need
+    if le k long 0
+      ips_zero buf IPS_CHUNK
+      ret false
+    end
+    sha256_update mctx part buf ulong 0 ulong k
+    done = add done ulong k
+  end
+  ips_zero buf IPS_CHUNK
+  ret true
+end
+
+fn ips_dec_read_tail fd int ftag edit uchar 32 to bool
+  extra = new uchar 1 0
+  if not ips_read_exact fd ftag ulong 32
+    ret false
+  end
+  ret eq read fd extra ulong 0 ulong 1 long 0
+end
+
+note Pass 1 of decrypt: verify header + HMAC-SHA256 over full ciphertext BEFORE opening outfile.
+fn ips_dec_verify_g1 kmac view uchar 32 hdr edit uchar 40 to int
+  fd = fopen ips_g_p1 ulong 0 get ips_g_lens 1 IPS_O_RDONLY int 0
+  if lt fd long 0
+    ret IPS_RC_ENC_BAD
+  end
+  mctx = new ulong 40 0
+  ftag = new uchar 32 0
+  ctag = new uchar 32 0
+  ok = ips_read_exact int fd hdr IPS_ENC_HDR
+  if ok
+    ok = ips_check_enc_hdr hdr
+  end
+  if ok
+    ips_hmac_init mctx kmac
+    sha256_update mctx hdr
+    ok = ips_dec_feed_mac int fd ips_get_u64_le hdr ulong 32 mctx
+  end
+  if ok
+    ok = ips_dec_read_tail int fd ftag
+  end
+  cl = fclose int fd
+  if not ok
+    ips_zero_u64 mctx
+    ret IPS_RC_ENC_BAD
+  end
+  ips_hmac_final mctx kmac ctag
+  ips_zero_u64 mctx
+  ok = ips_ct_eq32 ftag ctag
+  ips_zero ftag ulong 32
+  ips_zero ctag ulong 32
+  if not ok
+    ret IPS_RC_ENC_BAD
+  end
+  ret IPS_RC_OK
+end
+
+fn ips_dec_copy_loop ifd int ofd int kenc view uchar 32 hdr view uchar 40 to bool
+  buf = new uchar 16384 0
+  st = new ulong 1 0
+  want = ips_get_u64_le hdr ulong 32
+  done = ulong 0
+  while lt done want bound 1048576
+    need = sub want done
+    if gt need IPS_CHUNK
+      need = IPS_CHUNK
+    end
+    k = read ifd buf ulong 0 need
+    if le k long 0
+      ips_zero buf IPS_CHUNK
+      ret false
+    end
+    ips_xor_chunk buf ulong k kenc hdr st
+    if lt ips_wfd ofd part buf ulong 0 ulong k ulong k long 0
+      ips_zero buf IPS_CHUNK
+      ret false
+    end
+    done = add done ulong k
+  end
+  ips_zero buf IPS_CHUNK
+  ret true
+end
+
+note Pass 2 of decrypt: MAC already verified, now stream plaintext to outfile.
+fn ips_dec_write_g2 kenc view uchar 32 hdr view uchar 40 to bool
+  ifd = fopen ips_g_p1 ulong 0 get ips_g_lens 1 IPS_O_RDONLY int 0
+  if lt ifd long 0
+    ret false
+  end
+  skip = new uchar 40 0
+  if not ips_read_exact int ifd skip IPS_ENC_HDR
+    c1 = fclose int ifd
+    ret false
+  end
+  ofd = fopen ips_g_p2 ulong 0 get ips_g_lens 2 IPS_O_WR_NEW IPS_MODE_600
+  if lt ofd long 0
+    c1 = fclose int ifd
+    ret false
+  end
+  ok = ips_dec_copy_loop int ifd int ofd kenc hdr
+  fs = fsync int ofd
+  c1 = fclose int ifd
+  c2 = fclose int ofd
+  if not ok
+    u = unlink ips_g_p2 ulong 0 get ips_g_lens 2
+    ret false
+  end
+  if lt fs long 0
+    u = unlink ips_g_p2 ulong 0 get ips_g_lens 2
+    ret false
+  end
+  ret true
+end
+
+fn ips_cmd_decrypt argc ulong to int
+  if ne argc ulong 5
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_arg ulong 3 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g2 ulong 4 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  km = new uchar 32 0
+  kenc = new uchar 32 0
+  kmac = new uchar 32 0
+  hdr = new uchar 40 0
+  if not ips_parse_hex32_garg km
+    ips_err ips_m_err_hex
+    ret IPS_RC_USAGE
+  end
+  ips_kdf_one ips_t_dom_enc km kenc
+  ips_kdf_one ips_t_dom_mac km kmac
+  ips_zero km ulong 32
+  vrc = ips_dec_verify_g1 kmac hdr
+  ips_zero kmac ulong 32
+  if ne vrc IPS_RC_OK
+    ips_zero kenc ulong 32
+    ips_err ips_m_dc_fl
+    ips_err ips_m_r_mc
+    ret IPS_RC_ENC_BAD
+  end
+  ok = ips_dec_write_g2 kenc hdr
+  ips_zero kenc ulong 32
+  if not ok
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  ips_out ips_m_dc_ok
+  ips_out_u64 int 1 ips_get_u64_le hdr ulong 32
+  ips_out ips_m_kg_out
+  ips_out_g2
+  ips_out ips_t_nl
+  ret IPS_RC_OK
+end
+
+note -------- Command 5: init-tdm <dir> [--force] --------
+
+fn ips_has_dotdot_g1 to bool
+  n = get ips_g_lens 1
+  for i ulong n bound 1024
+    c = get ips_g_p1 i
+    if eq c uchar 0
+      ret true
+    end
+    if eq c uchar 46
+      if lt add i ulong 1 n
+        if eq get ips_g_p1 add i ulong 1 uchar 46
+          at_start = eq i ulong 0
+          if not at_start
+            if eq get ips_g_p1 sub i ulong 1 uchar 47
+              at_start = true
+            end
+          end
+          at_end = eq add i ulong 2 n
+          if not at_end
+            if eq get ips_g_p1 add i ulong 2 uchar 47
+              at_end = true
+            end
+          end
+          if at_start
+            if at_end
+              ret true
+            end
+          end
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn ips_strip_slash_g1 to void
+  n = get ips_g_lens 1
+  while gt n ulong 1 bound 1024
+    if ne get ips_g_p1 sub n ulong 1 uchar 47
+      break
+    end
+    n = sub n ulong 1
+  end
+  put ips_g_lens 1 n
+end
+
+fn ips_tdm_any_exists to bool
+  if ips_join_g1_to_g2 ips_t_tdm_rob
+    if ips_file_exists_g2
+      ret true
+    end
+  end
+  if ips_join_g1_to_g2 ips_t_tdm_jsn
+    if ips_file_exists_g2
+      ret true
+    end
+  end
+  if ips_join_g1_to_g2 ips_t_tdm_lic
+    if ips_file_exists_g2
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ips_tdm_write_one sfx view uchar * body view uchar * to bool
+  if not ips_join_g1_to_g2 sfx
+    ret false
+  end
+  ret ips_atomic_write_g2 body len body IPS_MODE_644
+end
+
+fn ips_cmd_init_tdm argc ulong to int
+  if lt argc ulong 3
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if gt argc ulong 4
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if gt get ips_g_lens 1 ulong 900
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  force = false
+  if eq argc ulong 4
+    if le ips_load_arg ulong 3 long 0
+      ips_err ips_m_err_arg
+      ret IPS_RC_USAGE
+    end
+    if not ips_arg_is ips_t_fl_frc
+      ips_err ips_m_err_arg
+      ret IPS_RC_USAGE
+    end
+    force = true
+  end
+  if ips_has_dotdot_g1
+    ips_err ips_m_td_tr
+    ret IPS_RC_TRAV
+  end
+  ips_strip_slash_g1
+  if not force
+    if ips_tdm_any_exists
+      ips_err ips_m_td_ex
+      ret IPS_RC_EXISTS
+    end
+  end
+  m1 = makedir ips_g_p1 ulong 0 get ips_g_lens 1 IPS_MODE_755
+  if not ips_join_g1_to_g2 ips_t_tdm_wk
+    ips_err ips_m_td_io
+    ret IPS_RC_USAGE
+  end
+  m2 = makedir ips_g_p2 ulong 0 get ips_g_lens 2 IPS_MODE_755
+  if not ips_tdm_write_one ips_t_tdm_rob ips_t_robots
+    ips_err ips_m_td_io
+    ret IPS_RC_USAGE
+  end
+  if not ips_tdm_write_one ips_t_tdm_jsn ips_t_tdmrep
+    ips_err ips_m_td_io
+    ret IPS_RC_USAGE
+  end
+  if not ips_tdm_write_one ips_t_tdm_lic ips_t_ainotice
+    ips_err ips_m_td_io
+    ret IPS_RC_USAGE
+  end
+  ips_out ips_m_td_ok
+  ips_out_g1
+  ips_out ips_m_td_f3
+  ret IPS_RC_OK
+end
+
+note -------- Command 6: audit <file> --------
+
+fn ips_is_alnum c uchar to bool
+  if ge c uchar 48
+    if le c uchar 57
+      ret true
+    end
+  end
+  if ge c uchar 65
+    if le c uchar 90
+      ret true
+    end
+  end
+  if ge c uchar 97
+    if le c uchar 122
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ips_is_tokch c uchar to bool
+  if ips_is_alnum c
+    ret true
+  end
+  if eq c uchar 95
+    ret true
+  end
+  if eq c uchar 45
+    ret true
+  end
+  if eq c uchar 46
+    ret true
+  end
+  ret false
+end
+
+fn ips_is_ws c uchar to bool
+  if eq c uchar 32
+    ret true
+  end
+  if eq c uchar 9
+    ret true
+  end
+  if eq c uchar 13
+    ret true
+  end
+  if eq c uchar 10
+    ret true
+  end
+  ret false
+end
+
+fn ips_line_match_at llen ulong pos ulong pat view uchar * to bool
+  plen = len pat
+  if gt add pos plen llen
+    ret false
+  end
+  for j ulong plen bound 64
+    if ne get ips_g_line add pos j get pat j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_line_has llen ulong pat view uchar * to bool
+  plen = len pat
+  if lt llen plen
+    ret false
+  end
+  lim = add sub llen plen ulong 1
+  for i ulong lim bound 8192
+    if ips_line_match_at llen i pat
+      ret true
+    end
+  end
+  ret false
+end
+
+fn ips_tok_tail_ok base ulong min_tail ulong to bool
+  for k ulong min_tail bound 32
+    if not ips_is_tokch get ips_g_line add base k
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_line_has_pref_tok llen ulong pat view uchar * min_tail ulong to bool
+  plen = len pat
+  if lt llen add plen min_tail
+    ret false
+  end
+  lim = add sub llen add plen min_tail ulong 1
+  for i ulong lim bound 8192
+    wb = true
+    if gt i ulong 0
+      if ips_is_alnum get ips_g_line sub i ulong 1
+        wb = false
+      end
+    end
+    if wb
+      if ips_line_match_at llen i pat
+        if ips_tok_tail_ok add i plen min_tail
+          ret true
+        end
+      end
+    end
+  end
+  ret false
+end
+
+fn ips_bearer_tail_ok base ulong to bool
+  for k ulong 8
+    c = get ips_g_line add base k
+    if ips_is_ws c
+      ret false
+    end
+    if eq c uchar 34
+      ret false
+    end
+    if eq c uchar 39
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ips_line_has_bearer llen ulong to bool
+  plen = len ips_p_bear
+  if lt llen add plen ulong 8
+    ret false
+  end
+  lim = add sub llen add plen ulong 8 ulong 1
+  for i ulong lim bound 8192
+    if ips_line_match_at llen i ips_p_bear
+      if ips_bearer_tail_ok add i plen
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ips_line_has_path llen ulong pat view uchar * to bool
+  plen = len pat
+  if lt llen add plen ulong 1
+    ret false
+  end
+  lim = sub llen plen
+  for i ulong lim bound 8192
+    if ips_line_match_at llen i pat
+      if ips_is_tokch get ips_g_line add i plen
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ips_report_finding lno ulong cat view uchar * rule view uchar * to ulong
+  ips_out ips_m_fnd1
+  ips_out_u64 int 1 lno
+  ips_out ips_m_fnd2
+  ips_out cat
+  ips_out ips_m_fnd3
+  ips_out rule
+  ips_out ips_t_nl
+  ret ulong 1
+end
+
+fn ips_audit_line_pk lno ulong llen ulong to ulong
+  hit = false
+  if ips_line_has llen ips_p_pk1
+    hit = true
+  end
+  if ips_line_has llen ips_p_pk2
+    hit = true
+  end
+  if ips_line_has llen ips_p_pk3
+    hit = true
+  end
+  if ips_line_has llen ips_p_pk4
+    hit = true
+  end
+  if hit
+    ret ips_report_finding lno ips_m_c_pk ips_m_r_pk
+  end
+  ret ulong 0
+end
+
+fn ips_audit_line_tok lno ulong llen ulong to ulong
+  cnt = ulong 0
+  if ips_line_has_pref_tok llen ips_p_sk ulong 8
+    cnt = add cnt ips_report_finding lno ips_m_c_tk ips_m_r_sk
+  end
+  if ips_line_has_pref_tok llen ips_p_ghp ulong 8
+    cnt = add cnt ips_report_finding lno ips_m_c_tk ips_m_r_ghp
+  end
+  if ips_line_has_pref_tok llen ips_p_ghpat ulong 8
+    cnt = add cnt ips_report_finding lno ips_m_c_tk ips_m_r_ghpat
+  end
+  if ips_line_has_pref_tok llen ips_p_akia ulong 12
+    cnt = add cnt ips_report_finding lno ips_m_c_tk ips_m_r_akia
+  end
+  if ips_line_has_bearer llen
+    cnt = add cnt ips_report_finding lno ips_m_c_tk ips_m_r_bear
+  end
+  ret cnt
+end
+
+fn ips_audit_line_hp_tr lno ulong llen ulong to ulong
+  cnt = ulong 0
+  hp = false
+  if ips_line_has_path llen ips_p_home
+    hp = true
+  end
+  if ips_line_has_path llen ips_p_usrs
+    hp = true
+  end
+  if ips_line_has_path llen ips_p_winu
+    hp = true
+  end
+  if hp
+    cnt = add cnt ips_report_finding lno ips_m_c_hp ips_m_r_hp
+  end
+  tr = false
+  if ips_line_has llen ips_p_tr1
+    tr = true
+  end
+  if ips_line_has llen ips_p_tr2
+    tr = true
+  end
+  if ips_line_has llen ips_p_tr3
+    tr = true
+  end
+  if ips_line_has llen ips_p_tr4
+    tr = true
+  end
+  if ips_line_has llen ips_p_tr5
+    tr = true
+  end
+  if ips_line_has llen ips_p_tr6
+    tr = true
+  end
+  if tr
+    cnt = add cnt ips_report_finding lno ips_m_c_tr ips_m_r_tr
+  end
+  ret cnt
+end
+
+fn ips_audit_one_line lno ulong llen ulong to ulong
+  c = ips_audit_line_pk lno llen
+  c = add c ips_audit_line_tok lno llen
+  c = add c ips_audit_line_hp_tr lno llen
+  ret c
+end
+
+note ips_g_ast: [0]=llen, [1]=lno, [2]=finds, [3]=has_any
+fn ips_audit_chunk buf view uchar 16384 n ulong to void
+  llen = get ips_g_ast 0
+  lno = get ips_g_ast 1
+  finds = get ips_g_ast 2
+  for i ulong n bound 16384
+    c = get buf i
+    if eq c uchar 10
+      finds = add finds ips_audit_one_line lno llen
+      llen = ulong 0
+      lno = add lno ulong 1
+    else
+      if lt llen IPS_LINE_CAP
+        put ips_g_line llen c
+        llen = add llen ulong 1
+      end
+    end
+  end
+  put ips_g_ast 0 llen
+  put ips_g_ast 1 lno
+  put ips_g_ast 2 finds
+  put ips_g_ast 3 ulong 1
+end
+
+fn ips_audit_finish to int
+  llen = get ips_g_ast 0
+  lno = get ips_g_ast 1
+  finds = get ips_g_ast 2
+  lines_tot = sub lno ulong 1
+  if gt llen ulong 0
+    finds = add finds ips_audit_one_line lno llen
+    lines_tot = lno
+  else
+    if eq get ips_g_ast 3 ulong 0
+      lines_tot = ulong 0
+    end
+  end
+  if eq finds ulong 0
+    ips_out ips_m_au_cl
+    ips_out_g1
+    ips_out ips_m_au_ln
+    ips_out_u64 int 1 lines_tot
+    ips_out ips_m_au_cn
+    ips_out_u64 int 1 finds
+    ips_out ips_t_nl
+    ret IPS_RC_OK
+  end
+  ips_out ips_m_au_fd
+  ips_out_g1
+  ips_out ips_m_au_ln
+  ips_out_u64 int 1 lines_tot
+  ips_out ips_m_au_cn
+  ips_out_u64 int 1 finds
+  ips_out ips_t_nl
+  ret IPS_RC_AUDIT_FIND
+end
+
+fn ips_cmd_audit argc ulong to int
+  if ne argc ulong 3
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  if le ips_load_g1 ulong 2 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  fd = fopen ips_g_p1 ulong 0 get ips_g_lens 1 IPS_O_RDONLY int 0
+  if lt fd long 0
+    ips_err ips_m_err_io
+    ret IPS_RC_USAGE
+  end
+  put ips_g_ast 0 ulong 0
+  put ips_g_ast 1 ulong 1
+  put ips_g_ast 2 ulong 0
+  put ips_g_ast 3 ulong 0
+  buf = new uchar 16384 0
+  while true bound 1048576
+    k = read int fd buf ulong 0 IPS_CHUNK
+    if le k long 0
+      break
+    end
+    ips_audit_chunk buf ulong k
+  end
+  cl = fclose int fd
+  ret ips_audit_finish
+end
+
+note -------- CLI Entrypoint --------
+
+fn ips_dispatch argc ulong to int
+  if ips_arg_is ips_t_cmd_help
+    ips_out ips_t_usage
+    ret IPS_RC_OK
+  end
+  if ips_arg_is ips_t_cmd_h1
+    ips_out ips_t_usage
+    ret IPS_RC_OK
+  end
+  if ips_arg_is ips_t_cmd_h2
+    ips_out ips_t_usage
+    ret IPS_RC_OK
+  end
+  if ips_arg_is ips_t_cmd_pol
+    ret ips_cmd_policy
+  end
+  if ips_arg_is ips_t_cmd_wtu
+    ret ips_cmd_policy
+  end
+  if ips_arg_is ips_t_cmd_kg
+    ret ips_cmd_keygen argc
+  end
+  if ips_arg_is ips_t_cmd_seal
+    ret ips_cmd_seal argc
+  end
+  if ips_arg_is ips_t_cmd_vfy
+    ret ips_cmd_verify argc
+  end
+  if ips_arg_is ips_t_cmd_enc
+    ret ips_cmd_encrypt argc
+  end
+  if ips_arg_is ips_t_cmd_dec
+    ret ips_cmd_decrypt argc
+  end
+  if ips_arg_is ips_t_cmd_tdm
+    ret ips_cmd_init_tdm argc
+  end
+  if ips_arg_is ips_t_cmd_aud
+    ret ips_cmd_audit argc
+  end
+  ips_err ips_m_err_arg
+  ips_err ips_t_usage
+  ret IPS_RC_USAGE
+end
+
+fn main to int
+  ac_s = argcnt
+  if le ac_s long 1
+    a0 = ips_load_arg ulong 0
+    if gt a0 long 0
+      if ips_ends_with_garg ips_t_cmd_wtu
+        ret ips_cmd_policy
+      end
+    end
+    ips_out ips_t_usage
+    ret IPS_RC_OK
+  end
+  a1 = ips_load_arg ulong 1
+  if le a1 long 0
+    ips_err ips_m_err_arg
+    ret IPS_RC_USAGE
+  end
+  ret ips_dispatch ulong ac_s
+end

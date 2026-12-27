@@ -1,0 +1,2616 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note apps/omega-zk/goldilocks_stark.om
+note Wave 6: Pure Seeded-OM-2 Goldilocks F_{p^2} Fiat-Shamir STARK / FRI (128-bit security)
+note Prover, Fail-Closed Standalone Verifier & Inspector (OMZK01 v2).
+note
+note Compose after:
+note   si/directives/om2.om seed/ng/sha256.om apps/omega-zk/goldilocks_stark.om
+note
+note Standalone Pure Omega, zero floats, zero GPU device writes.
+
+note ==== Section 1: Constants, Exit Codes & Wire Layout ====
+
+const GL_P ulong 0xffffffff00000001
+const GL_EPS ulong 0xffffffff
+const FP2_W ulong 7
+
+const ZK_N ulong 32
+const ZK_LOG_N ulong 5
+const ZK_D ulong 256
+const ZK_LOG_D ulong 8
+const ZK_ROUNDS ulong 6
+const ZK_FINAL_N ulong 4
+const ZK_EXT_DEG ulong 2
+const ZK_POW_BITS ulong 20
+const ZK_Q_DEF ulong 36
+const ZK_Q_J120 ulong 67
+
+const ZK_COSET_S ulong 7
+const ZK_W256 ulong 13797081185216407910
+const ZK_INV_W256 ulong 2117504431143841456
+const ZK_G32 ulong 70368744161280
+const ZK_INV2 ulong 9223372034707292161
+const ZK_INV32 ulong 17870283317245378561
+const ZK_INV256 ulong 18374686475393433601
+const ZK_INV_S ulong 2635249152773512046
+
+const ZK_HDR_BYTES ulong 600
+const ZK_Q_BYTES ulong 2848
+const ZK_PROOF_DEF ulong 103128
+const ZK_PROOF_J120 ulong 191416
+const ZK_BUF_CAP ulong 262144
+
+const ZK_OK int 0
+const ZK_ERR_IO int 1
+const ZK_ERR_FORMAT int 60
+const ZK_ERR_NONCANON int 61
+const ZK_ERR_STMT int 62
+const ZK_ERR_OOD int 63
+const ZK_ERR_MERKLE int 64
+const ZK_ERR_FRI int 65
+const ZK_ERR_PROVE int 66
+const ZK_ERR_WEAK_PARAM int 76
+const ZK_ERR_POW_FAIL int 77
+const ZK_ERR_TRANSCRIPT_TAMPER int 77
+
+const RSN_IO ulong 1
+const RSN_FORMAT ulong 2
+const RSN_NONCANON ulong 3
+const RSN_STMT ulong 4
+const RSN_OOD ulong 5
+const RSN_MERKLE ulong 6
+const RSN_FRI ulong 7
+const RSN_PROVE ulong 8
+const RSN_WEAK_PARAM ulong 9
+const RSN_POW_FAIL ulong 10
+const RSN_TRANSCRIPT_TAMPER ulong 11
+
+const FS_TAG_DOMAIN ulong 0
+const FS_TAG_PUBLIC ulong 1
+const FS_TAG_TR_ROOT ulong 2
+const FS_TAG_CP_ROOT ulong 3
+const FS_TAG_OOD ulong 4
+const FS_TAG_FRI_BASE ulong 10
+const FS_TAG_FRI_FINAL ulong 20
+const FS_TAG_POW ulong 21
+
+note ==== Section 2: Global Buffers ====
+
+global zk_buf uchar 262144
+global zk_bufl ulong 1
+global zk_dig uchar 32
+global zk_arg uchar 1024
+global zk_path uchar 1024
+global zk_path_l ulong 1
+global zk_parsed_u64 ulong 1
+
+global zk_stmt ulong 6
+global zk_exp_mask ulong 6
+global zk_exp_vals ulong 6
+
+global zk_tr_x ulong 32
+global zk_tr_y ulong 32
+global zk_rc_c ulong 32
+global zk_cx ulong 32
+global zk_cy ulong 32
+global zk_lde_x ulong 256
+global zk_lde_y ulong 256
+global zk_lde_rc ulong 256
+
+global zk_comp0 ulong 256
+global zk_comp1 ulong 256
+global zk_tmp ulong 256
+global zk_tmp1 ulong 256
+global zk_f0_0 ulong 256
+global zk_f0_1 ulong 256
+global zk_fri0 ulong 256
+global zk_fri1 ulong 256
+global zk_fri_nxt0 ulong 128
+global zk_fri_nxt1 ulong 128
+global zk_fri_lay0 ulong 256
+global zk_fri_lay1 ulong 256
+
+global zk_trees uchar 65536
+global zk_roots uchar 224
+global zk_mk_h uchar 32
+global zk_mk_cur uchar 32
+
+global zk_fs_st uchar 32
+global zk_fs_buf uchar 256
+global zk_dom_sep uchar 32
+
+global zk_fp2 ulong 2
+global zk_alpha0 ulong 6
+global zk_alpha1 ulong 6
+global zk_gamma0 ulong 5
+global zk_gamma1 ulong 5
+global zk_beta0 ulong 6
+global zk_beta1 ulong 6
+global zk_hdr_beta0 ulong 6
+global zk_hdr_beta1 ulong 6
+global zk_ood0 ulong 5
+global zk_ood1 ulong 5
+global zk_final0 ulong 4
+global zk_final1 ulong 4
+global zk_zeta0 ulong 1
+global zk_zeta1 ulong 1
+global zk_qidx ulong 67
+
+global zk_ev_z ulong 2
+global zk_ev_x ulong 2
+global zk_ev_y ulong 2
+global zk_ev_xn ulong 2
+global zk_ev_yn ulong 2
+global zk_ev_rc ulong 2
+global zk_ev_d0 ulong 2
+global zk_ev_dl ulong 2
+global zk_ev_dzh ulong 2
+global zk_ev_dz ulong 2
+global zk_ev_dgz ulong 2
+
+global zk_dom_s ulong 6
+global zk_dom_w ulong 6
+global zk_dom_n ulong 6
+global zk_dom_d ulong 6
+global zk_tree_off ulong 7
+
+global zk_cmd ulong 1
+global zk_have_in ulong 1
+global zk_have_out ulong 1
+global zk_req_j120 ulong 1
+global zk_mode_flags ulong 1
+global zk_queries ulong 1
+global zk_ext_deg ulong 1
+global zk_pow_bits ulong 1
+global zk_pow_nonce ulong 1
+global zk_fail_rsn ulong 1
+global zk_time_ms ulong 1
+
+global zk_pow_w uint 64
+global zk_pow_v uint 8
+
+global zk_ver_pos ulong 1
+global zk_ver_y0 ulong 1
+global zk_ver_y1 ulong 1
+global zk_ver_cur ulong 1
+global zk_qleaves ulong 8
+
+text zk_t_magic "OMZK01"
+text zk_t_dom_sep "OMEGA-ZK-STARK-GL64-EXT2-X1"
+text zk_t_fs_seed "OMEGA-ZK-FS-STATE-V2"
+text zk_t_pow_tag "OMEGA-ZK-POW-V2"
+text zk_t_fs_abs "OMZK_FS_ABSORB"
+text zk_t_fs_sqz "OMZK_FS_SQUEEZE"
+text zk_t_fs_stp "OMZK_FS_STEP"
+text zk_t_mk_tr "OMZK_LEAF_TR_V1"
+text zk_t_mk_cp "OMZK_LEAF_CP_V2"
+text zk_t_mk_fr "OMZK_LEAF_FR_V2"
+text zk_t_mk_nd "OMZK_NODE_V1"
+
+text zk_c_selftest "selftest"
+text zk_c_prove "prove"
+text zk_c_verify "verify"
+text zk_c_inspect "inspect"
+text zk_c_help "--help"
+text zk_c_h "-h"
+
+text zk_f_in "--in"
+text zk_f_out "--out"
+text zk_f_x0 "--x0"
+text zk_f_y0 "--y0"
+text zk_f_c0 "--c0"
+text zk_f_del "--delta"
+text zk_f_ox "--out-x"
+text zk_f_oy "--out-y"
+text zk_f_j120 "--johnson-120"
+
+text zk_m_use "usage: goldilocks_stark <selftest|prove|verify|inspect> [flags]\n  selftest                      Verify Goldilocks Fp, Fp2=Fp[x]/(x^2-7), roots & NTT\n  prove   --out FILE [--johnson-120 --x0 N --y0 N --c0 N --delta N]\n  verify  --in FILE  [--johnson-120 --x0 N --y0 N --c0 N --delta N --out-x N --out-y N]\n  inspect --in FILE\n"
+text zk_m_self "GOLDILOCKS-STARK SELFTEST PASS field=Fp2(x^2-7) p=18446744069414584321 ext_deg=2 pow_bits=20 w256=13797081185216407910 g32=70368744161280\n"
+text zk_m_prv1 "GOLDILOCKS-STARK PROVE PASS field=Fp2 ext_deg=2 blowup=8 steps=32 domain=256 queries="
+text zk_m_ver1 "GOLDILOCKS-STARK VERIFY PASS field=Fp2 ext_deg=2 blowup=8 steps=32 domain=256 queries="
+text zk_m_powb " pow_bits=20 conjectured_soundness_bits="
+text zk_m_jbits " proven_johnson_bits="
+text zk_m_j74 "74.0"
+text zk_m_j120 "120.5"
+text zk_m_ox " out_x="
+text zk_m_oy " out_y="
+text zk_m_pnonce " pow_nonce="
+text zk_m_pms " prove_ms="
+text zk_m_vms " verify_ms="
+text zk_m_byt " bytes="
+text zk_m_sha " sha256="
+
+text zk_m_ins1 "GOLDILOCKS-STARK INSPECT PASS version=2 field=Fp2(x^2-7) ext_deg="
+text zk_m_ins1b " steps=32 domain=256 fri_rounds=6 queries="
+text zk_m_ins1c " pow_bits="
+text zk_m_ins1d " mode_flags="
+text zk_m_ins2 "  statement: x0="
+text zk_m_ins3 " y0="
+text zk_m_ins4 " c0="
+text zk_m_ins5 " delta="
+text zk_m_ins6 "  trace_root="
+text zk_m_ins7 "  comp_root="
+text zk_m_ins8 "  fri_final="
+text zk_m_ins9 "  domain_sep="
+text zk_m_ins10 " pow_nonce="
+
+text zk_m_fail "GOLDILOCKS-STARK FAIL code="
+text zk_m_rsn " reason="
+text zk_r_io "IO"
+text zk_r_fmt "FORMAT"
+text zk_r_nc "NONCANON"
+text zk_r_stmt "STMT"
+text zk_r_ood "OOD"
+text zk_r_mk "MERKLE"
+text zk_r_fri "FRI"
+text zk_r_prv "PROVE"
+text zk_r_weak "WEAK_PARAM"
+text zk_r_pow "POW_FAIL"
+text zk_r_tt "TRANSCRIPT_TAMPER"
+text zk_comma ","
+text zk_nl "\n"
+
+note ==== Section 3: Output, Encoding & CLI Helpers ====
+
+fn zk_wrt s view uchar * to void
+  z = write 1 s 0 len s
+end
+
+fn zk_werr s view uchar * to void
+  z = write 2 s 0 len s
+end
+
+fn zk_u64 v ulong to void
+  x = v
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put zk_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      z = write 1 zk_dig p sub 24 p
+      ret
+    end
+  end
+end
+
+fn zk_hex_dig b uchar to void
+  hi = shr b 4
+  lo = and b 15
+  hc = uchar add 48 hi
+  if ge hi 10
+    hc = uchar add 87 hi
+  end
+  lc = uchar add 48 lo
+  if ge lo 10
+    lc = uchar add 87 lo
+  end
+  put zk_dig 0 hc
+  put zk_dig 1 lc
+  z = write 1 zk_dig 0 2
+end
+
+fn zk_hex32_roots idx ulong to void
+  base = mul idx 32
+  for i ulong 32
+    zk_hex_dig get zk_roots add base i
+  end
+end
+
+fn zk_hex32_sh to void
+  for i ulong 32
+    zk_hex_dig get sh_dig i
+  end
+end
+
+fn zk_put_u16 p ulong v ulong to void
+  put zk_buf p uchar and v 255
+  put zk_buf add p 1 uchar and shr v 8 255
+end
+
+fn zk_get_u16 p ulong to ulong
+  b0 = ulong get zk_buf p
+  b1 = ulong get zk_buf add p 1
+  ret or b0 shl b1 8
+end
+
+fn zk_put_u32 p ulong v ulong to void
+  for i ulong 4
+    put zk_buf add p i uchar and shr v mul i 8 255
+  end
+end
+
+fn zk_get_u32 p ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    b = ulong get zk_buf add p i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn zk_put_u64 p ulong v ulong to void
+  for i ulong 8
+    put zk_buf add p i uchar and shr v mul i 8 255
+  end
+end
+
+fn zk_get_u64 p ulong to ulong
+  v = ulong 0
+  for i ulong 8
+    b = ulong get zk_buf add p i
+    v = or v shl b mul i 8
+  end
+  ret v
+end
+
+fn zk_put_u64_sh p ulong v ulong to void
+  for i ulong 8
+    put sh_dat add p i uchar and shr v mul i 8 255
+  end
+end
+
+fn zk_arg_eq idx ulong lit view uchar * to bool
+  rn = argread idx zk_arg 0 1020
+  if ne rn long len lit
+    ret false
+  end
+  for i ulong len lit bound 64
+    if ne get zk_arg i get lit i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn zk_parse_u64 idx ulong to bool
+  rn = argread idx zk_arg 0 64
+  if le rn 0
+    ret false
+  end
+  v = ulong 0
+  for i ulong ulong rn bound 64
+    ch = ulong get zk_arg i
+    if or lt ch 48 gt ch 57
+      ret false
+    end
+    d = sub ch 48
+    lim = div sub 0xffffffffffffffff d 10
+    if gt v lim
+      ret false
+    end
+    v = add mul v 10 d
+  end
+  put zk_parsed_u64 0 v
+  ret true
+end
+
+fn zk_arg_to_path idx ulong to bool
+  rn = argread idx zk_arg 0 1020
+  if le rn 0
+    ret false
+  end
+  u = ulong rn
+  for i ulong u bound 1024
+    put zk_path i get zk_arg i
+  end
+  put zk_path_l 0 u
+  ret true
+end
+
+fn zk_set_fail rsn ulong code int to int
+  put zk_fail_rsn 0 rsn
+  ret code
+end
+
+note ==== Section 4: Goldilocks Fp and Extension Fp2 = Fp[x]/(x^2 - 7) ====
+
+fn gl_is_canon a ulong to bool
+  ret lt a GL_P
+end
+
+fn gl_add a ulong b ulong to ulong
+  py = sub GL_P b
+  if ge a py
+    ret sub a py
+  end
+  ret add a b
+end
+
+fn gl_sub a ulong b ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub GL_P sub b a
+end
+
+fn gl_neg a ulong to ulong
+  if eq a 0
+    ret 0
+  end
+  ret sub GL_P a
+end
+
+fn gl_reduce128 lo ulong hi ulong to ulong
+  h0 = and hi GL_EPS
+  h1 = shr hi 32
+  r1 = lo
+  if ge lo h1
+    r1 = sub lo h1
+    if ge r1 GL_P
+      r1 = sub r1 GL_P
+    end
+  else
+    r1 = sub GL_P sub h1 lo
+  end
+  t2 = mul h0 GL_EPS
+  ret gl_add r1 t2
+end
+
+fn gl_mul a ulong b ulong to ulong
+  p00 = mul and a GL_EPS and b GL_EPS
+  p01 = mul and a GL_EPS shr b 32
+  p10 = mul shr a 32 and b GL_EPS
+  p11 = mul shr a 32 shr b 32
+  t = shr p00 32
+  t = add t and p01 GL_EPS
+  t = add t and p10 GL_EPS
+  lo = or and p00 GL_EPS shl and t GL_EPS 32
+  hi = add p11 shr p01 32
+  hi = add hi shr p10 32
+  hi = add hi shr t 32
+  ret gl_reduce128 lo hi
+end
+
+fn gl_pow base ulong e ulong to ulong
+  res = ulong 1
+  b = base
+  k = e
+  for i ulong 64
+    if eq and k 1 1
+      res = gl_mul res b
+    end
+    b = gl_mul b b
+    k = shr k 1
+    if eq k 0
+      ret res
+    end
+  end
+  ret res
+end
+
+fn gl_inv a ulong to ulong
+  if eq a 0
+    trap 8
+  end
+  ret gl_pow a sub GL_P 2
+end
+
+fn fp2_set r0 ulong r1 ulong to void
+  put zk_fp2 0 r0
+  put zk_fp2 1 r1
+end
+
+fn fp2_add a0 ulong a1 ulong b0 ulong b1 ulong to void
+  fp2_set gl_add a0 b0 gl_add a1 b1
+end
+
+fn fp2_sub a0 ulong a1 ulong b0 ulong b1 ulong to void
+  fp2_set gl_sub a0 b0 gl_sub a1 b1
+end
+
+fn fp2_mul a0 ulong a1 ulong b0 ulong b1 ulong to void
+  t0 = gl_mul a0 b0
+  t1 = gl_mul a1 b1
+  r0 = gl_add t0 gl_mul FP2_W t1
+  u0 = gl_mul a0 b1
+  u1 = gl_mul a1 b0
+  fp2_set r0 gl_add u0 u1
+end
+
+fn fp2_mul_base a0 ulong a1 ulong s ulong to void
+  fp2_set gl_mul a0 s gl_mul a1 s
+end
+
+fn fp2_inv a0 ulong a1 ulong to void
+  a0s = gl_mul a0 a0
+  a1s = gl_mul FP2_W gl_mul a1 a1
+  den = gl_sub a0s a1s
+  if eq den 0
+    trap 8
+  end
+  inv_d = gl_inv den
+  r0 = gl_mul a0 inv_d
+  r1 = gl_mul gl_neg a1 inv_d
+  fp2_set r0 r1
+end
+
+fn fp2_pow a0 ulong a1 ulong e ulong to void
+  r0 = ulong 1
+  r1 = ulong 0
+  b0 = a0
+  b1 = a1
+  k = e
+  for i ulong 64
+    if eq and k 1 1
+      fp2_mul r0 r1 b0 b1
+      r0 = get zk_fp2 0
+      r1 = get zk_fp2 1
+    end
+    fp2_mul b0 b1 b0 b1
+    b0 = get zk_fp2 0
+    b1 = get zk_fp2 1
+    k = shr k 1
+    if eq k 0
+      fp2_set r0 r1
+      ret
+    end
+  end
+  fp2_set r0 r1
+end
+
+note ==== Section 5: Number Theoretic Transform over zk_tmp / Fp2 Eval ====
+
+fn ntt_bitrev_tmp n ulong logn ulong to void
+  for i ulong n bound 256
+    r = ulong 0
+    x = i
+    for b ulong logn bound 10
+      r = or shl r 1 and x 1
+      x = shr x 1
+    end
+    if lt i r
+      tv = get zk_tmp i
+      put zk_tmp i get zk_tmp r
+      put zk_tmp r tv
+    end
+  end
+end
+
+fn ntt_bstep_tmp start ulong half ulong wlen ulong to void
+  w = ulong 1
+  for j ulong half bound 256
+    idx0 = add start j
+    idx1 = add idx0 half
+    u = get zk_tmp idx0
+    v = gl_mul get zk_tmp idx1 w
+    put zk_tmp idx0 gl_add u v
+    put zk_tmp idx1 gl_sub u v
+    w = gl_mul w wlen
+  end
+end
+
+fn ntt_fwd_tmp n ulong logn ulong root ulong to void
+  ntt_bitrev_tmp n logn
+  len_cur = ulong 2
+  while le len_cur n bound 12
+    half = shr len_cur 1
+    wlen = gl_pow root div n len_cur
+    start = ulong 0
+    while lt start n bound 256
+      ntt_bstep_tmp start half wlen
+      start = add start len_cur
+    end
+    len_cur = shl len_cur 1
+  end
+end
+
+fn ntt_inv_tmp n ulong logn ulong inv_root ulong inv_n ulong to void
+  ntt_fwd_tmp n logn inv_root
+  for i ulong n bound 256
+    put zk_tmp i gl_mul get zk_tmp i inv_n
+  end
+end
+
+fn poly_eval_cx_fp2 z0 ulong z1 ulong to void
+  acc0 = ulong 0
+  acc1 = ulong 0
+  i = ZK_N
+  while gt i 0 bound 64
+    i = sub i 1
+    fp2_mul acc0 acc1 z0 z1
+    acc0 = gl_add get zk_fp2 0 get zk_cx i
+    acc1 = get zk_fp2 1
+  end
+  fp2_set acc0 acc1
+end
+
+fn poly_eval_cy_fp2 z0 ulong z1 ulong to void
+  acc0 = ulong 0
+  acc1 = ulong 0
+  i = ZK_N
+  while gt i 0 bound 64
+    i = sub i 1
+    fp2_mul acc0 acc1 z0 z1
+    acc0 = gl_add get zk_fp2 0 get zk_cy i
+    acc1 = get zk_fp2 1
+  end
+  fp2_set acc0 acc1
+end
+
+fn poly_eval_rc_fp2 z0 ulong z1 ulong to void
+  acc0 = ulong 0
+  acc1 = ulong 0
+  i = ZK_N
+  while gt i 0 bound 64
+    i = sub i 1
+    fp2_mul acc0 acc1 z0 z1
+    acc0 = gl_add get zk_fp2 0 get zk_rc_c i
+    acc1 = get zk_fp2 1
+  end
+  fp2_set acc0 acc1
+end
+
+fn poly_eval_tmp_fp2 n ulong z0 ulong z1 ulong to void
+  acc0 = ulong 0
+  acc1 = ulong 0
+  i = n
+  while gt i 0 bound 256
+    i = sub i 1
+    fp2_mul acc0 acc1 z0 z1
+    acc0 = gl_add get zk_fp2 0 get zk_tmp i
+    acc1 = get zk_fp2 1
+  end
+  fp2_set acc0 acc1
+end
+
+fn poly_eval_tmp1_fp2 n ulong z0 ulong z1 ulong to void
+  acc0 = ulong 0
+  acc1 = ulong 0
+  i = n
+  while gt i 0 bound 256
+    i = sub i 1
+    fp2_mul acc0 acc1 z0 z1
+    acc0 = gl_add get zk_fp2 0 get zk_tmp1 i
+    acc1 = get zk_fp2 1
+  end
+  fp2_set acc0 acc1
+end
+
+note ==== Section 6: Domain-Separated SHA-256 Merkle Trees ====
+
+fn mk_init_layout to void
+  put zk_dom_n 0 256
+  put zk_dom_n 1 128
+  put zk_dom_n 2 64
+  put zk_dom_n 3 32
+  put zk_dom_n 4 16
+  put zk_dom_n 5 8
+
+  put zk_dom_d 0 8
+  put zk_dom_d 1 7
+  put zk_dom_d 2 6
+  put zk_dom_d 3 5
+  put zk_dom_d 4 4
+  put zk_dom_d 5 3
+
+  put zk_dom_s 0 ZK_COSET_S
+  put zk_dom_w 0 ZK_W256
+  for r ulong 5
+    s_prev = get zk_dom_s r
+    w_prev = get zk_dom_w r
+    put zk_dom_s add r 1 gl_mul s_prev s_prev
+    put zk_dom_w add r 1 gl_mul w_prev w_prev
+  end
+
+  put zk_tree_off 0 0
+  put zk_tree_off 1 16384
+  put zk_tree_off 2 32768
+  put zk_tree_off 3 40960
+  put zk_tree_off 4 45056
+  put zk_tree_off 5 47104
+  put zk_tree_off 6 48128
+end
+
+fn mk_copy_sh_to_h to void
+  for i ulong 32
+    put zk_mk_h i get sh_dig i
+  end
+end
+
+fn mk_leaf_tr j ulong xv ulong yv ulong to void
+  n = len zk_t_mk_tr
+  for i ulong n bound 32
+    put sh_dat i get zk_t_mk_tr i
+  end
+  zk_put_u64_sh n j
+  zk_put_u64_sh add n 8 xv
+  zk_put_u64_sh add n 16 yv
+  sh_all add n 24
+  mk_copy_sh_to_h
+end
+
+fn mk_leaf_cp j ulong c0 ulong c1 ulong to void
+  n = len zk_t_mk_cp
+  for i ulong n bound 32
+    put sh_dat i get zk_t_mk_cp i
+  end
+  zk_put_u64_sh n j
+  zk_put_u64_sh add n 8 c0
+  zk_put_u64_sh add n 16 c1
+  sh_all add n 24
+  mk_copy_sh_to_h
+end
+
+fn mk_leaf_fr r ulong j ulong f0 ulong f1 ulong to void
+  n = len zk_t_mk_fr
+  for i ulong n bound 32
+    put sh_dat i get zk_t_mk_fr i
+  end
+  put sh_dat n uchar r
+  zk_put_u64_sh add n 1 j
+  zk_put_u64_sh add n 9 f0
+  zk_put_u64_sh add n 17 f1
+  sh_all add n 25
+  mk_copy_sh_to_h
+end
+
+fn mk_node_hash lo_off ulong hi_off ulong to void
+  n = len zk_t_mk_nd
+  for i ulong n bound 32
+    put sh_dat i get zk_t_mk_nd i
+  end
+  for i ulong 32
+    put sh_dat add n i get zk_trees add lo_off i
+    put sh_dat add add n 32 i get zk_trees add hi_off i
+  end
+  sh_all add n 64
+end
+
+fn mk_node_pair cur_right bool buf_off ulong to void
+  n = len zk_t_mk_nd
+  for i ulong n bound 32
+    put sh_dat i get zk_t_mk_nd i
+  end
+  for i ulong 32
+    sb = get zk_buf add buf_off i
+    cb = get zk_mk_cur i
+    if cur_right
+      put sh_dat add n i sb
+      put sh_dat add add n 32 i cb
+    else
+      put sh_dat add n i cb
+      put sh_dat add add n 32 i sb
+    end
+  end
+  sh_all add n 64
+  for i ulong 32
+    put zk_mk_cur i get sh_dig i
+  end
+end
+
+fn mk_put_leaf tid ulong j ulong to void
+  nleaves = ZK_D
+  if gt tid 1
+    nleaves = get zk_dom_n sub tid 1
+  end
+  base = get zk_tree_off tid
+  off = add base mul add nleaves j 32
+  for i ulong 32
+    put zk_trees add off i get zk_mk_h i
+  end
+end
+
+fn mk_build tid ulong nleaves ulong to void
+  base = get zk_tree_off tid
+  i = nleaves
+  while gt i 1 bound 512
+    i = sub i 1
+    lo_off = add base mul mul i 2 32
+    hi_off = add base mul add mul i 2 1 32
+    mk_node_hash lo_off hi_off
+    dst = add base mul i 32
+    for b ulong 32
+      put zk_trees add dst b get sh_dig b
+    end
+  end
+  rbase = mul tid 32
+  n1_off = add base 32
+  for b ulong 32
+    put zk_roots add rbase b get zk_trees add n1_off b
+  end
+end
+
+fn mk_copy_32_to_buf dst ulong src ulong to void
+  for b ulong 32
+    put zk_buf add dst b get zk_trees add src b
+  end
+end
+
+fn mk_write_path tid ulong nleaves ulong depth ulong j ulong buf_off ulong to ulong
+  base = get zk_tree_off tid
+  node = add nleaves j
+  pos = buf_off
+  for lv ulong depth bound 12
+    sib = xor node 1
+    mk_copy_32_to_buf pos add base mul sib 32
+    pos = add pos 32
+    node = shr node 1
+  end
+  ret pos
+end
+
+fn mk_verify_path rtid ulong depth ulong j ulong buf_off ulong to bool
+  for b ulong 32
+    put zk_mk_cur b get zk_mk_h b
+  end
+  idx = j
+  pos = buf_off
+  for lv ulong depth bound 12
+    mk_node_pair eq and idx 1 1 pos
+    pos = add pos 32
+    idx = shr idx 1
+  end
+  rbase = mul rtid 32
+  for b ulong 32
+    if ne get zk_mk_cur b get zk_roots add rbase b
+      ret false
+    end
+  end
+  ret true
+end
+
+note ==== Section 7: Domain-Separated Fiat-Shamir Transcript & 20-bit PoW ====
+
+fn fs_set_default_dom_sep to void
+  for i ulong 32
+    put zk_dom_sep i 0
+  end
+  dl = len zk_t_dom_sep
+  for i ulong dl bound 32
+    put zk_dom_sep i get zk_t_dom_sep i
+  end
+end
+
+fn fs_dom_sep_matches to bool
+  dl = len zk_t_dom_sep
+  for i ulong dl bound 32
+    if ne get zk_dom_sep i get zk_t_dom_sep i
+      ret false
+    end
+  end
+  i = dl
+  while lt i 32 bound 32
+    if ne get zk_dom_sep i 0
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn fs_absorb tag ulong dlen ulong to void
+  n = len zk_t_fs_abs
+  for i ulong n bound 32
+    put sh_dat i get zk_t_fs_abs i
+  end
+  for i ulong 32
+    put sh_dat add n i get zk_fs_st i
+  end
+  p = add n 32
+  put sh_dat p uchar tag
+  zk_put_u64_sh add p 1 dlen
+  p = add p 9
+  for i ulong dlen bound 256
+    put sh_dat add p i get zk_fs_buf i
+  end
+  sh_all add p dlen
+  for i ulong 32
+    put zk_fs_st i get sh_dig i
+  end
+end
+
+fn fs_init to void
+  n = len zk_t_fs_seed
+  for i ulong n bound 64
+    put sh_dat i get zk_t_fs_seed i
+  end
+  sh_all n
+  for i ulong 32
+    put zk_fs_st i get sh_dig i
+  end
+  for i ulong 32
+    put zk_fs_buf i get zk_dom_sep i
+  end
+  fs_absorb FS_TAG_DOMAIN 32
+end
+
+fn fs_put_u64_buf off ulong v ulong to void
+  for i ulong 8
+    put zk_fs_buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fs_absorb_root tag ulong rtid ulong to void
+  rbase = mul rtid 32
+  for i ulong 32
+    put zk_fs_buf i get zk_roots add rbase i
+  end
+  fs_absorb tag 32
+end
+
+fn fs_step to void
+  n = len zk_t_fs_stp
+  for i ulong n bound 32
+    put sh_dat i get zk_t_fs_stp i
+  end
+  for i ulong 32
+    put sh_dat add n i get zk_fs_st i
+    put sh_dat add add n 32 i get sh_dig i
+  end
+  sh_all add n 64
+  for i ulong 32
+    put zk_fs_st i get sh_dig i
+  end
+end
+
+fn fs_squeeze_fe to ulong
+  n = len zk_t_fs_sqz
+  for ctr ulong 64
+    for i ulong n bound 32
+      put sh_dat i get zk_t_fs_sqz i
+    end
+    for i ulong 32
+      put sh_dat add n i get zk_fs_st i
+    end
+    zk_put_u64_sh add n 32 ctr
+    sh_all add n 40
+    v = ulong 0
+    for j ulong 8
+      b = ulong get sh_dig j
+      v = or v shl b mul j 8
+    end
+    if lt v GL_P
+      fs_step
+      ret v
+    end
+  end
+  trap 8
+end
+
+fn fs_squeeze_fp2_nonbase to void
+  for tries ulong 64
+    c0 = fs_squeeze_fe
+    c1 = fs_squeeze_fe
+    if ne c1 0
+      fp2_set c0 c1
+      ret
+    end
+  end
+  trap 8
+end
+
+fn fs_zeta_fp2_ok z0 ulong z1 ulong to bool
+  if eq z1 0
+    ret false
+  end
+  fp2_pow z0 z1 ZK_N
+  if and eq get zk_fp2 0 1 eq get zk_fp2 1 0
+    ret false
+  end
+  fp2_mul_base z0 z1 ZK_INV_S
+  fp2_pow get zk_fp2 0 get zk_fp2 1 ZK_D
+  if and eq get zk_fp2 0 1 eq get zk_fp2 1 0
+    ret false
+  end
+  ret true
+end
+
+fn fs_squeeze_zeta to void
+  for tries ulong 64
+    fs_squeeze_fp2_nonbase
+    z0 = get zk_fp2 0
+    z1 = get zk_fp2 1
+    if fs_zeta_fp2_ok z0 z1
+      fp2_set z0 z1
+      ret
+    end
+  end
+  trap 8
+end
+
+fn fs_absorb_public to void
+  fs_put_u64_buf 0 ZK_N
+  fs_put_u64_buf 8 ZK_D
+  fs_put_u64_buf 16 get zk_queries 0
+  fs_put_u64_buf 24 get zk_ext_deg 0
+  fs_put_u64_buf 32 get zk_pow_bits 0
+  fs_put_u64_buf 40 get zk_mode_flags 0
+  for i ulong 6
+    fs_put_u64_buf add 48 mul i 8 get zk_stmt i
+  end
+  fs_absorb FS_TAG_PUBLIC 96
+end
+
+fn fs_absorb_ood to void
+  for i ulong 5
+    fs_put_u64_buf mul i 16 get zk_ood0 i
+    fs_put_u64_buf add mul i 16 8 get zk_ood1 i
+  end
+  fs_absorb FS_TAG_OOD 80
+end
+
+fn fs_absorb_final to void
+  for i ulong ZK_FINAL_N
+    fs_put_u64_buf mul i 16 get zk_final0 i
+    fs_put_u64_buf add mul i 16 8 get zk_final1 i
+  end
+  fs_absorb FS_TAG_FRI_FINAL 64
+end
+
+fn fs_absorb_pow nonce ulong to void
+  fs_put_u64_buf 0 nonce
+  fs_absorb FS_TAG_POW 8
+end
+
+fn pow_sha256_exact nonce ulong to bool
+  n = len zk_t_pow_tag
+  for i ulong n bound 32
+    put sh_dat i get zk_t_pow_tag i
+  end
+  for i ulong 32
+    put sh_dat add n i get zk_fs_st i
+  end
+  zk_put_u64_sh add n 32 nonce
+  sh_all add n 40
+  if ne get sh_dig 0 0
+    ret false
+  end
+  if ne get sh_dig 1 0
+    ret false
+  end
+  ret eq and get sh_dig 2 240 0
+end
+
+fn pow_fast_prep to void
+  sh_init
+  n = len zk_t_pow_tag
+  for i ulong n bound 32
+    put sh_pad i get zk_t_pow_tag i
+  end
+  for i ulong 32
+    put sh_pad add n i get zk_fs_st i
+  end
+  for i ulong 11
+    put zk_pow_w i sh_be 1 mul i 4
+  end
+  put zk_pow_w 14 uint 0
+  put zk_pow_w 15 uint 440
+end
+
+fn pow_fast_rnd i ulong to void
+  e = get zk_pow_v 4
+  t1 = add get zk_pow_v 7 sh_s1 e
+  t1 = add t1 xor and e get zk_pow_v 5 and not e get zk_pow_v 6
+  t1 = add t1 add get sh_k i get zk_pow_w i
+  a = get zk_pow_v 0
+  t2 = add sh_s0 a sh_maj a get zk_pow_v 1 get zk_pow_v 2
+  put zk_pow_v 7 get zk_pow_v 6
+  put zk_pow_v 6 get zk_pow_v 5
+  put zk_pow_v 5 e
+  put zk_pow_v 4 add get zk_pow_v 3 t1
+  put zk_pow_v 3 get zk_pow_v 2
+  put zk_pow_v 2 get zk_pow_v 1
+  put zk_pow_v 1 a
+  put zk_pow_v 0 add t1 t2
+end
+
+fn pow_fast_check nonce ulong to bool
+  b44 = or shl uint get sh_pad 44 24 shl uint get sh_pad 45 16
+  b44 = or b44 or shl uint get sh_pad 46 8 uint and nonce 255
+  put zk_pow_w 11 b44
+  w12 = or shl uint and shr nonce 8 255 24 shl uint and shr nonce 16 255 16
+  w12 = or w12 or shl uint and shr nonce 24 255 8 uint and shr nonce 32 255
+  put zk_pow_w 12 w12
+  w13 = or shl uint and shr nonce 40 255 24 shl uint and shr nonce 48 255 16
+  w13 = or w13 or shl uint and shr nonce 56 255 8 uint 128
+  put zk_pow_w 13 w13
+  for t ulong 48
+    u = add t 16
+    x = add sh_g1 get zk_pow_w sub u 2 get zk_pow_w sub u 7
+    put zk_pow_w u add x add sh_g0 get zk_pow_w sub u 15 get zk_pow_w sub u 16
+  end
+  for j ulong 8
+    put zk_pow_v j get sh_k add j 64
+  end
+  for i ulong 64
+    pow_fast_rnd i
+  end
+  h0 = add get sh_k 64 get zk_pow_v 0
+  ret lt h0 uint 4096
+end
+
+fn pow_grind to ulong
+  pow_fast_prep
+  nonce = ulong 0
+  while lt nonce 67108864 bound 67108864
+    if pow_fast_check nonce
+      if pow_sha256_exact nonce
+        ret nonce
+      end
+    end
+    nonce = add nonce 1
+  end
+  trap 8
+end
+
+note ==== Section 8: AIR Computation & DEEP-ALI over Fp2 ====
+
+fn air_init_rc c0 ulong delta ulong to void
+  cur = c0
+  for t ulong ZK_N
+    put zk_tmp t cur
+    cur = gl_add cur delta
+  end
+  inv_g = gl_pow ZK_INV_W256 8
+  ntt_inv_tmp ZK_N ZK_LOG_N inv_g ZK_INV32
+  for t ulong ZK_N
+    put zk_rc_c t get zk_tmp t
+  end
+end
+
+fn air_build_trace x0 ulong y0 ulong c0 ulong delta ulong to void
+  x = x0
+  y = y0
+  c = c0
+  for t ulong ZK_N
+    put zk_tr_x t x
+    put zk_tr_y t y
+    y2 = gl_mul y y
+    y3 = gl_mul y2 y
+    ny = gl_add gl_add y3 x c
+    x = y
+    y = ny
+    c = gl_add c delta
+  end
+  put zk_stmt 4 get zk_tr_x sub ZK_N 1
+  put zk_stmt 5 get zk_tr_y sub ZK_N 1
+end
+
+fn air_prep_denoms g31 ulong to void
+  z0 = get zk_ev_z 0
+  z1 = get zk_ev_z 1
+  fp2_inv gl_sub z0 1 z1
+  put zk_ev_d0 0 get zk_fp2 0
+  put zk_ev_d0 1 get zk_fp2 1
+  fp2_inv gl_sub z0 g31 z1
+  put zk_ev_dl 0 get zk_fp2 0
+  put zk_ev_dl 1 get zk_fp2 1
+  fp2_pow z0 z1 ZK_N
+  fp2_inv gl_sub get zk_fp2 0 1 get zk_fp2 1
+  fp2_mul gl_sub z0 g31 z1 get zk_fp2 0 get zk_fp2 1
+  put zk_ev_dzh 0 get zk_fp2 0
+  put zk_ev_dzh 1 get zk_fp2 1
+end
+
+fn air_bnd_term ai ulong diff0 ulong diff1 ulong is_last bool to void
+  fp2_mul get zk_alpha0 ai get zk_alpha1 ai diff0 diff1
+  if is_last
+    fp2_mul get zk_fp2 0 get zk_fp2 1 get zk_ev_dl 0 get zk_ev_dl 1
+  else
+    fp2_mul get zk_fp2 0 get zk_fp2 1 get zk_ev_d0 0 get zk_ev_d0 1
+  end
+end
+
+fn air_eval_boundary to void
+  xv0 = get zk_ev_x 0
+  xv1 = get zk_ev_x 1
+  yv0 = get zk_ev_y 0
+  yv1 = get zk_ev_y 1
+  air_bnd_term 0 gl_sub xv0 get zk_stmt 0 xv1 false
+  acc0 = get zk_fp2 0
+  acc1 = get zk_fp2 1
+  air_bnd_term 1 gl_sub yv0 get zk_stmt 1 yv1 false
+  acc0 = gl_add acc0 get zk_fp2 0
+  acc1 = gl_add acc1 get zk_fp2 1
+  air_bnd_term 2 gl_sub xv0 get zk_stmt 4 xv1 true
+  acc0 = gl_add acc0 get zk_fp2 0
+  acc1 = gl_add acc1 get zk_fp2 1
+  air_bnd_term 3 gl_sub yv0 get zk_stmt 5 yv1 true
+  fp2_set gl_add acc0 get zk_fp2 0 gl_add acc1 get zk_fp2 1
+end
+
+fn air_eval_trans to void
+  yv0 = get zk_ev_y 0
+  yv1 = get zk_ev_y 1
+  fp2_mul yv0 yv1 yv0 yv1
+  fp2_mul get zk_fp2 0 get zk_fp2 1 yv0 yv1
+  rhs0 = gl_add gl_add get zk_fp2 0 get zk_ev_x 0 get zk_ev_rc 0
+  rhs1 = gl_add gl_add get zk_fp2 1 get zk_ev_x 1 get zk_ev_rc 1
+  t1_0 = gl_sub get zk_ev_yn 0 rhs0
+  t1_1 = gl_sub get zk_ev_yn 1 rhs1
+  fp2_mul get zk_alpha0 5 get zk_alpha1 5 t1_0 t1_1
+  c0 = get zk_fp2 0
+  c1 = get zk_fp2 1
+  t0_0 = gl_sub get zk_ev_xn 0 yv0
+  t0_1 = gl_sub get zk_ev_xn 1 yv1
+  fp2_mul get zk_alpha0 4 get zk_alpha1 4 t0_0 t0_1
+  fp2_mul gl_add c0 get zk_fp2 0 gl_add c1 get zk_fp2 1 get zk_ev_dzh 0 get zk_ev_dzh 1
+end
+
+fn air_eval_ev_point g31 ulong to void
+  air_prep_denoms g31
+  air_eval_boundary
+  b0 = get zk_fp2 0
+  b1 = get zk_fp2 1
+  air_eval_trans
+  fp2_set gl_add b0 get zk_fp2 0 gl_add b1 get zk_fp2 1
+end
+
+fn air_eval_ood_identity to bool
+  z0 = get zk_zeta0 0
+  z1 = get zk_zeta1 0
+  if not fs_zeta_fp2_ok z0 z1
+    ret false
+  end
+  put zk_ev_z 0 z0
+  put zk_ev_z 1 z1
+  put zk_ev_x 0 get zk_ood0 0
+  put zk_ev_x 1 get zk_ood1 0
+  put zk_ev_xn 0 get zk_ood0 1
+  put zk_ev_xn 1 get zk_ood1 1
+  put zk_ev_y 0 get zk_ood0 2
+  put zk_ev_y 1 get zk_ood1 2
+  put zk_ev_yn 0 get zk_ood0 3
+  put zk_ev_yn 1 get zk_ood1 3
+  poly_eval_rc_fp2 z0 z1
+  put zk_ev_rc 0 get zk_fp2 0
+  put zk_ev_rc 1 get zk_fp2 1
+  g31 = gl_pow ZK_G32 sub ZK_N 1
+  air_eval_ev_point g31
+  ret and eq get zk_fp2 0 get zk_ood0 4 eq get zk_fp2 1 get zk_ood1 4
+end
+
+fn deep_prep_denoms z ulong to void
+  z0 = get zk_zeta0 0
+  z1 = get zk_zeta1 0
+  fp2_inv gl_sub z z0 gl_neg z1
+  put zk_ev_dz 0 get zk_fp2 0
+  put zk_ev_dz 1 get zk_fp2 1
+  gz0 = gl_mul ZK_G32 z0
+  gz1 = gl_mul ZK_G32 z1
+  fp2_inv gl_sub z gz0 gl_neg gz1
+  put zk_ev_dgz 0 get zk_fp2 0
+  put zk_ev_dgz 1 get zk_fp2 1
+end
+
+fn deep_term gi ulong zpow ulong v0 ulong v1 ulong oi ulong use_dgz bool to void
+  g0 = get zk_gamma0 gi
+  g1 = get zk_gamma1 gi
+  fp2_mul g0 g1 g0 g1
+  fp2_mul_base get zk_fp2 0 get zk_fp2 1 zpow
+  w0 = gl_add g0 get zk_fp2 0
+  w1 = gl_add g1 get zk_fp2 1
+  dv0 = gl_sub v0 get zk_ood0 oi
+  dv1 = gl_sub v1 get zk_ood1 oi
+  if use_dgz
+    fp2_mul dv0 dv1 get zk_ev_dgz 0 get zk_ev_dgz 1
+  else
+    fp2_mul dv0 dv1 get zk_ev_dz 0 get zk_ev_dz 1
+  end
+  fp2_mul w0 w1 get zk_fp2 0 get zk_fp2 1
+end
+
+fn deep_eval_f0 z ulong xv ulong yv ulong c0 ulong c1 ulong to void
+  deep_prep_denoms z
+  z33 = gl_mul z gl_pow z 32
+  deep_term 0 z33 xv 0 0 false
+  acc0 = get zk_fp2 0
+  acc1 = get zk_fp2 1
+  deep_term 1 z33 xv 0 1 true
+  acc0 = gl_add acc0 get zk_fp2 0
+  acc1 = gl_add acc1 get zk_fp2 1
+  deep_term 2 z33 yv 0 2 false
+  acc0 = gl_add acc0 get zk_fp2 0
+  acc1 = gl_add acc1 get zk_fp2 1
+  deep_term 3 z33 yv 0 3 true
+  acc0 = gl_add acc0 get zk_fp2 0
+  acc1 = gl_add acc1 get zk_fp2 1
+  deep_term 4 gl_mul z z c0 c1 4 false
+  fp2_set gl_add acc0 get zk_fp2 0 gl_add acc1 get zk_fp2 1
+end
+
+fn fri_fold_pair x ulong ri ulong to void
+  fp2_add get zk_ev_x 0 get zk_ev_x 1 get zk_ev_y 0 get zk_ev_y 1
+  t0 = get zk_fp2 0
+  t1 = get zk_fp2 1
+  fp2_mul_base t0 t1 ZK_INV2
+  put zk_ev_d0 0 get zk_fp2 0
+  put zk_ev_d0 1 get zk_fp2 1
+  fp2_sub get zk_ev_x 0 get zk_ev_x 1 get zk_ev_y 0 get zk_ev_y 1
+  t0 = get zk_fp2 0
+  t1 = get zk_fp2 1
+  den = gl_inv gl_mul 2 x
+  fp2_mul_base t0 t1 den
+  t0 = get zk_fp2 0
+  t1 = get zk_fp2 1
+  b0 = get zk_beta0 ri
+  b1 = get zk_beta1 ri
+  fp2_mul b0 b1 t0 t1
+  r0 = gl_add get zk_ev_d0 0 get zk_fp2 0
+  r1 = gl_add get zk_ev_d0 1 get zk_fp2 1
+  fp2_set r0 r1
+end
+
+note ==== Section 9: Prover Pipeline ====
+
+fn prv_coset_lde_which which ulong to void
+  for i ulong ZK_D
+    put zk_tmp i 0
+  end
+  sp = ulong 1
+  for i ulong ZK_N
+    cv = ulong 0
+    if eq which 0
+      cv = get zk_cx i
+    else
+      if eq which 1
+        cv = get zk_cy i
+      else
+        cv = get zk_rc_c i
+      end
+    end
+    put zk_tmp i gl_mul cv sp
+    sp = gl_mul sp ZK_COSET_S
+  end
+  ntt_fwd_tmp ZK_D ZK_LOG_D ZK_W256
+  for i ulong ZK_D
+    if eq which 0
+      put zk_lde_x i get zk_tmp i
+    else
+      if eq which 1
+        put zk_lde_y i get zk_tmp i
+      else
+        put zk_lde_rc i get zk_tmp i
+      end
+    end
+  end
+end
+
+fn prv_eval_comp_point j ulong z ulong g31 ulong to void
+  jn = and add j 8 255
+  put zk_ev_z 0 z
+  put zk_ev_z 1 0
+  put zk_ev_x 0 get zk_lde_x j
+  put zk_ev_x 1 0
+  put zk_ev_y 0 get zk_lde_y j
+  put zk_ev_y 1 0
+  put zk_ev_xn 0 get zk_lde_x jn
+  put zk_ev_xn 1 0
+  put zk_ev_yn 0 get zk_lde_y jn
+  put zk_ev_yn 1 0
+  put zk_ev_rc 0 get zk_lde_rc j
+  put zk_ev_rc 1 0
+  air_eval_ev_point g31
+end
+
+fn prv_check_deg_arr which ulong max_deg ulong to bool
+  for i ulong ZK_D
+    if eq which 0
+      put zk_tmp i get zk_comp0 i
+    else
+      put zk_tmp i get zk_f0_0 i
+    end
+  end
+  ntt_inv_tmp ZK_D ZK_LOG_D ZK_INV_W256 ZK_INV256
+  sp_inv = ulong 1
+  for i ulong ZK_D
+    v = gl_mul get zk_tmp i sp_inv
+    if and ge i max_deg ne v 0
+      ret false
+    end
+    sp_inv = gl_mul sp_inv ZK_INV_S
+  end
+
+  for i ulong ZK_D
+    if eq which 0
+      put zk_tmp i get zk_comp1 i
+    else
+      put zk_tmp i get zk_f0_1 i
+    end
+  end
+  ntt_inv_tmp ZK_D ZK_LOG_D ZK_INV_W256 ZK_INV256
+  sp_inv = ulong 1
+  for i ulong ZK_D
+    v = gl_mul get zk_tmp i sp_inv
+    if and ge i max_deg ne v 0
+      ret false
+    end
+    sp_inv = gl_mul sp_inv ZK_INV_S
+  end
+  ret true
+end
+
+fn prv_save_fri_layer r ulong half ulong to void
+  off = ulong 0
+  if eq r 2
+    off = 128
+  end
+  if eq r 3
+    off = 192
+  end
+  if eq r 4
+    off = 224
+  end
+  if eq r 5
+    off = 240
+  end
+  for j ulong half bound 128
+    put zk_fri_lay0 add off j get zk_fri0 j
+    put zk_fri_lay1 add off j get zk_fri1 j
+  end
+end
+
+fn prv_fri_off r ulong to ulong
+  off = ulong 0
+  if eq r 2
+    off = 128
+  end
+  if eq r 3
+    off = 192
+  end
+  if eq r 4
+    off = 224
+  end
+  if eq r 5
+    off = 240
+  end
+  ret off
+end
+
+fn prv_stage_trace to void
+  air_init_rc get zk_stmt 2 get zk_stmt 3
+  air_build_trace get zk_stmt 0 get zk_stmt 1 get zk_stmt 2 get zk_stmt 3
+
+  inv_g = gl_pow ZK_INV_W256 8
+  for i ulong ZK_N
+    put zk_tmp i get zk_tr_x i
+  end
+  ntt_inv_tmp ZK_N ZK_LOG_N inv_g ZK_INV32
+  for i ulong ZK_N
+    put zk_cx i get zk_tmp i
+  end
+
+  for i ulong ZK_N
+    put zk_tmp i get zk_tr_y i
+  end
+  ntt_inv_tmp ZK_N ZK_LOG_N inv_g ZK_INV32
+  for i ulong ZK_N
+    put zk_cy i get zk_tmp i
+  end
+
+  prv_coset_lde_which 0
+  prv_coset_lde_which 1
+  prv_coset_lde_which 2
+
+  for j ulong ZK_D
+    mk_leaf_tr j get zk_lde_x j get zk_lde_y j
+    mk_put_leaf 0 j
+  end
+  mk_build 0 ZK_D
+end
+
+fn prv_stage_comp to int
+  fs_set_default_dom_sep
+  fs_init
+  fs_absorb_public
+  fs_absorb_root FS_TAG_TR_ROOT 0
+  for i ulong 6
+    fs_squeeze_fp2_nonbase
+    put zk_alpha0 i get zk_fp2 0
+    put zk_alpha1 i get zk_fp2 1
+  end
+
+  g31 = gl_pow ZK_G32 sub ZK_N 1
+  z = ZK_COSET_S
+  for j ulong ZK_D
+    prv_eval_comp_point j z g31
+    put zk_comp0 j get zk_fp2 0
+    put zk_comp1 j get zk_fp2 1
+    z = gl_mul z ZK_W256
+  end
+
+  if not prv_check_deg_arr 0 64
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+
+  for j ulong ZK_D
+    mk_leaf_cp j get zk_comp0 j get zk_comp1 j
+    mk_put_leaf 1 j
+  end
+  mk_build 1 ZK_D
+
+  fs_absorb_root FS_TAG_CP_ROOT 1
+  fs_squeeze_zeta
+  z0 = get zk_fp2 0
+  z1 = get zk_fp2 1
+  put zk_zeta0 0 z0
+  put zk_zeta1 0 z1
+  gz0 = gl_mul ZK_G32 z0
+  gz1 = gl_mul ZK_G32 z1
+
+  poly_eval_cx_fp2 z0 z1
+  put zk_ood0 0 get zk_fp2 0
+  put zk_ood1 0 get zk_fp2 1
+  poly_eval_cx_fp2 gz0 gz1
+  put zk_ood0 1 get zk_fp2 0
+  put zk_ood1 1 get zk_fp2 1
+  poly_eval_cy_fp2 z0 z1
+  put zk_ood0 2 get zk_fp2 0
+  put zk_ood1 2 get zk_fp2 1
+  poly_eval_cy_fp2 gz0 gz1
+  put zk_ood0 3 get zk_fp2 0
+  put zk_ood1 3 get zk_fp2 1
+
+  for i ulong ZK_D
+    put zk_tmp i get zk_comp1 i
+  end
+  ntt_inv_tmp ZK_D ZK_LOG_D ZK_INV_W256 ZK_INV256
+  sp_inv = ulong 1
+  for i ulong ZK_D
+    put zk_tmp1 i gl_mul get zk_tmp i sp_inv
+    sp_inv = gl_mul sp_inv ZK_INV_S
+  end
+  for i ulong ZK_D
+    put zk_tmp i get zk_comp0 i
+  end
+  ntt_inv_tmp ZK_D ZK_LOG_D ZK_INV_W256 ZK_INV256
+  sp_inv = ulong 1
+  for i ulong ZK_D
+    put zk_tmp i gl_mul get zk_tmp i sp_inv
+    sp_inv = gl_mul sp_inv ZK_INV_S
+  end
+
+  poly_eval_tmp_fp2 64 z0 z1
+  c0_0 = get zk_fp2 0
+  c0_1 = get zk_fp2 1
+  poly_eval_tmp1_fp2 64 z0 z1
+  put zk_ood0 4 gl_add c0_0 gl_mul FP2_W get zk_fp2 1
+  put zk_ood1 4 gl_add c0_1 get zk_fp2 0
+
+  if not air_eval_ood_identity
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  ret ZK_OK
+end
+
+fn prv_fold_round r ulong to void
+  nr = get zk_dom_n r
+  half = shr nr 1
+  wr = get zk_dom_w r
+  x = get zk_dom_s r
+  for j ulong half bound 256
+    put zk_ev_x 0 get zk_fri0 j
+    put zk_ev_x 1 get zk_fri1 j
+    put zk_ev_y 0 get zk_fri0 add j half
+    put zk_ev_y 1 get zk_fri1 add j half
+    fri_fold_pair x r
+    put zk_fri_nxt0 j get zk_fp2 0
+    put zk_fri_nxt1 j get zk_fp2 1
+    x = gl_mul x wr
+  end
+  for j ulong half bound 256
+    put zk_fri0 j get zk_fri_nxt0 j
+    put zk_fri1 j get zk_fri_nxt1 j
+  end
+end
+
+fn prv_stage_fri to int
+  fs_absorb_ood
+  for i ulong 5
+    fs_squeeze_fp2_nonbase
+    put zk_gamma0 i get zk_fp2 0
+    put zk_gamma1 i get zk_fp2 1
+  end
+  fs_squeeze_fp2_nonbase
+  put zk_beta0 0 get zk_fp2 0
+  put zk_beta1 0 get zk_fp2 1
+
+  z = ZK_COSET_S
+  for j ulong ZK_D
+    deep_eval_f0 z get zk_lde_x j get zk_lde_y j get zk_comp0 j get zk_comp1 j
+    put zk_f0_0 j get zk_fp2 0
+    put zk_f0_1 j get zk_fp2 1
+    z = gl_mul z ZK_W256
+  end
+
+  if not prv_check_deg_arr 1 64
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+
+  for i ulong ZK_D
+    put zk_fri0 i get zk_f0_0 i
+    put zk_fri1 i get zk_f0_1 i
+  end
+  for r ulong ZK_ROUNDS
+    prv_fold_round r
+    half = shr get zk_dom_n r 1
+    if lt r 5
+      tid = add r 2
+      prv_save_fri_layer add r 1 half
+      for j ulong half bound 256
+        mk_leaf_fr add r 1 j get zk_fri0 j get zk_fri1 j
+        mk_put_leaf tid j
+      end
+      mk_build tid half
+      fs_absorb_root add FS_TAG_FRI_BASE add r 1 tid
+      fs_squeeze_fp2_nonbase
+      put zk_beta0 add r 1 get zk_fp2 0
+      put zk_beta1 add r 1 get zk_fp2 1
+    end
+  end
+
+  for j ulong ZK_FINAL_N
+    put zk_final0 j get zk_fri0 j
+    put zk_final1 j get zk_fri1 j
+  end
+  for j ulong 3
+    if or ne get zk_final0 j get zk_final0 add j 1 ne get zk_final1 j get zk_final1 add j 1
+      ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+    end
+  end
+
+  fs_absorb_final
+  pnonce = pow_grind
+  put zk_pow_nonce 0 pnonce
+  fs_absorb_pow pnonce
+  nq = get zk_queries 0
+  for q ulong nq bound 128
+    put zk_qidx q and fs_squeeze_fe 255
+  end
+  ret ZK_OK
+end
+
+fn prv_emit_query_r0 lo0 ulong hi0 ulong pos ulong to ulong
+  p = pos
+  zk_put_u64 p get zk_lde_x lo0
+  zk_put_u64 add p 8 get zk_lde_y lo0
+  zk_put_u64 add p 16 get zk_lde_x hi0
+  zk_put_u64 add p 24 get zk_lde_y hi0
+  zk_put_u64 add p 32 get zk_comp0 lo0
+  zk_put_u64 add p 40 get zk_comp1 lo0
+  zk_put_u64 add p 48 get zk_comp0 hi0
+  zk_put_u64 add p 56 get zk_comp1 hi0
+  p = add p 64
+  p = mk_write_path 0 256 8 lo0 p
+  p = mk_write_path 0 256 8 hi0 p
+  p = mk_write_path 1 256 8 lo0 p
+  p = mk_write_path 1 256 8 hi0 p
+  ret p
+end
+
+fn prv_emit_query_round r ulong pos ulong to ulong
+  nr = get zk_dom_n r
+  half = shr nr 1
+  lor = rem get zk_ver_cur 0 half
+  hir = add lor half
+  off = prv_fri_off r
+  zk_put_u64 pos get zk_fri_lay0 add off lor
+  zk_put_u64 add pos 8 get zk_fri_lay1 add off lor
+  zk_put_u64 add pos 16 get zk_fri_lay0 add off hir
+  zk_put_u64 add pos 24 get zk_fri_lay1 add off hir
+  p = add pos 32
+  p = mk_write_path add r 1 nr get zk_dom_d r lor p
+  p = mk_write_path add r 1 nr get zk_dom_d r hir p
+  put zk_ver_cur 0 lor
+  ret p
+end
+
+fn prv_emit_query q ulong pos ulong to ulong
+  lo0 = and get zk_qidx q 127
+  hi0 = add lo0 128
+  p = prv_emit_query_r0 lo0 hi0 pos
+  put zk_ver_cur 0 lo0
+  for k ulong 5
+    p = prv_emit_query_round add k 1 p
+  end
+  ret p
+end
+
+fn prv_emit_container to int
+  nq = get zk_queries 0
+  total_len = add ZK_HDR_BYTES mul nq ZK_Q_BYTES
+  for i ulong total_len bound 262144
+    put zk_buf i 0
+  end
+  for i ulong 6
+    put zk_buf i get zk_t_magic i
+  end
+  zk_put_u16 6 2
+  zk_put_u32 8 ZK_N
+  zk_put_u32 12 ZK_D
+  zk_put_u32 16 ZK_ROUNDS
+  zk_put_u32 20 nq
+  zk_put_u32 24 ZK_EXT_DEG
+  zk_put_u32 28 ZK_POW_BITS
+  zk_put_u32 32 get zk_mode_flags 0
+  zk_put_u32 36 0
+  zk_put_u64 40 ZK_COSET_S
+  for i ulong 32
+    put zk_buf add 48 i get zk_dom_sep i
+  end
+  zk_put_u64 80 get zk_pow_nonce 0
+  for i ulong 6
+    zk_put_u64 add 88 mul i 8 get zk_stmt i
+  end
+  for i ulong 32
+    put zk_buf add 136 i get zk_roots i
+    put zk_buf add 168 i get zk_roots add 32 i
+  end
+  for r ulong 5
+    src = mul add r 2 32
+    dst = add 200 mul r 32
+    for b ulong 32
+      put zk_buf add dst b get zk_roots add src b
+    end
+  end
+  for i ulong 5
+    zk_put_u64 add 360 mul i 16 get zk_ood0 i
+    zk_put_u64 add 368 mul i 16 get zk_ood1 i
+  end
+  for i ulong ZK_ROUNDS
+    zk_put_u64 add 440 mul i 16 get zk_beta0 i
+    zk_put_u64 add 448 mul i 16 get zk_beta1 i
+  end
+  for i ulong ZK_FINAL_N
+    zk_put_u64 add 536 mul i 16 get zk_final0 i
+    zk_put_u64 add 544 mul i 16 get zk_final1 i
+  end
+
+  pos = ZK_HDR_BYTES
+  for q ulong nq bound 128
+    pos = prv_emit_query q pos
+  end
+  if ne pos total_len
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  put zk_bufl 0 pos
+  ret ZK_OK
+end
+
+fn prv_prove_all to int
+  mk_init_layout
+  prv_stage_trace
+  rc = prv_stage_comp
+  if ne rc ZK_OK
+    ret rc
+  end
+  rc = prv_stage_fri
+  if ne rc ZK_OK
+    ret rc
+  end
+  ret prv_emit_container
+end
+
+note ==== Section 10: Fail-Closed Standalone Verifier ====
+
+fn ver_parse_params flen ulong to int
+  if lt flen ZK_HDR_BYTES
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  for i ulong 6
+    if ne get zk_buf i get zk_t_magic i
+      ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+    end
+  end
+  if ne zk_get_u16 6 2
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne zk_get_u32 8 ZK_N
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne zk_get_u32 12 ZK_D
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne zk_get_u32 16 ZK_ROUNDS
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+
+  q = zk_get_u32 20
+  edeg = zk_get_u32 24
+  pbits = zk_get_u32 28
+  mflags = zk_get_u32 32
+  if gt mflags 1
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne zk_get_u32 36 0
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne zk_get_u64 40 ZK_COSET_S
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+
+  min_q = ZK_Q_DEF
+  if or eq get zk_req_j120 0 1 eq mflags 1
+    min_q = ZK_Q_J120
+  end
+  if lt edeg ZK_EXT_DEG
+    ret zk_set_fail RSN_WEAK_PARAM ZK_ERR_WEAK_PARAM
+  end
+  if lt pbits ZK_POW_BITS
+    ret zk_set_fail RSN_WEAK_PARAM ZK_ERR_WEAK_PARAM
+  end
+  if lt q min_q
+    ret zk_set_fail RSN_WEAK_PARAM ZK_ERR_WEAK_PARAM
+  end
+  if and eq get zk_req_j120 0 1 ne mflags 1
+    ret zk_set_fail RSN_WEAK_PARAM ZK_ERR_WEAK_PARAM
+  end
+  if ne edeg ZK_EXT_DEG
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if ne pbits ZK_POW_BITS
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if and eq mflags 0 ne q ZK_Q_DEF
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  if and eq mflags 1 ne q ZK_Q_J120
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+
+  exp_len = add ZK_HDR_BYTES mul q ZK_Q_BYTES
+  if ne flen exp_len
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+
+  put zk_queries 0 q
+  put zk_ext_deg 0 edeg
+  put zk_pow_bits 0 pbits
+  put zk_mode_flags 0 mflags
+  ret ZK_OK
+end
+
+fn ver_parse_body to int
+  for i ulong 32
+    put zk_dom_sep i get zk_buf add 48 i
+  end
+  if not fs_dom_sep_matches
+    ret zk_set_fail RSN_TRANSCRIPT_TAMPER ZK_ERR_TRANSCRIPT_TAMPER
+  end
+
+  put zk_pow_nonce 0 zk_get_u64 80
+
+  for i ulong 6
+    v = zk_get_u64 add 88 mul i 8
+    if not gl_is_canon v
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_stmt i v
+    if and eq get zk_exp_mask i 1 ne v get zk_exp_vals i
+      ret zk_set_fail RSN_STMT ZK_ERR_STMT
+    end
+  end
+
+  for i ulong 32
+    put zk_roots i get zk_buf add 136 i
+    put zk_roots add 32 i get zk_buf add 168 i
+  end
+  for r ulong 5
+    dst = mul add r 2 32
+    src = add 200 mul r 32
+    for b ulong 32
+      put zk_roots add dst b get zk_buf add src b
+    end
+  end
+
+  for i ulong 5
+    v0 = zk_get_u64 add 360 mul i 16
+    v1 = zk_get_u64 add 368 mul i 16
+    if or not gl_is_canon v0 not gl_is_canon v1
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_ood0 i v0
+    put zk_ood1 i v1
+  end
+
+  for i ulong ZK_ROUNDS
+    b0 = zk_get_u64 add 440 mul i 16
+    b1 = zk_get_u64 add 448 mul i 16
+    if or not gl_is_canon b0 not gl_is_canon b1
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_hdr_beta0 i b0
+    put zk_hdr_beta1 i b1
+    if eq b1 0
+      ret zk_set_fail RSN_TRANSCRIPT_TAMPER ZK_ERR_TRANSCRIPT_TAMPER
+    end
+  end
+
+  for i ulong ZK_FINAL_N
+    f0 = zk_get_u64 add 536 mul i 16
+    f1 = zk_get_u64 add 544 mul i 16
+    if or not gl_is_canon f0 not gl_is_canon f1
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_final0 i f0
+    put zk_final1 i f1
+  end
+  ret ZK_OK
+end
+
+fn ver_parse_header flen ulong to int
+  rc = ver_parse_params flen
+  if ne rc ZK_OK
+    ret rc
+  end
+  ret ver_parse_body
+end
+
+fn ver_check_query_r0 lo0 ulong hi0 ulong to int
+  p = get zk_ver_pos 0
+  for i ulong 8
+    v = zk_get_u64 add p mul i 8
+    if not gl_is_canon v
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_qleaves i v
+  end
+  p = add p 64
+
+  mk_leaf_tr lo0 get zk_qleaves 0 get zk_qleaves 1
+  if not mk_verify_path 0 8 lo0 p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  p = add p 256
+  mk_leaf_tr hi0 get zk_qleaves 2 get zk_qleaves 3
+  if not mk_verify_path 0 8 hi0 p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  p = add p 256
+  mk_leaf_cp lo0 get zk_qleaves 4 get zk_qleaves 5
+  if not mk_verify_path 1 8 lo0 p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  p = add p 256
+  mk_leaf_cp hi0 get zk_qleaves 6 get zk_qleaves 7
+  if not mk_verify_path 1 8 hi0 p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  put zk_ver_pos 0 add p 256
+
+  xpt = gl_mul ZK_COSET_S gl_pow ZK_W256 lo0
+  deep_eval_f0 xpt get zk_qleaves 0 get zk_qleaves 1 get zk_qleaves 4 get zk_qleaves 5
+  put zk_ev_x 0 get zk_fp2 0
+  put zk_ev_x 1 get zk_fp2 1
+  deep_eval_f0 gl_neg xpt get zk_qleaves 2 get zk_qleaves 3 get zk_qleaves 6 get zk_qleaves 7
+  put zk_ev_y 0 get zk_fp2 0
+  put zk_ev_y 1 get zk_fp2 1
+  fri_fold_pair xpt 0
+  put zk_ver_y0 0 get zk_fp2 0
+  put zk_ver_y1 0 get zk_fp2 1
+  put zk_ver_cur 0 lo0
+  ret ZK_OK
+end
+
+fn ver_check_query_round r ulong to int
+  half = shr get zk_dom_n r 1
+  dr = get zk_dom_d r
+  lor = rem get zk_ver_cur 0 half
+  p = get zk_ver_pos 0
+  for i ulong 4
+    v = zk_get_u64 add p mul i 8
+    if not gl_is_canon v
+      ret zk_set_fail RSN_NONCANON ZK_ERR_NONCANON
+    end
+    put zk_qleaves i v
+  end
+  p = add p 32
+  mk_leaf_fr r lor get zk_qleaves 0 get zk_qleaves 1
+  if not mk_verify_path add r 1 dr lor p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  p = add p mul dr 32
+  mk_leaf_fr r add lor half get zk_qleaves 2 get zk_qleaves 3
+  if not mk_verify_path add r 1 dr add lor half p
+    ret zk_set_fail RSN_MERKLE ZK_ERR_MERKLE
+  end
+  put zk_ver_pos 0 add p mul dr 32
+
+  if eq get zk_ver_cur 0 lor
+    if or ne get zk_ver_y0 0 get zk_qleaves 0 ne get zk_ver_y1 0 get zk_qleaves 1
+      ret zk_set_fail RSN_FRI ZK_ERR_FRI
+    end
+  else
+    if or ne get zk_ver_y0 0 get zk_qleaves 2 ne get zk_ver_y1 0 get zk_qleaves 3
+      ret zk_set_fail RSN_FRI ZK_ERR_FRI
+    end
+  end
+
+  xr = gl_mul get zk_dom_s r gl_pow get zk_dom_w r lor
+  put zk_ev_x 0 get zk_qleaves 0
+  put zk_ev_x 1 get zk_qleaves 1
+  put zk_ev_y 0 get zk_qleaves 2
+  put zk_ev_y 1 get zk_qleaves 3
+  fri_fold_pair xr r
+  put zk_ver_y0 0 get zk_fp2 0
+  put zk_ver_y1 0 get zk_fp2 1
+  put zk_ver_cur 0 lor
+  ret ZK_OK
+end
+
+fn ver_check_query q ulong to int
+  lo0 = and get zk_qidx q 127
+  hi0 = add lo0 128
+  rc = ver_check_query_r0 lo0 hi0
+  if ne rc ZK_OK
+    ret rc
+  end
+  for k ulong 5
+    rc = ver_check_query_round add k 1
+    if ne rc ZK_OK
+      ret rc
+    end
+  end
+  cur = get zk_ver_cur 0
+  if or ne get zk_ver_y0 0 get zk_final0 cur ne get zk_ver_y1 0 get zk_final1 cur
+    ret zk_set_fail RSN_FRI ZK_ERR_FRI
+  end
+  ret ZK_OK
+end
+
+fn ver_verify_all flen ulong to int
+  mk_init_layout
+  hc = ver_parse_header flen
+  if ne hc ZK_OK
+    ret hc
+  end
+
+  for j ulong 3
+    if or ne get zk_final0 j get zk_final0 add j 1 ne get zk_final1 j get zk_final1 add j 1
+      ret zk_set_fail RSN_FRI ZK_ERR_FRI
+    end
+  end
+
+  air_init_rc get zk_stmt 2 get zk_stmt 3
+
+  fs_init
+  fs_absorb_public
+  fs_absorb_root FS_TAG_TR_ROOT 0
+  for i ulong 6
+    fs_squeeze_fp2_nonbase
+    put zk_alpha0 i get zk_fp2 0
+    put zk_alpha1 i get zk_fp2 1
+  end
+  fs_absorb_root FS_TAG_CP_ROOT 1
+  fs_squeeze_zeta
+  put zk_zeta0 0 get zk_fp2 0
+  put zk_zeta1 0 get zk_fp2 1
+
+  if not air_eval_ood_identity
+    ret zk_set_fail RSN_OOD ZK_ERR_OOD
+  end
+
+  fs_absorb_ood
+  for i ulong 5
+    fs_squeeze_fp2_nonbase
+    put zk_gamma0 i get zk_fp2 0
+    put zk_gamma1 i get zk_fp2 1
+  end
+  fs_squeeze_fp2_nonbase
+  put zk_beta0 0 get zk_fp2 0
+  put zk_beta1 0 get zk_fp2 1
+  if or ne get zk_beta0 0 get zk_hdr_beta0 0 ne get zk_beta1 0 get zk_hdr_beta1 0
+    ret zk_set_fail RSN_TRANSCRIPT_TAMPER ZK_ERR_TRANSCRIPT_TAMPER
+  end
+
+  for r ulong 5
+    fs_absorb_root add FS_TAG_FRI_BASE add r 1 add r 2
+    fs_squeeze_fp2_nonbase
+    b0 = get zk_fp2 0
+    b1 = get zk_fp2 1
+    put zk_beta0 add r 1 b0
+    put zk_beta1 add r 1 b1
+    if or ne b0 get zk_hdr_beta0 add r 1 ne b1 get zk_hdr_beta1 add r 1
+      ret zk_set_fail RSN_TRANSCRIPT_TAMPER ZK_ERR_TRANSCRIPT_TAMPER
+    end
+  end
+
+  fs_absorb_final
+  pnonce = get zk_pow_nonce 0
+  if not pow_sha256_exact pnonce
+    ret zk_set_fail RSN_POW_FAIL ZK_ERR_POW_FAIL
+  end
+  fs_absorb_pow pnonce
+
+  nq = get zk_queries 0
+  for q ulong nq bound 128
+    put zk_qidx q and fs_squeeze_fe 255
+  end
+
+  put zk_ver_pos 0 ZK_HDR_BYTES
+  for q ulong nq bound 128
+    rc = ver_check_query q
+    if ne rc ZK_OK
+      ret rc
+    end
+  end
+
+  exp_len = add ZK_HDR_BYTES mul nq ZK_Q_BYTES
+  if ne get zk_ver_pos 0 exp_len
+    ret zk_set_fail RSN_FORMAT ZK_ERR_FORMAT
+  end
+  ret ZK_OK
+end
+
+note ==== Section 11: Selftest & File I/O ====
+
+fn zk_run_selftest to int
+  pm1 = sub GL_P 1
+  if ne gl_mul pm1 pm1 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_add pm1 1 0
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_add pm1 pm1 sub GL_P 2
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_sub 0 1 pm1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_mul shl ulong 1 32 shl ulong 1 32 GL_EPS
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  x = ulong 1234567890123456789
+  if ne gl_mul x gl_inv x 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_pow FP2_W div pm1 2 pm1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+
+  fp2_inv 123456789 987654321
+  fp2_mul 123456789 987654321 get zk_fp2 0 get zk_fp2 1
+  if or ne get zk_fp2 0 1 ne get zk_fp2 1 0
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  fp2_mul 0 1 0 1
+  if or ne get zk_fp2 0 FP2_W ne get zk_fp2 1 0
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+
+  if ne gl_pow ZK_W256 128 pm1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_pow ZK_W256 256 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_pow ZK_W256 8 ZK_G32
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_pow ZK_G32 16 pm1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_pow ZK_G32 32 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if eq gl_pow ZK_COSET_S 256 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if or ne gl_mul 2 ZK_INV2 1 ne gl_mul 32 ZK_INV32 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if or ne gl_mul 256 ZK_INV256 1 ne gl_mul ZK_W256 ZK_INV_W256 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+  if ne gl_mul ZK_COSET_S ZK_INV_S 1
+    ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+  end
+
+  for i ulong 32
+    put zk_tmp i add mul i 104729 7
+  end
+  ntt_fwd_tmp 32 5 ZK_G32
+  inv_g = gl_pow ZK_INV_W256 8
+  ntt_inv_tmp 32 5 inv_g ZK_INV32
+  for i ulong 32
+    if ne get zk_tmp i add mul i 104729 7
+      ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+    end
+  end
+
+  for i ulong 32
+    put zk_fs_st i uchar add i 17
+  end
+  pow_fast_prep
+  for nonce ulong 16
+    f_ok = pow_fast_check nonce
+    e_ok = pow_sha256_exact nonce
+    if ne f_ok e_ok
+      ret zk_set_fail RSN_PROVE ZK_ERR_PROVE
+    end
+  end
+
+  zk_wrt zk_m_self
+  ret ZK_OK
+end
+
+fn zk_read_file to long
+  pl = get zk_path_l 0
+  if eq pl 0
+    ret -1
+  end
+  fd = fopen zk_path 0 pl 0 0
+  if lt fd 0
+    ret -1
+  end
+  tot = ulong 0
+  while lt tot ZK_BUF_CAP bound 256
+    rn = read int fd zk_buf tot sub ZK_BUF_CAP tot
+    if lt rn 0
+      z = fclose int fd
+      ret -1
+    end
+    if eq rn 0
+      z = fclose int fd
+      put zk_bufl 0 tot
+      ret long tot
+    end
+    tot = add tot ulong rn
+  end
+  z = fclose int fd
+  ret -1
+end
+
+fn zk_write_file n ulong to bool
+  pl = get zk_path_l 0
+  if eq pl 0
+    ret false
+  end
+  fd = fopen zk_path 0 pl 577 420
+  if lt fd 0
+    ret false
+  end
+  off = ulong 0
+  while lt off n bound 256
+    wn = write int fd zk_buf off sub n off
+    if le wn 0
+      z = fclose int fd
+      ret false
+    end
+    off = add off ulong wn
+  end
+  z = fclose int fd
+  ret true
+end
+
+fn zk_hash_buf n ulong to void
+  for i ulong n bound 262144
+    put sh_dat i get zk_buf i
+  end
+  sh_all n
+end
+
+fn zk_parse_flag_val i ulong to bool
+  if not zk_parse_u64 add i 1
+    ret false
+  end
+  uv = get zk_parsed_u64 0
+  if not gl_is_canon uv
+    ret false
+  end
+  if zk_arg_eq i zk_f_x0
+    put zk_stmt 0 uv
+    put zk_exp_mask 0 1
+    put zk_exp_vals 0 uv
+    ret true
+  end
+  if zk_arg_eq i zk_f_y0
+    put zk_stmt 1 uv
+    put zk_exp_mask 1 1
+    put zk_exp_vals 1 uv
+    ret true
+  end
+  if zk_arg_eq i zk_f_c0
+    put zk_stmt 2 uv
+    put zk_exp_mask 2 1
+    put zk_exp_vals 2 uv
+    ret true
+  end
+  if zk_arg_eq i zk_f_del
+    put zk_stmt 3 uv
+    put zk_exp_mask 3 1
+    put zk_exp_vals 3 uv
+    ret true
+  end
+  if zk_arg_eq i zk_f_ox
+    put zk_exp_mask 4 1
+    put zk_exp_vals 4 uv
+    ret true
+  end
+  if zk_arg_eq i zk_f_oy
+    put zk_exp_mask 5 1
+    put zk_exp_vals 5 uv
+    ret true
+  end
+  ret false
+end
+
+fn zk_parse_args to bool
+  ac = ulong argcnt
+  if lt ac 2
+    ret false
+  end
+  if or zk_arg_eq 1 zk_c_help zk_arg_eq 1 zk_c_h
+    zk_wrt zk_m_use
+    exit 0
+  end
+  if zk_arg_eq 1 zk_c_selftest
+    put zk_cmd 0 1
+    ret eq ac 2
+  end
+  if zk_arg_eq 1 zk_c_prove
+    put zk_cmd 0 2
+  else
+    if zk_arg_eq 1 zk_c_verify
+      put zk_cmd 0 3
+    else
+      if zk_arg_eq 1 zk_c_inspect
+        put zk_cmd 0 4
+      else
+        ret false
+      end
+    end
+  end
+
+  put zk_stmt 0 3
+  put zk_stmt 1 5
+  put zk_stmt 2 11
+  put zk_stmt 3 7
+  for i ulong 6
+    put zk_exp_mask i 0
+    put zk_exp_vals i 0
+  end
+  put zk_have_in 0 0
+  put zk_have_out 0 0
+  put zk_req_j120 0 0
+  put zk_mode_flags 0 0
+  put zk_queries 0 ZK_Q_DEF
+  put zk_ext_deg 0 ZK_EXT_DEG
+  put zk_pow_bits 0 ZK_POW_BITS
+  put zk_fail_rsn 0 0
+
+  i = ulong 2
+  while lt i ac bound 32
+    if zk_arg_eq i zk_f_j120
+      put zk_req_j120 0 1
+      put zk_mode_flags 0 1
+      put zk_queries 0 ZK_Q_J120
+      i = add i 1
+      continue
+    end
+    if ge add i 1 ac
+      ret false
+    end
+    if zk_arg_eq i zk_f_in
+      if not zk_arg_to_path add i 1
+        ret false
+      end
+      put zk_have_in 0 1
+      i = add i 2
+      continue
+    end
+    if zk_arg_eq i zk_f_out
+      if not zk_arg_to_path add i 1
+        ret false
+      end
+      put zk_have_out 0 1
+      i = add i 2
+      continue
+    end
+    if not zk_parse_flag_val i
+      ret false
+    end
+    i = add i 2
+  end
+  ret true
+end
+
+fn zk_werr_reason rsn ulong to void
+  if eq rsn RSN_IO
+    zk_werr zk_r_io
+    ret
+  end
+  if eq rsn RSN_FORMAT
+    zk_werr zk_r_fmt
+    ret
+  end
+  if eq rsn RSN_NONCANON
+    zk_werr zk_r_nc
+    ret
+  end
+  if eq rsn RSN_STMT
+    zk_werr zk_r_stmt
+    ret
+  end
+  if eq rsn RSN_OOD
+    zk_werr zk_r_ood
+    ret
+  end
+  if eq rsn RSN_MERKLE
+    zk_werr zk_r_mk
+    ret
+  end
+  if eq rsn RSN_FRI
+    zk_werr zk_r_fri
+    ret
+  end
+  if eq rsn RSN_PROVE
+    zk_werr zk_r_prv
+    ret
+  end
+  if eq rsn RSN_WEAK_PARAM
+    zk_werr zk_r_weak
+    ret
+  end
+  if eq rsn RSN_POW_FAIL
+    zk_werr zk_r_pow
+    ret
+  end
+  zk_werr zk_r_tt
+end
+
+fn zk_print_fail code int to int
+  zk_werr zk_m_fail
+  x = ulong code
+  p = ulong 24
+  for i ulong 21
+    p = sub p 1
+    put zk_dig p uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      z = write 2 zk_dig p sub 24 p
+      break
+    end
+  end
+  rsn = get zk_fail_rsn 0
+  if ne rsn 0
+    zk_werr zk_m_rsn
+    zk_werr_reason rsn
+  end
+  z2 = write 2 zk_nl 0 1
+  ret code
+end
+
+fn zk_print_summary is_verify bool byt ulong to void
+  nq = get zk_queries 0
+  conj = add mul nq 3 ZK_POW_BITS
+  if is_verify
+    zk_wrt zk_m_ver1
+  else
+    zk_wrt zk_m_prv1
+  end
+  zk_u64 nq
+  zk_wrt zk_m_powb
+  zk_u64 conj
+  zk_wrt zk_m_jbits
+  if eq get zk_mode_flags 0 1
+    zk_wrt zk_m_j120
+  else
+    zk_wrt zk_m_j74
+  end
+  zk_wrt zk_m_ox
+  zk_u64 get zk_stmt 4
+  zk_wrt zk_m_oy
+  zk_u64 get zk_stmt 5
+  zk_wrt zk_m_pnonce
+  zk_u64 get zk_pow_nonce 0
+  if is_verify
+    zk_wrt zk_m_vms
+  else
+    zk_wrt zk_m_pms
+  end
+  zk_u64 get zk_time_ms 0
+  zk_wrt zk_m_byt
+  zk_u64 byt
+  zk_wrt zk_m_sha
+  zk_hex32_sh
+  zk_wrt zk_nl
+end
+
+fn main to int
+  if not zk_parse_args
+    zk_werr zk_m_use
+    ret ZK_ERR_IO
+  end
+  cmd = get zk_cmd 0
+  if eq cmd 1
+    rc = zk_run_selftest
+    if ne rc ZK_OK
+      ret zk_print_fail rc
+    end
+    ret ZK_OK
+  end
+
+  if eq cmd 2
+    if eq get zk_have_out 0 0
+      zk_werr zk_m_use
+      ret ZK_ERR_IO
+    end
+    t0 = monons
+    rc = prv_prove_all
+    t1 = monons
+    if ne rc ZK_OK
+      ret zk_print_fail rc
+    end
+    put zk_time_ms 0 ulong div sub t1 t0 1000000
+    byt = get zk_bufl 0
+    if not zk_write_file byt
+      z = zk_set_fail RSN_IO ZK_ERR_IO
+      ret zk_print_fail ZK_ERR_IO
+    end
+    zk_hash_buf byt
+    zk_print_summary false byt
+    ret ZK_OK
+  end
+
+  if eq get zk_have_in 0 0
+    zk_werr zk_m_use
+    ret ZK_ERR_IO
+  end
+  fl = zk_read_file
+  if lt fl 0
+    z = zk_set_fail RSN_IO ZK_ERR_IO
+    ret zk_print_fail ZK_ERR_IO
+  end
+  ufl = ulong fl
+
+  if eq cmd 3
+    t0 = monons
+    rc = ver_verify_all ufl
+    t1 = monons
+    if ne rc ZK_OK
+      ret zk_print_fail rc
+    end
+    put zk_time_ms 0 ulong div sub t1 t0 1000000
+    zk_hash_buf ufl
+    zk_print_summary true ufl
+    ret ZK_OK
+  end
+
+  hc = ver_parse_header ufl
+  if ne hc ZK_OK
+    ret zk_print_fail hc
+  end
+  zk_wrt zk_m_ins1
+  zk_u64 get zk_ext_deg 0
+  zk_wrt zk_m_ins1b
+  zk_u64 get zk_queries 0
+  zk_wrt zk_m_ins1c
+  zk_u64 get zk_pow_bits 0
+  zk_wrt zk_m_ins1d
+  zk_u64 get zk_mode_flags 0
+  zk_wrt zk_nl
+  zk_wrt zk_m_ins2
+  zk_u64 get zk_stmt 0
+  zk_wrt zk_m_ins3
+  zk_u64 get zk_stmt 1
+  zk_wrt zk_m_ins4
+  zk_u64 get zk_stmt 2
+  zk_wrt zk_m_ins5
+  zk_u64 get zk_stmt 3
+  zk_wrt zk_m_ox
+  zk_u64 get zk_stmt 4
+  zk_wrt zk_m_oy
+  zk_u64 get zk_stmt 5
+  zk_wrt zk_nl
+  zk_wrt zk_m_ins9
+  z = write 1 zk_dom_sep 0 27
+  zk_wrt zk_m_ins10
+  zk_u64 get zk_pow_nonce 0
+  zk_wrt zk_nl
+  zk_wrt zk_m_ins6
+  zk_hex32_roots 0
+  zk_wrt zk_nl
+  zk_wrt zk_m_ins7
+  zk_hex32_roots 1
+  zk_wrt zk_nl
+  zk_wrt zk_m_ins8
+  zk_u64 get zk_final0 0
+  zk_wrt zk_comma
+  zk_u64 get zk_final1 0
+  zk_wrt zk_nl
+  ret ZK_OK
+end

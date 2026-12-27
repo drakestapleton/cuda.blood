@@ -1,0 +1,16 @@
+# Omega 2.1 vs blood.cpp Real Physical Apple M2 Metrics (KEY<TAB>VALUE)
+# Verified on 2026-12-27 UTC (PHYSICAL, Mac14,2 Apple M2 10-core GPU, macOS 26.6.2, l32-3b-q4_0.gguf)
+# Frozen digests: omc=17410cfe omc-macos=45650adb omega_blood=62267f74 (330,432 B) blood_cpp=2c8af109 (667,030 B)
+blood_kb	667
+omega_kb	330
+attn_blood_ms	9.49
+attn_omega_ms	4.79
+compile_blood_ms	2702
+compile_omega_ms	68
+toks_blood	235
+toks_omega	288
+demo_toks	219
+demo_ms_step	36.5
+chip_name	Apple M2
+repo_url	github.com/drakestapleton/omega-compiler
+omega_ver	Omega 2.1

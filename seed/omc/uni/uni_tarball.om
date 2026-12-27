@@ -1,0 +1,1290 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/omc/uni/uni_tarball.om: Pure OM-2 deterministic .tar.gz packaging driver for Unified Rung-6 omc.
+note Library unit (no om2 header, no fn main; all top-level symbols prefixed utb_ / UTB_).
+note Composes after: omgc-core, sha256_dyn, tarball_lib, uni_cli, uni_dispatch, uni_targets, uni_gpu,
+note uni_dialects, uni_uncol, uni_mix, uni_apps, soft_route; composes before uni_main.
+
+const UTB_MAX_ENT ulong 96
+const UTB_MAX_BUNDLE_SZ ulong 33554432
+
+global utb_cap uchar *
+global utb_cap_len ulong 1
+global utb_cap_rc ulong 1
+
+global utb_src uchar *
+global utb_src_len ulong 1
+
+global utb_blob uchar *
+global utb_blob_len ulong 1
+
+global utb_chunk uchar 65536
+global utb_host_tmp uchar 1024
+global utb_path_tmp uchar 256
+global utb_path_tmp2 uchar 256
+
+global utb_ent_cnt ulong 1
+global utb_ent_path uchar 24576
+global utb_ent_plen ulong 96
+global utb_ent_type ulong 96
+global utb_ent_mode ulong 96
+global utb_ent_off ulong 96
+global utb_ent_len ulong 96
+global utb_ent_sha uchar 6144
+global utb_ord ulong 96
+
+global utb_hdr_tgt ulong 1
+global utb_hdr_end ulong 1
+global utb_tlist ulong 17
+global utb_tcnt ulong 1
+
+text utb_def_pkg "omega-pkg"
+text utb_sums_name "SHA256SUMS.txt"
+text utb_e_bundle_open "omc: cannot open --bundle-file path\n"
+text utb_e_bundle_io "omc: failed reading --bundle-file\n"
+text utb_e_bundle_big "omc: --bundle-file exceeds 32 MiB limit\n"
+text utb_e_dup_path "omc: duplicate archive path in --tarball package\n"
+text utb_e_path_long "omc: archive path exceeds 255 bytes in --tarball package\n"
+text utb_e_ent_cap "omc: too many entries in --tarball package\n"
+text utb_e_empty_out "omc: empty compiled output for --tarball target\n"
+text utb_e_pack "omc: failed packing deterministic .tar.gz archive\n"
+text utb_e_write "omc: failed writing .tar.gz output\n"
+
+note ---- Dynamic buffer growth helpers --------------------------------------------------------
+
+fn utb_cap_ens u_need ulong to void
+  u_cur = len utb_cap
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge utb_cap u_nc
+  if lt u_r 0
+    a_full
+  end
+end
+
+fn utb_src_ens u_need ulong to void
+  u_cur = len utb_src
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge utb_src u_nc
+  if lt u_r 0
+    a_full
+  end
+end
+
+fn utb_blob_ens u_need ulong to void
+  u_cur = len utb_blob
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge utb_blob u_nc
+  if lt u_r 0
+    a_full
+  end
+end
+
+fn utb_blob_push_byte u_b uchar to void
+  u_p = get utb_blob_len 0
+  utb_blob_ens add u_p 1
+  put utb_blob u_p u_b
+  put utb_blob_len 0 add u_p 1
+end
+
+note ---- In-memory capture hooks (called when utb_cap_on != 0) --------------------------------
+
+fn utb_cap_push_region u_r ulong u_p ulong u_e ulong to void
+  u_len = ulong 0
+  if gt u_e u_p
+    u_len = sub u_e u_p
+  end
+  if eq u_len 0
+    ret
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_len
+  u_b = get a_rb u_r
+  u_off = ulong 0
+  while lt u_off u_len bound 1000000
+    u_c = sub u_len u_off
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    a_stage u_b add u_p u_off u_c
+    for u_i ulong u_c bound 65536
+      put utb_cap add add u_base u_off u_i get a_wb u_i
+    end
+    u_off = add u_off u_c
+  end
+  put utb_cap_len 0 add u_base u_len
+end
+
+fn utb_cap_wm to ulong
+  u_n = get wm_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get wm_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_so to ulong
+  u_n = get so_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get so_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_nk to ulong
+  u_n = get nk_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get nk_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_rv to ulong
+  u_n = get rv_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get rv_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_sv to ulong
+  u_n = get sv_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get sv_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_sem_id to ulong
+  u_pl = len ui_s_sempfx
+  u_base = get utb_cap_len 0
+  utb_cap_ens add add u_base u_pl 65
+  for u_i ulong u_pl bound 64
+    put utb_cap add u_base u_i get ui_s_sempfx u_i
+  end
+  u_p = add u_base u_pl
+  for u_j ulong 64 bound 64
+    put utb_cap add u_p u_j get ui_hex u_j
+  end
+  put utb_cap add u_p 64 10
+  put utb_cap_len 0 add u_p 65
+  ret 0
+end
+
+fn utb_cap_omgs_hex to int
+  u_n = get omgs_hex_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get omgs_hex_buf u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_hxp to int
+  u_n = get tm_hxp_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get tm_hxp u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_hs to int
+  u_n = get hs_out_len 0
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get hs_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_wgsl to ulong
+  u_n = get tw_len 0
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_dyn = get tw_dyn 0
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    if eq u_dyn 0
+      put utb_cap add u_base u_i get tw_fast u_i
+    else
+      put utb_cap add u_base u_i get tw_buf u_i
+    end
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_cubin to int
+  u_n = get cb_out_len 0
+  if eq u_n 0
+    ret 2
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get cb_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+fn utb_cap_sm121 to ulong
+  u_n = get tm_nbytes 0
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get tm_code u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_sm90 to ulong
+  u_n = get ts90_nbytes 0
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get ts90_code u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_xe to ulong
+  u_n = get tx_len 0
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_dyn = get tx_use_dyn 0
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    if eq u_dyn 0
+      put utb_cap add u_base u_i get tx_fast u_i
+    else
+      put utb_cap add u_base u_i get tx_bin u_i
+    end
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_spv to ulong
+  u_n = get ts_st 5
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_dyn = get ts_ob_dyn 0
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    if eq u_dyn 0
+      put utb_cap add u_base u_i get ts_ob_fast u_i
+    else
+      put utb_cap add u_base u_i get ts_ob u_i
+    end
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_ta to ulong
+  u_n = get ta_bin_len 0
+  if eq u_n 0
+    ret TB_ERR_IO
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get ta_bin u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret TB_OK
+end
+
+fn utb_cap_cc u_off ulong u_tot ulong to bool
+  if eq u_tot 0
+    ret false
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_tot
+  u_i = ulong 0
+  while lt u_i u_tot bound 100000000
+    put utb_cap add u_base u_i get cc_buf add u_off u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_tot
+  ret true
+end
+
+fn utb_cap_s103 to int
+  u_n = get s103_out_len 0
+  if eq u_n 0
+    ret 2
+  end
+  u_base = get utb_cap_len 0
+  utb_cap_ens add u_base u_n
+  u_i = ulong 0
+  while lt u_i u_n bound 100000000
+    put utb_cap add u_base u_i get s103_out u_i
+    u_i = add u_i 1
+  end
+  put utb_cap_len 0 add u_base u_n
+  ret 0
+end
+
+note ---- Target metadata helpers --------------------------------------------------------------
+
+fn utb_target_mode u_tid ulong to ulong
+  if or eq u_tid UC_TGT_A64LINUX eq u_tid UC_TGT_X86LINUX
+    ret TGZ_MODE_EXEC
+  end
+  if or eq u_tid UC_TGT_A64MACOS eq u_tid UC_TGT_RV64
+    ret TGZ_MODE_EXEC
+  end
+  ret TGZ_MODE_FILE
+end
+
+fn utb_push_txt_tmp u_pos ulong u_s view uchar * to ulong
+  u_n = len u_s
+  if gt add u_pos u_n 255
+    ret 256
+  end
+  for u_i ulong u_n bound 64
+    put utb_path_tmp add u_pos u_i get u_s u_i
+  end
+  ret add u_pos u_n
+end
+
+fn utb_push_tgt_name u_pos ulong u_tid ulong to ulong
+  if eq u_tid UC_TGT_A64LINUX
+    ret utb_push_txt_tmp u_pos uc_t_a64linux
+  end
+  if eq u_tid UC_TGT_A64MACOS
+    ret utb_push_txt_tmp u_pos uc_t_a64macos
+  end
+  if eq u_tid UC_TGT_A64EFI
+    ret utb_push_txt_tmp u_pos uc_t_a64efi
+  end
+  if eq u_tid UC_TGT_X86LINUX
+    ret utb_push_txt_tmp u_pos uc_t_x86linux
+  end
+  if eq u_tid UC_TGT_X86EFI
+    ret utb_push_txt_tmp u_pos uc_t_x86efi
+  end
+  if eq u_tid UC_TGT_WASM
+    ret utb_push_txt_tmp u_pos uc_t_wasm
+  end
+  if eq u_tid UC_TGT_STABLEHLO
+    ret utb_push_txt_tmp u_pos uc_t_stablehlo
+  end
+  if eq u_tid UC_TGT_NKI
+    ret utb_push_txt_tmp u_pos uc_t_nki
+  end
+  if eq u_tid UC_TGT_RV64
+    ret utb_push_txt_tmp u_pos uc_t_rv64
+  end
+  if eq u_tid UC_TGT_SM121
+    ret utb_push_txt_tmp u_pos uc_t_sm121
+  end
+  if eq u_tid UC_TGT_SM90
+    ret utb_push_txt_tmp u_pos uc_t_sm90
+  end
+  if eq u_tid UC_TGT_INTEL_XE
+    ret utb_push_txt_tmp u_pos uc_t_intel_xe
+  end
+  if eq u_tid UC_TGT_SPIRV
+    ret utb_push_txt_tmp u_pos uc_t_spirv
+  end
+  if eq u_tid UC_TGT_WGSL
+    ret utb_push_txt_tmp u_pos uc_t_wgsl
+  end
+  if eq u_tid UC_TGT_GFX942
+    ret utb_push_txt_tmp u_pos uc_t_gfx942
+  end
+  if eq u_tid UC_TGT_TILE_A64
+    ret utb_push_txt_tmp u_pos uc_t_tile_a64
+  end
+  if eq u_tid UC_TGT_SM103
+    ret utb_push_txt_tmp u_pos uc_t_sm103
+  end
+  ret 256
+end
+
+fn utb_src_eq u_off ulong u_len ulong u_pat view uchar * to bool
+  if ne u_len len u_pat
+    ret false
+  end
+  for u_i ulong u_len bound 64
+    if ne get utb_src add u_off u_i get u_pat u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn utb_match_src_tgt u_off ulong u_len ulong to ulong
+  if utb_src_eq u_off u_len uc_t_a64linux
+    ret UC_TGT_A64LINUX
+  end
+  if utb_src_eq u_off u_len uc_t_a64macos
+    ret UC_TGT_A64MACOS
+  end
+  if utb_src_eq u_off u_len uc_t_a64efi
+    ret UC_TGT_A64EFI
+  end
+  if or utb_src_eq u_off u_len uc_t_x86linux utb_src_eq u_off u_len uc_t_x64linux
+    ret UC_TGT_X86LINUX
+  end
+  if utb_src_eq u_off u_len uc_t_x86efi
+    ret UC_TGT_X86EFI
+  end
+  if or utb_src_eq u_off u_len uc_t_wasm utb_src_eq u_off u_len uc_t_wasm32
+    ret UC_TGT_WASM
+  end
+  if utb_src_eq u_off u_len uc_t_stablehlo
+    ret UC_TGT_STABLEHLO
+  end
+  if utb_src_eq u_off u_len uc_t_nki
+    ret UC_TGT_NKI
+  end
+  if utb_src_eq u_off u_len uc_t_rv64
+    ret UC_TGT_RV64
+  end
+  if utb_src_eq u_off u_len uc_t_sm121
+    ret UC_TGT_SM121
+  end
+  if utb_src_eq u_off u_len uc_t_sm90
+    ret UC_TGT_SM90
+  end
+  if or utb_src_eq u_off u_len uc_t_intel_xe utb_src_eq u_off u_len uc_t_xe
+    ret UC_TGT_INTEL_XE
+  end
+  if or utb_src_eq u_off u_len uc_t_spirv utb_src_eq u_off u_len uc_t_spv
+    ret UC_TGT_SPIRV
+  end
+  if utb_src_eq u_off u_len uc_t_wgsl
+    ret UC_TGT_WGSL
+  end
+  if or utb_src_eq u_off u_len uc_t_gfx942 utb_src_eq u_off u_len uc_t_amd_gfx942
+    ret UC_TGT_GFX942
+  end
+  if utb_src_eq u_off u_len uc_t_tile_a64
+    ret UC_TGT_TILE_A64
+  end
+  if utb_src_eq u_off u_len uc_t_sm103
+    ret UC_TGT_SM103
+  end
+  ret UC_TGT_NONE
+end
+
+fn utb_scan_src_hdr to void
+  put utb_hdr_tgt 0 0
+  put utb_hdr_end 0 0
+  u_n = get utb_src_len 0
+  if lt u_n 8
+    ret
+  end
+  if or ne get utb_src 0 116 or ne get utb_src 1 97 ne get utb_src 2 114
+    ret
+  end
+  if or ne get utb_src 3 103 or ne get utb_src 4 101 or ne get utb_src 5 116 ne get utb_src 6 32
+    ret
+  end
+  u_p = ulong 7
+  while lt u_p u_n bound 4096
+    if eq get utb_src u_p 10
+      u_p = add u_p 1
+      break
+    end
+    u_p = add u_p 1
+  end
+  put utb_hdr_end 0 u_p
+  u_s = ulong 7
+  while lt u_s u_p bound 256
+    u_c = get utb_src u_s
+    if and ne u_c 32 ne u_c 9
+      break
+    end
+    u_s = add u_s 1
+  end
+  u_e = u_p
+  while gt u_e u_s bound 256
+    u_c2 = get utb_src sub u_e 1
+    if or eq u_c2 10 or eq u_c2 13 or eq u_c2 32 eq u_c2 9
+      u_e = sub u_e 1
+    else
+      break
+    end
+  end
+  if gt u_e u_s
+    put utb_hdr_tgt 0 utb_match_src_tgt u_s sub u_e u_s
+  end
+end
+
+note ---- Archive entry table, SHA-256, and deterministic lexicographical sort -----------------
+
+fn utb_path_eq_ent u_ei ulong u_plen ulong to bool
+  if ne get utb_ent_plen u_ei u_plen
+    ret false
+  end
+  u_b = mul u_ei 256
+  for u_i ulong u_plen bound 256
+    if ne get utb_ent_path add u_b u_i get utb_path_tmp u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn utb_find_ent u_plen ulong to long
+  u_cnt = get utb_ent_cnt 0
+  for u_i ulong u_cnt bound 96
+    if utb_path_eq_ent u_i u_plen
+      ret long u_i
+    end
+  end
+  ret -1
+end
+
+fn utb_add_ent u_plen ulong u_type ulong u_mode ulong u_off ulong u_len ulong to long
+  if or eq u_plen 0 gt u_plen 255
+    ctWriteAll 2 utb_e_path_long
+    ret -1
+  end
+  u_cnt = get utb_ent_cnt 0
+  if ge u_cnt UTB_MAX_ENT
+    ctWriteAll 2 utb_e_ent_cap
+    ret -1
+  end
+  u_b = mul u_cnt 256
+  for u_i ulong u_plen bound 256
+    put utb_ent_path add u_b u_i get utb_path_tmp u_i
+  end
+  put utb_ent_plen u_cnt u_plen
+  put utb_ent_type u_cnt u_type
+  put utb_ent_mode u_cnt u_mode
+  put utb_ent_off u_cnt u_off
+  put utb_ent_len u_cnt u_len
+  put utb_ent_cnt 0 add u_cnt 1
+  ret long u_cnt
+end
+
+fn utb_hash_blob_ent u_ei ulong u_off ulong u_len ulong to void
+  shEnsure u_len
+  u_i = ulong 0
+  while lt u_i u_len bound 100000000
+    put sh_dat u_i get utb_blob add u_off u_i
+    u_i = add u_i 1
+  end
+  sh_all u_len
+  u_sb = mul u_ei 64
+  for u_j ulong 32 bound 32
+    u_hb = uint get sh_dig u_j
+    put utb_ent_sha add u_sb mul u_j 2 sh_hexd shr u_hb 4
+    put utb_ent_sha add u_sb add mul u_j 2 1 sh_hexd and u_hb 15
+  end
+end
+
+fn utb_build_pkg_pfx to ulong
+  u_pl = get uc_st 52
+  for u_i ulong u_pl bound 64
+    put utb_path_tmp u_i get uc_pkg u_i
+  end
+  put utb_path_tmp u_pl 47
+  ret add u_pl 1
+end
+
+fn utb_ensure_parent_dirs u_plen ulong to int
+  u_pl = get uc_st 52
+  u_pos = add u_pl 1
+  while lt u_pos u_plen bound 256
+    if eq get utb_path_tmp u_pos 47
+      u_dlen = add u_pos 1
+      u_ex = utb_find_ent u_dlen
+      if ge u_ex 0
+        if ne get utb_ent_type ulong u_ex TGZ_TYPE_DIR
+          ctWriteAll 2 utb_e_dup_path
+          ret 2
+        end
+      else
+        u_ae = utb_add_ent u_dlen TGZ_TYPE_DIR TGZ_MODE_DIR 0 0
+        if lt u_ae 0
+          ret 2
+        end
+      end
+    end
+    u_pos = add u_pos 1
+  end
+  ret 0
+end
+
+fn utb_is_sums_rel u_bi ulong to bool
+  u_al = get uc_bf_alen u_bi
+  if ne u_al len utb_sums_name
+    ret false
+  end
+  u_ab = mul u_bi 256
+  for u_i ulong u_al bound 32
+    if ne get uc_bf_arc add u_ab u_i get utb_sums_name u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn utb_read_fd_to_blob u_fd int to long
+  u_tot = ulong 0
+  u_go = true
+  while u_go bound 100000
+    u_r = read u_fd utb_chunk 0 65536
+    if lt u_r 0
+      ctWriteAll 2 utb_e_bundle_io
+      ret -1
+    end
+    if eq u_r 0
+      u_go = false
+    else
+      u_tot = add u_tot ulong u_r
+      if gt u_tot UTB_MAX_BUNDLE_SZ
+        ctWriteAll 2 utb_e_bundle_big
+        ret -1
+      end
+      u_bp = get utb_blob_len 0
+      utb_blob_ens add u_bp ulong u_r
+      for u_k ulong ulong u_r bound 65536
+        put utb_blob add u_bp u_k get utb_chunk u_k
+      end
+      put utb_blob_len 0 add u_bp ulong u_r
+    end
+  end
+  ret long u_tot
+end
+
+fn utb_open_bundle_fd u_bi ulong to long
+  u_hl = get uc_bf_hlen u_bi
+  u_hb = mul u_bi 1024
+  for u_j ulong u_hl bound 1024
+    put utb_host_tmp u_j get uc_bf_host add u_hb u_j
+  end
+  u_fd = fopen utb_host_tmp 0 u_hl 0 0
+  if lt u_fd 0
+    ctWriteAll 2 utb_e_bundle_open
+    ret -1
+  end
+  ret u_fd
+end
+
+fn utb_read_one_bundle u_bi ulong to int
+  if utb_is_sums_rel u_bi
+    ctWriteAll 2 utb_e_dup_path
+    ret 2
+  end
+  u_p = utb_build_pkg_pfx
+  u_al = get uc_bf_alen u_bi
+  if gt add u_p u_al 255
+    ctWriteAll 2 utb_e_path_long
+    ret 2
+  end
+  u_ab = mul u_bi 256
+  for u_i ulong u_al bound 256
+    put utb_path_tmp add u_p u_i get uc_bf_arc add u_ab u_i
+  end
+  u_plen = add u_p u_al
+  if ge utb_find_ent u_plen 0
+    ctWriteAll 2 utb_e_dup_path
+    ret 2
+  end
+  if ne utb_ensure_parent_dirs u_plen 0
+    ret 2
+  end
+  u_fd = utb_open_bundle_fd u_bi
+  if lt u_fd 0
+    ret 2
+  end
+  u_off = get utb_blob_len 0
+  u_tot0 = utb_read_fd_to_blob int u_fd
+  u_c2 = fclose int u_fd
+  if lt u_tot0 0
+    ret 2
+  end
+  u_ei = utb_add_ent u_plen TGZ_TYPE_FILE TGZ_MODE_FILE u_off ulong u_tot0
+  if lt u_ei 0
+    ret 2
+  end
+  utb_hash_blob_ent ulong u_ei u_off ulong u_tot0
+  ret 0
+end
+
+fn utb_build_artifact_path u_tid ulong u_multi bool to ulong
+  u_p = utb_build_pkg_pfx
+  u_bl = get uc_st 54
+  if gt add u_p u_bl 255
+    ret 256
+  end
+  for u_i ulong u_bl bound 64
+    put utb_path_tmp add u_p u_i get uc_bin u_i
+  end
+  u_p = add u_p u_bl
+  if u_multi
+    if ge u_p 255
+      ret 256
+    end
+    put utb_path_tmp u_p 45
+    u_p = add u_p 1
+    u_p = utb_push_tgt_name u_p u_tid
+  end
+  ret u_p
+end
+
+fn utb_path_is_sums_tmp u_plen ulong to bool
+  u_pl = get uc_st 52
+  u_rstart = add u_pl 1
+  if le u_plen u_rstart
+    ret false
+  end
+  u_rl = sub u_plen u_rstart
+  if ne u_rl len utb_sums_name
+    ret false
+  end
+  for u_i ulong u_rl bound 32
+    if ne get utb_path_tmp add u_rstart u_i get utb_sums_name u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn utb_precheck_targets to int
+  u_tc = get utb_tcnt 0
+  u_multi = gt u_tc 1
+  for u_i ulong u_tc bound 17
+    u_tid = get utb_tlist u_i
+    u_plen = utb_build_artifact_path u_tid u_multi
+    if gt u_plen 255
+      ctWriteAll 2 utb_e_path_long
+      ret 2
+    end
+    if utb_path_is_sums_tmp u_plen
+      ctWriteAll 2 utb_e_dup_path
+      ret 2
+    end
+    if ge utb_find_ent u_plen 0
+      ctWriteAll 2 utb_e_dup_path
+      ret 2
+    end
+  end
+  ret 0
+end
+
+fn utb_reset_between_targets to void
+  omc_reset_state
+  for u_a ulong 4
+    put ut_st u_a 0
+  end
+  for u_b ulong 12
+    put ogv_state u_b 0
+  end
+  put ogv_hex_numbers 0 0
+  put ogv_extra_functions 0 0
+  put og_source 0 0
+  for u_c ulong 3
+    put osf_ready u_c 0
+  end
+  put osf_user_end 0 0
+  for u_d ulong 676 bound 676
+    put osf_seen u_d 0
+  end
+  for u_e ulong 8
+    put ud_st u_e 0
+  end
+end
+
+fn utb_restore_stdin u_strip_hdr bool to void
+  u_off = ulong 0
+  if u_strip_hdr
+    u_off = get utb_hdr_end 0
+  end
+  u_tot = get utb_src_len 0
+  u_len = ulong 0
+  if gt u_tot u_off
+    u_len = sub u_tot u_off
+  end
+  ud_ens_in add u_len 1
+  u_i = ulong 0
+  while lt u_i u_len bound 100000000
+    put ud_in u_i get utb_src add u_off u_i
+    u_i = add u_i 1
+  end
+  put ud_st 0 u_len
+  put ud_st 1 0
+  put ud_st 2 0
+  put ud_st 3 0
+  put ud_st 4 0
+  put ud_st 5 0
+  put ud_st 6 0
+end
+
+fn utb_compile_one u_ti ulong u_tid ulong u_strip_hdr bool to int
+  if gt u_ti 0
+    utb_reset_between_targets
+  end
+  utb_restore_stdin u_strip_hdr
+  put uc_st 0 u_tid
+  put utb_cap_len 0 0
+  put utb_cap_rc 0 0
+  put utb_cap_on 0 1
+  u_rc = int 0
+  if and eq u_tid UC_TGT_SM103 ne get uc_st 13 0
+    u_rc = ug_run_sm103_cli
+  else
+    u_rc = ud_run_body
+  end
+  put utb_cap_on 0 0
+  if ne u_rc 0
+    ret u_rc
+  end
+  if ne get utb_cap_rc 0 0
+    ret int get utb_cap_rc 0
+  end
+  u_clen = get utb_cap_len 0
+  if eq u_clen 0
+    ctWriteAll 2 utb_e_empty_out
+    ret 2
+  end
+  u_off = get utb_blob_len 0
+  utb_blob_ens add u_off u_clen
+  u_i = ulong 0
+  while lt u_i u_clen bound 100000000
+    put utb_blob add u_off u_i get utb_cap u_i
+    u_i = add u_i 1
+  end
+  put utb_blob_len 0 add u_off u_clen
+  u_plen = utb_build_artifact_path u_tid gt get utb_tcnt 0 1
+  u_mode = utb_target_mode u_tid
+  u_ei = utb_add_ent u_plen TGZ_TYPE_FILE u_mode u_off u_clen
+  if lt u_ei 0
+    ret 2
+  end
+  utb_hash_blob_ent ulong u_ei u_off u_clen
+  ret 0
+end
+
+fn utb_ent_less u_a ulong u_b ulong to bool
+  u_la = get utb_ent_plen u_a
+  u_lb = get utb_ent_plen u_b
+  u_min = u_la
+  if lt u_lb u_min
+    u_min = u_lb
+  end
+  u_ba = mul u_a 256
+  u_bb = mul u_b 256
+  for u_i ulong u_min bound 256
+    u_ca = get utb_ent_path add u_ba u_i
+    u_cb = get utb_ent_path add u_bb u_i
+    if lt u_ca u_cb
+      ret true
+    end
+    if gt u_ca u_cb
+      ret false
+    end
+  end
+  ret lt u_la u_lb
+end
+
+fn utb_sort_entries to void
+  u_n = get utb_ent_cnt 0
+  for u_i ulong u_n bound 96
+    put utb_ord u_i u_i
+  end
+  u_k = ulong 1
+  while lt u_k u_n bound 96
+    u_cur = get utb_ord u_k
+    u_j = u_k
+    while gt u_j 0 bound 96
+      u_prev = get utb_ord sub u_j 1
+      if utb_ent_less u_cur u_prev
+        put utb_ord u_j u_prev
+        u_j = sub u_j 1
+      else
+        break
+      end
+    end
+    put utb_ord u_j u_cur
+    u_k = add u_k 1
+  end
+end
+
+fn utb_append_one_sum u_ei ulong u_rstart ulong to void
+  u_sb = mul u_ei 64
+  for u_h ulong 64 bound 64
+    utb_blob_push_byte get utb_ent_sha add u_sb u_h
+  end
+  utb_blob_push_byte 32
+  utb_blob_push_byte 32
+  u_pb = mul u_ei 256
+  u_plen = get utb_ent_plen u_ei
+  u_p = u_rstart
+  while lt u_p u_plen bound 256
+    utb_blob_push_byte get utb_ent_path add u_pb u_p
+    u_p = add u_p 1
+  end
+  utb_blob_push_byte 10
+end
+
+fn utb_append_sha256sums to int
+  u_off = get utb_blob_len 0
+  u_pl = get uc_st 52
+  u_rstart = add u_pl 1
+  u_n = get utb_ent_cnt 0
+  for u_k ulong u_n bound 96
+    u_ei = get utb_ord u_k
+    if ne get utb_ent_type u_ei TGZ_TYPE_FILE
+      continue
+    end
+    utb_append_one_sum u_ei u_rstart
+  end
+  u_slen = sub get utb_blob_len 0 u_off
+  u_p0 = utb_build_pkg_pfx
+  u_p1 = utb_push_txt_tmp u_p0 utb_sums_name
+  if gt u_p1 255
+    ctWriteAll 2 utb_e_path_long
+    ret 2
+  end
+  u_ae = utb_add_ent u_p1 TGZ_TYPE_FILE TGZ_MODE_FILE u_off u_slen
+  if lt u_ae 0
+    ret 2
+  end
+  ret 0
+end
+
+fn utb_stream_blob_to_tgz u_off ulong u_dlen ulong to int
+  u_done = ulong 0
+  while lt u_done u_dlen bound 1000000
+    u_c = sub u_dlen u_done
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    for u_j ulong u_c bound 65536
+      put utb_chunk u_j get utb_blob add add u_off u_done u_j
+    end
+    if ne tgz_write_data utb_chunk 0 u_c TGZ_OK
+      ctWriteAll 2 utb_e_pack
+      ret 2
+    end
+    u_done = add u_done u_c
+  end
+  ret 0
+end
+
+fn utb_pack_one_ent u_ei ulong to int
+  u_plen = get utb_ent_plen u_ei
+  u_pb = mul u_ei 256
+  for u_i ulong u_plen bound 256
+    put utb_path_tmp u_i get utb_ent_path add u_pb u_i
+  end
+  u_ty = get utb_ent_type u_ei
+  u_md = get utb_ent_mode u_ei
+  if eq u_ty TGZ_TYPE_DIR
+    if ne tgz_add_dir utb_path_tmp u_plen u_md TGZ_OK
+      ctWriteAll 2 utb_e_pack
+      ret 2
+    end
+    ret 0
+  end
+  u_dlen = get utb_ent_len u_ei
+  if ne tgz_begin_file utb_path_tmp u_plen u_md u_dlen TGZ_OK
+    ctWriteAll 2 utb_e_pack
+    ret 2
+  end
+  if ne utb_stream_blob_to_tgz get utb_ent_off u_ei u_dlen 0
+    ret 2
+  end
+  if ne tgz_end_file TGZ_OK
+    ctWriteAll 2 utb_e_pack
+    ret 2
+  end
+  ret 0
+end
+
+fn utb_pack_archive to int
+  tgz_reset
+  u_n = get utb_ent_cnt 0
+  for u_k ulong u_n bound 96
+    u_ei = get utb_ord u_k
+    if ne utb_pack_one_ent u_ei 0
+      ret 2
+    end
+  end
+  if ne tgz_finish_gz TGZ_OK
+    ctWriteAll 2 utb_e_pack
+    ret 2
+  end
+  ret 0
+end
+
+fn utb_write_gz_fd u_fd int to int
+  u_tot = tgz_gz_len
+  u_pos = ulong 0
+  while lt u_pos u_tot bound 1000000
+    u_c = sub u_tot u_pos
+    if gt u_c 65536
+      u_c = ulong 65536
+    end
+    u_w = write u_fd tgz_gz u_pos u_c
+    if le u_w 0
+      ret 2
+    end
+    u_pos = add u_pos ulong u_w
+  end
+  ret 0
+end
+
+fn utb_open_tmp_644 to long
+  for u_try ulong 16 bound 16
+    u_seq = add get ud_out_st 2 1
+    put ud_out_st 2 u_seq
+    u_tl = ud_build_tmp_path u_seq
+    if eq u_tl 0
+      ret -22
+    end
+    u_fd = fopen ud_tmp_path 0 u_tl 193 420
+    if ge u_fd 0
+      ret u_fd
+    end
+    if ne u_fd -17
+      ret u_fd
+    end
+  end
+  ret -17
+end
+
+fn utb_write_final_gz to int
+  if eq get uc_st 3 0
+    if ne utb_write_gz_fd 1 0
+      ctWriteAll 2 utb_e_write
+      ret 2
+    end
+    ret 0
+  end
+  if ud_is_special_dev
+    u_ol = get uc_st 4
+    u_fd0 = fopen uc_out 0 u_ol 1 0
+    if lt u_fd0 0
+      ctWriteAll 2 utb_e_write
+      ret 2
+    end
+    u_rc0 = utb_write_gz_fd int u_fd0
+    u_cc0 = fclose int u_fd0
+    if or ne u_rc0 0 lt u_cc0 0
+      ctWriteAll 2 utb_e_write
+      ret 2
+    end
+    ret 0
+  end
+  u_fd = utb_open_tmp_644
+  if lt u_fd 0
+    ctWriteAll 2 utb_e_write
+    ret 2
+  end
+  u_rc = utb_write_gz_fd int u_fd
+  u_cc = fclose int u_fd
+  if or ne u_rc 0 lt u_cc 0
+    u_u1 = unlink ud_tmp_path 0 get ud_out_st 1
+    ctWriteAll 2 utb_e_write
+    ret 2
+  end
+  if ne ud_rename_tmp_to_out 0
+    u_u2 = unlink ud_tmp_path 0 get ud_out_st 1
+    ctWriteAll 2 utb_e_write
+    ret 2
+  end
+  ret 0
+end
+
+fn utb_init_defaults to void
+  if eq get uc_st 51 0
+    for u_i ulong len utb_def_pkg bound 64
+      put uc_pkg u_i get utb_def_pkg u_i
+    end
+    put uc_st 51 1
+    put uc_st 52 len utb_def_pkg
+  end
+  if eq get uc_st 53 0
+    u_pl = get uc_st 52
+    for u_j ulong u_pl bound 64
+      put uc_bin u_j get uc_pkg u_j
+    end
+    put uc_st 53 1
+    put uc_st 54 u_pl
+  end
+end
+
+fn utb_load_stdin_src to int
+  u_need_stdin = true
+  if and eq get uc_st 55 1 and eq get uc_tgts 0 UC_TGT_SM103 ne get uc_st 13 0
+    u_need_stdin = false
+  end
+  if u_need_stdin
+    ud_read_stdin
+    if ne get ud_st 2 0
+      ret 1
+    end
+    u_sn = get ud_st 0
+    utb_src_ens add u_sn 1
+    u_si = ulong 0
+    while lt u_si u_sn bound 100000000
+      put utb_src u_si get ud_in u_si
+      u_si = add u_si 1
+    end
+    put utb_src_len 0 u_sn
+    utb_scan_src_hdr
+  else
+    put utb_src_len 0 0
+    put utb_hdr_tgt 0 0
+    put utb_hdr_end 0 0
+  end
+  u_cli_tc = get uc_st 55
+  if gt u_cli_tc 0
+    for u_t ulong u_cli_tc bound 17
+      put utb_tlist u_t get uc_tgts u_t
+    end
+    put utb_tcnt 0 u_cli_tc
+  else
+    put utb_tcnt 0 1
+    if ne get utb_hdr_tgt 0 0
+      put utb_tlist 0 get utb_hdr_tgt 0
+    else
+      put utb_tlist 0 UC_TGT_A64LINUX
+    end
+  end
+  ret 0
+end
+
+fn utb_run to int
+  utb_init_defaults
+  put utb_blob_len 0 0
+  put utb_ent_cnt 0 0
+  u_rlen = utb_build_pkg_pfx
+  u_re = utb_add_ent u_rlen TGZ_TYPE_DIR TGZ_MODE_DIR 0 0
+  if lt u_re 0
+    ret 2
+  end
+  u_bc = get uc_st 57
+  for u_bi ulong u_bc bound 16
+    u_brc = utb_read_one_bundle u_bi
+    if ne u_brc 0
+      ret u_brc
+    end
+  end
+  u_src_rc = utb_load_stdin_src
+  if ne u_src_rc 0
+    ret u_src_rc
+  end
+  if ne utb_precheck_targets 0
+    ret 2
+  end
+  u_strip = and gt get uc_st 55 0 gt get utb_hdr_end 0 0
+  u_tc = get utb_tcnt 0
+  for u_ti ulong u_tc bound 17
+    u_crc = utb_compile_one u_ti get utb_tlist u_ti u_strip
+    if ne u_crc 0
+      ret u_crc
+    end
+  end
+  utb_sort_entries
+  if ne utb_append_sha256sums 0
+    ret 2
+  end
+  utb_sort_entries
+  if ne utb_pack_archive 0
+    ret 2
+  end
+  ret utb_write_final_gz
+end

@@ -1,0 +1,452 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note protocol/memlend/src/memlend_core.om: Target-independent OMML01 wire codec,
+note 128-bit Goldilocks Poseidon2-E2M1 capability MAC, FNV-1a 64 integrity,
+note Hailo AI HAT+ PCIe tier classifier, and IPv4/NBD helpers.
+note Zero syscalls, dit=0 ARMv8.2 Pi 5 safe, all top-level symbols ml_ / ML_.
+
+const ML_HDR_LEN ulong 80
+const ML_MAX_CHUNK ulong 65536
+const ML_VER ulong 1
+
+const ML_OP_STAT ulong 1
+const ML_OP_ALLOC ulong 2
+const ML_OP_PUT ulong 3
+const ML_OP_GET ulong 4
+const ML_OP_CAS ulong 5
+const ML_OP_YIELD ulong 6
+const ML_OP_PEER_REG ulong 7
+const ML_OP_PEER_LIST ulong 8
+const ML_OP_CA_PUT ulong 9
+const ML_OP_CA_GET ulong 10
+
+const ML_ST_OK ulong 0
+const ML_ST_AUTH_DENY ulong 1
+const ML_ST_STALE_GEN ulong 2
+const ML_ST_OOM ulong 3
+const ML_ST_BOUNDS ulong 4
+const ML_ST_NOT_FOUND ulong 5
+const ML_ST_CAS_MISMATCH ulong 6
+const ML_ST_YIELDED ulong 7
+const ML_ST_BAD_OP ulong 8
+
+const ML_FL_REPLY ulong 1
+const ML_FL_IMMUTABLE ulong 2
+const ML_FL_HAILO ulong 4
+const ML_FL_YIELD ulong 8
+
+const ML_HAILO_NONE ulong 0
+const ML_HAILO_8 ulong 1
+const ML_HAILO_10H ulong 2
+
+const ML_GL_P ulong 18446744069414584321
+const ML_GL_EPS ulong 4294967295
+const ML_GL_M32 ulong 4294967295
+
+const ML_DEF_KEY0 ulong 7640891576956012808
+const ML_DEF_KEY1 ulong 13503953896175478587
+const ML_DOM_TAG ulong 5714122773968912433
+
+const ML_FNV_OFF ulong 14695981039346656037
+const ML_FNV_PRM ulong 1099511628211
+
+global ml_pstate ulong 8
+global ml_ptmp ulong 8
+global ml_m128 ulong 2
+global ml_mac ulong 2
+global ml_key ulong 2
+global ml_hfields ulong 12
+global ml_numbuf uchar 32
+global ml_txhdr uchar 80
+global ml_rxhdr uchar 80
+
+fn ml_key_init to void
+  if and eq get ml_key 0 0 eq get ml_key 1 0
+    put ml_key 0 ML_DEF_KEY0
+    put ml_key 1 ML_DEF_KEY1
+  end
+end
+
+fn ml_key_set k0 ulong k1 ulong to void
+  put ml_key 0 k0
+  put ml_key 1 k1
+end
+
+fn ml_le16_get b view uchar * off ulong to ulong
+  b0 = ulong get b off
+  b1 = ulong get b add off 1
+  ret or b0 shl b1 8
+end
+
+fn ml_le32_get b view uchar * off ulong to ulong
+  lo = ml_le16_get b off
+  hi = ml_le16_get b add off 2
+  ret or lo shl hi 16
+end
+
+fn ml_le64_get b view uchar * off ulong to ulong
+  lo = ml_le32_get b off
+  hi = ml_le32_get b add off 4
+  ret or lo shl hi 32
+end
+
+fn ml_be16_get b view uchar * off ulong to ulong
+  b0 = ulong get b off
+  b1 = ulong get b add off 1
+  ret or shl b0 8 b1
+end
+
+fn ml_be32_get b view uchar * off ulong to ulong
+  hi = ml_be16_get b off
+  lo = ml_be16_get b add off 2
+  ret or shl hi 16 lo
+end
+
+fn ml_be64_get b view uchar * off ulong to ulong
+  hi = ml_be32_get b off
+  lo = ml_be32_get b add off 4
+  ret or shl hi 32 lo
+end
+
+fn ml_tx_le16 off ulong v ulong to void
+  put ml_txhdr off uchar and v 255
+  put ml_txhdr add off 1 uchar and shr v 8 255
+end
+
+fn ml_tx_le32 off ulong v ulong to void
+  ml_tx_le16 off v
+  ml_tx_le16 add off 2 shr v 16
+end
+
+fn ml_tx_le64 off ulong v ulong to void
+  ml_tx_le32 off v
+  ml_tx_le32 add off 4 shr v 32
+end
+
+fn ml_fnv64 b view uchar * off ulong n ulong to ulong
+  h = ML_FNV_OFF
+  i = ulong 0
+  while lt i n bound 1048576
+    h = xor h ulong get b add off i
+    h = mul h ML_FNV_PRM
+    i = add i 1
+  end
+  ret h
+end
+
+fn ml_u64_mul128 a ulong b ulong to void
+  a0 = and a ML_GL_M32
+  a1 = shr a 32
+  b0 = and b ML_GL_M32
+  b1 = shr b 32
+  p00 = mul a0 b0
+  p01 = mul a0 b1
+  p10 = mul a1 b0
+  p11 = mul a1 b1
+  mid = add shr p00 32 add and p01 ML_GL_M32 and p10 ML_GL_M32
+  put ml_m128 0 or and p00 ML_GL_M32 shl and mid ML_GL_M32 32
+  put ml_m128 1 add p11 add shr p01 32 add shr p10 32 shr mid 32
+end
+
+fn ml_gl_red x ulong to ulong
+  if ge x ML_GL_P
+    ret sub x ML_GL_P
+  end
+  ret x
+end
+
+fn ml_gl_add a ulong b ulong to ulong
+  s = add a b
+  if lt s a
+    s = add s ML_GL_EPS
+  end
+  ret ml_gl_red s
+end
+
+fn ml_gl_sub a ulong b ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub add a ML_GL_P b
+end
+
+fn ml_gl_mul a ulong b ulong to ulong
+  ml_u64_mul128 a b
+  lo = get ml_m128 0
+  hi = get ml_m128 1
+  h0 = and hi ML_GL_M32
+  h1 = shr hi 32
+  t1 = ml_gl_sub ml_gl_red lo h1
+  t2 = mul h0 ML_GL_EPS
+  ret ml_gl_add t1 ml_gl_red t2
+end
+
+fn ml_gl_sbox7 x ulong to ulong
+  x2 = ml_gl_mul x x
+  x3 = ml_gl_mul x2 x
+  x6 = ml_gl_mul x3 x3
+  ret ml_gl_mul x6 x
+end
+
+fn ml_pos_mds to void
+  s = ulong 0
+  for i ulong 8
+    s = ml_gl_add s get ml_pstate i
+  end
+  for i ulong 8
+    d = add i 1
+    t = ml_gl_add s ml_gl_mul get ml_pstate i d
+    put ml_ptmp i t
+  end
+  for i ulong 8
+    put ml_pstate i get ml_ptmp i
+  end
+end
+
+fn ml_pos_perm to void
+  for r ulong 12
+    rc = add mul add r 1 2654435761 1315423911
+    for i ulong 8
+      v = ml_gl_add get ml_pstate i ml_gl_red add rc mul i 17
+      if or lt r 4 or ge r 8 eq i 0
+        v = ml_gl_sbox7 v
+      end
+      put ml_pstate i v
+    end
+    ml_pos_mds
+  end
+end
+
+fn ml_mac_compute hdr view uchar * pfnv ulong to void
+  ml_key_init
+  put ml_pstate 0 ml_gl_red get ml_key 0
+  put ml_pstate 1 ml_gl_red get ml_key 1
+  put ml_pstate 2 ml_gl_red ML_DOM_TAG
+  put ml_pstate 3 ml_gl_red pfnv
+  put ml_pstate 4 ml_gl_red ml_le64_get hdr 0
+  put ml_pstate 5 ml_gl_red ml_le64_get hdr 8
+  put ml_pstate 6 ml_gl_red ml_le64_get hdr 16
+  put ml_pstate 7 ml_gl_red ml_le64_get hdr 24
+  ml_pos_perm
+  put ml_pstate 0 ml_gl_add get ml_pstate 0 ml_gl_red ml_le64_get hdr 32
+  put ml_pstate 1 ml_gl_add get ml_pstate 1 ml_gl_red ml_le64_get hdr 40
+  put ml_pstate 2 ml_gl_add get ml_pstate 2 ml_gl_red ml_le64_get hdr 48
+  put ml_pstate 3 ml_gl_add get ml_pstate 3 ml_gl_red ml_le64_get hdr 56
+  put ml_pstate 4 ml_gl_add get ml_pstate 4 ml_gl_red pfnv
+  put ml_pstate 5 ml_gl_add get ml_pstate 5 ml_gl_red get ml_key 0
+  put ml_pstate 6 ml_gl_add get ml_pstate 6 ml_gl_red get ml_key 1
+  ml_pos_perm
+  put ml_mac 0 get ml_pstate 0
+  put ml_mac 1 get ml_pstate 1
+end
+
+fn ml_hdr_valid_magic hdr view uchar * to bool
+  if ne get hdr 0 79
+    ret false
+  end
+  if ne get hdr 1 77
+    ret false
+  end
+  if ne get hdr 2 77
+    ret false
+  end
+  if ne get hdr 3 76
+    ret false
+  end
+  if ne get hdr 4 48
+    ret false
+  end
+  if ne get hdr 5 49
+    ret false
+  end
+  ret eq ml_le16_get hdr 6 ML_VER
+end
+
+fn ml_hdr_pack_tx pfnv ulong to void
+  put ml_txhdr 0 79
+  put ml_txhdr 1 77
+  put ml_txhdr 2 77
+  put ml_txhdr 3 76
+  put ml_txhdr 4 48
+  put ml_txhdr 5 49
+  ml_tx_le16 6 ML_VER
+  ml_tx_le16 8 get ml_hfields 0
+  ml_tx_le16 10 get ml_hfields 1
+  ml_tx_le32 12 get ml_hfields 2
+  ml_tx_le64 16 get ml_hfields 3
+  ml_tx_le64 24 get ml_hfields 4
+  ml_tx_le64 32 get ml_hfields 5
+  ml_tx_le64 40 get ml_hfields 6
+  ml_tx_le64 48 get ml_hfields 7
+  ml_tx_le64 56 get ml_hfields 8
+  ml_mac_compute ml_txhdr pfnv
+  ml_tx_le64 64 get ml_mac 0
+  ml_tx_le64 72 get ml_mac 1
+end
+
+fn ml_hdr_unpack hdr view uchar * pfnv ulong to bool
+  if not ml_hdr_valid_magic hdr
+    ret false
+  end
+  ml_mac_compute hdr pfnv
+  t0 = ml_le64_get hdr 64
+  t1 = ml_le64_get hdr 72
+  diff = or xor t0 get ml_mac 0 xor t1 get ml_mac 1
+  if ne diff 0
+    ret false
+  end
+  put ml_hfields 0 ml_le16_get hdr 8
+  put ml_hfields 1 ml_le16_get hdr 10
+  put ml_hfields 2 ml_le32_get hdr 12
+  put ml_hfields 3 ml_le64_get hdr 16
+  put ml_hfields 4 ml_le64_get hdr 24
+  put ml_hfields 5 ml_le64_get hdr 32
+  put ml_hfields 6 ml_le64_get hdr 40
+  put ml_hfields 7 ml_le64_get hdr 48
+  put ml_hfields 8 ml_le64_get hdr 56
+  ret true
+end
+
+fn ml_classify_hailo vid ulong did ulong to ulong
+  if ne vid 7776
+    ret ML_HAILO_NONE
+  end
+  if eq did 10340
+    ret ML_HAILO_8
+  end
+  if eq did 17860
+    ret ML_HAILO_10H
+  end
+  ret ML_HAILO_NONE
+end
+
+fn ml_hailo_pack tier ulong npu_mb ulong to ulong
+  ret or shl and tier 255 32 and npu_mb 4294967295
+end
+
+fn ml_hailo_tier packed ulong to ulong
+  ret and shr packed 32 255
+end
+
+fn ml_hailo_mb packed ulong to ulong
+  ret and packed 4294967295
+end
+
+fn ml_parse_u64 s view uchar * off ulong n ulong to long
+  if eq n 0
+    ret -1
+  end
+  v = ulong 0
+  i = ulong 0
+  while lt i n bound 32
+    c = ulong get s add off i
+    if or lt c 48 gt c 57
+      ret -1
+    end
+    v = add mul v 10 sub c 48
+    i = add i 1
+  end
+  ret long v
+end
+
+fn ml_parse_hex s view uchar * off ulong n ulong to long
+  if eq n 0
+    ret -1
+  end
+  p = off
+  e = add off n
+  if ge sub e p 2
+    if and eq get s p 48 or eq get s add p 1 120 eq get s add p 1 88
+      p = add p 2
+    end
+  end
+  if eq p e
+    ret -1
+  end
+  v = ulong 0
+  while lt p e bound 32
+    c = ulong get s p
+    d = ulong 99
+    if and ge c 48 le c 57
+      d = sub c 48
+    end
+    if and ge c 97 le c 102
+      d = add sub c 97 10
+    end
+    if and ge c 65 le c 70
+      d = add sub c 65 10
+    end
+    if eq d 99
+      ret -1
+    end
+    v = or shl v 4 d
+    p = add p 1
+  end
+  ret long v
+end
+
+fn ml_parse_ipv4 s view uchar * n ulong to long
+  res = ulong 0
+  oct = ulong 0
+  cur = ulong 0
+  digs = ulong 0
+  i = ulong 0
+  while lt i n bound 32
+    c = ulong get s i
+    if eq c 46
+      if or eq digs 0 gt cur 255
+        ret -1
+      end
+      res = or shl res 8 cur
+      oct = add oct 1
+      cur = ulong 0
+      digs = ulong 0
+    else
+      if or lt c 48 gt c 57
+        ret -1
+      end
+      cur = add mul cur 10 sub c 48
+      digs = add digs 1
+      if gt digs 3
+        ret -1
+      end
+    end
+    i = add i 1
+  end
+  if or ne oct 3 or eq digs 0 gt cur 255
+    ret -1
+  end
+  ret long or shl res 8 cur
+end
+
+fn ml_fmt_u64 v ulong to ulong
+  if eq v 0
+    put ml_numbuf 0 48
+    ret 1
+  end
+  tmp = new uchar 24 0
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put tmp n uchar add rem x 10 48
+    n = add n 1
+    x = div x 10
+  end
+  for i ulong n bound 24
+    put ml_numbuf i get tmp sub sub n 1 i
+  end
+  ret n
+end
+
+fn ml_fmt_hex64 v ulong to ulong
+  for i ulong 16
+    sh = mul sub 15 i 4
+    nib = and shr v sh 15
+    if lt nib 10
+      put ml_numbuf i uchar add nib 48
+    else
+      put ml_numbuf i uchar add sub nib 10 97
+    end
+  end
+  ret 16
+end

@@ -1,0 +1,7 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omarc_app.om: Standalone CLI wrapper for omarc_lib.om (composed for omc --build-app omarc).
+
+fn main to int
+  ret oarc_run 1
+end

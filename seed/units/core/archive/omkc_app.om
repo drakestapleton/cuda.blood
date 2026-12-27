@@ -1,0 +1,7 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omkc_app.om: Standalone CLI wrapper for omkc_lib.om (composed for omc --build-app omkc).
+
+fn main to int
+  ret omkc_run 1
+end

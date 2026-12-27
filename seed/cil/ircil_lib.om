@@ -1,0 +1,3333 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/cil/ircil_lib.om: Pure Seeded OM-2 OSC1IR v1/v7 -> ECMA-335 PE32+/CLI (.dll) Backend.
+note Library unit for Unified Rung-6 omc (no om2 header, no fn main; cl_/CL_ prefix, u_* locals).
+note Dynamic enlarge pools (cl_in, cl_out, cl_code, cl_str, cl_blob, cl_tbl) keep BSS lean.
+note Emits real standards-compliant ECMA-335 PE32+/CLI assemblies with:
+note   - DOS + PE32+ (Magic 0x020B) + COFF + .text section headers
+note   - CLI IMAGE_COR20_HEADER (ILONLY, EntryPointToken for main when present)
+note   - BSJB Metadata Root with #~, #Strings, #US, #GUID, #Blob streams
+note   - Module, TypeRef, TypeDef, optional Field, MethodDef, StandAloneSig, Assembly, AssemblyRef
+note   - Fat CIL method bodies for i8..u64, f32, f64, bool, calls, recursion, branches, traps, v7 regions
+
+const CL_MAX_IN ulong 8388608
+const CL_MAX_V1_IN ulong 2620251
+const CL_MAX_OUT ulong 8388608
+const CL_TEXT_RVA ulong 0x2000
+const CL_CODE_RVA ulong 0x2048
+
+global cl_in uchar *
+global cl_in_len ulong 1
+global cl_out uchar *
+global cl_out_len ulong 1
+global cl_code uchar *
+global cl_code_len ulong 1
+global cl_str uchar *
+global cl_str_len ulong 1
+global cl_blob uchar *
+global cl_blob_len ulong 1
+global cl_tbl uchar *
+global cl_tbl_len ulong 1
+
+note cl_state slots:
+note   0=in_pos, 1=in_size, 2=out_pos, 3=nparams, 4=nvregs, 5=nblocks, 6=ninsns,
+note   7=nfuncs, 8=version, 9=nregions, 10=nmodregs, 11=v7_feat, 12=pub_funcs,
+note   13=total_methods, 14=n_locsigs, 15=entry_tok, 16=cctor_idx, 17=npatch,
+note   18=body_il_start, 19=scratch_i4, 20=scratch_i8, 21=n_typerefs, 22=local_reg_base
+global cl_state ulong 32
+global cl_err ulong 1
+global cl_allow_rec ulong 1
+global cl_source_helpers ulong 1
+
+note Function metadata (up to 64 OSC1IR funcs + 2 synthetic: .cctor and $EntryPoint)
+global cl_starts ulong 64
+global cl_names ulong 64
+global cl_namelen ulong 64
+global cl_params ulong 64
+global cl_returns ulong 64
+global cl_sigs ulong 384
+global cl_m_rva ulong 68
+global cl_m_nameoff ulong 68
+global cl_m_sigoff ulong 68
+global cl_m_flags ulong 68
+global cl_m_locsig ulong 68
+global cl_ls_blob ulong 68
+
+note Per-function IR arrays
+global cl_types ulong 480
+global cl_first ulong 512
+global cl_counts ulong 512
+global cl_ops ulong 4096
+global cl_subs ulong 4096
+global cl_dest ulong 4096
+global cl_arg0 ulong 4096
+global cl_arg1 ulong 4096
+global cl_immed ulong 4096
+global cl_nargs ulong 4096
+global cl_args ulong 24576
+global cl_cover uchar 4096
+global cl_dins ulong 4096
+global cl_douts ulong 4096
+global cl_work ulong 8
+
+note OSC1IR v7 region tables
+global cl_rname ulong 1024
+global cl_rnlen ulong 1024
+global cl_rtag ulong 1024
+global cl_rclass ulong 1024
+global cl_rowner ulong 1024
+global cl_rcount ulong 1024
+global cl_rdata ulong 1024
+global cl_rfld ulong 1024
+global cl_rloc ulong 1024
+global cl_fld_nameoff ulong 1024
+global cl_fld_sigoff ulong 1024
+global cl_rin ulong 8192
+global cl_rout ulong 8192
+global cl_rwork ulong 16
+global cl_reach uchar 512
+
+note Basic-block offsets and branch backpatch table
+global cl_bboff ulong 512
+global cl_ppos ulong 4096
+global cl_ptgt ulong 4096
+
+note Standard string/blob offsets
+note [0]=<Module> [1]=Program [2]=OmegaModule.dll [3]=OmegaModule [4]=mscorlib
+note [5]=System [6]=Object [7]=.cctor [8]=$EntryPoint [9]=pub_tok_blob
+note [10..19]=prim type names (Byte,UInt16,UInt32,UInt64,SByte,Int16,Int32,Int64,Single,Double)
+global cl_soffs ulong 24
+
+text cl_magic6 "OSC1IR"
+text cl_s_module "<Module>"
+text cl_s_prog "Program"
+text cl_s_moddll "OmegaModule.dll"
+text cl_s_asmname "OmegaModule"
+text cl_s_mscorlib "mscorlib"
+text cl_s_system "System"
+text cl_s_object "Object"
+text cl_s_cctor ".cctor"
+text cl_s_entry "$EntryPoint"
+text cl_s_main_lo "main"
+text cl_s_main_hi "Main"
+text cl_s_ver "v4.0.30319"
+text cl_s_text ".text"
+text cl_s_st_tilde "#~"
+text cl_s_st_str "#Strings"
+text cl_s_st_us "#US"
+text cl_s_st_guid "#GUID"
+text cl_s_st_blob "#Blob"
+text cl_s_t_u1 "Byte"
+text cl_s_t_u2 "UInt16"
+text cl_s_t_u4 "UInt32"
+text cl_s_t_u8 "UInt64"
+text cl_s_t_i1 "SByte"
+text cl_s_t_i2 "Int16"
+text cl_s_t_i4 "Int32"
+text cl_s_t_i8 "Int64"
+text cl_s_t_r4 "Single"
+text cl_s_t_r8 "Double"
+text cl_s_dosmsg "This program cannot be run in DOS mode.\n$"
+text cl_s_guid16 "OMEGA-CIL-ECMA35"
+text cl_emagic "ircil: MAGIC\n"
+text cl_ever "ircil: VERSION\n"
+text cl_etrunc "ircil: TRUNCATED\n"
+text cl_ecap "ircil: CAPACITY\n"
+text cl_eop "ircil: UNSUPPORTED_OP\n"
+text cl_etype "ircil: UNSUPPORTED_TAG\n"
+text cl_einval "ircil: INVALID\n"
+text cl_etrail "ircil: TRAILING\n"
+text cl_eio "ircil: IO\n"
+
+fn cl_ens_in u_need ulong to void
+  u_cur = len cl_in
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_in u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_ens_out u_need ulong to void
+  u_cur = len cl_out
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 65536
+    u_nc = ulong 65536
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_out u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_ens_code u_need ulong to void
+  u_cur = len cl_code
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_code u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_ens_str u_need ulong to void
+  u_cur = len cl_str
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 4096
+    u_nc = ulong 4096
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_str u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_ens_blob u_need ulong to void
+  u_cur = len cl_blob
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 4096
+    u_nc = ulong 4096
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_blob u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_ens_tbl u_need ulong to void
+  u_cur = len cl_tbl
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 4096
+    u_nc = ulong 4096
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge cl_tbl u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn cl_refuse u_code ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_err 0 u_code
+  put cl_out_len 0 0
+  put cl_state 2 0
+  u_k = long 0
+  if eq u_code 20
+    u_k = write 2 cl_emagic 0 len cl_emagic
+  end
+  if eq u_code 21
+    u_k = write 2 cl_ever 0 len cl_ever
+  end
+  if eq u_code 22
+    u_k = write 2 cl_etrunc 0 len cl_etrunc
+  end
+  if eq u_code 23
+    u_k = write 2 cl_ecap 0 len cl_ecap
+  end
+  if eq u_code 24
+    u_k = write 2 cl_eop 0 len cl_eop
+  end
+  if eq u_code 25
+    u_k = write 2 cl_etype 0 len cl_etype
+  end
+  if eq u_code 26
+    u_k = write 2 cl_einval 0 len cl_einval
+  end
+  if eq u_code 27
+    u_k = write 2 cl_etrail 0 len cl_etrail
+  end
+  if eq u_code 28
+    u_k = write 2 cl_eio 0 len cl_eio
+  end
+end
+
+fn cl_need u_ok bool to void
+  if ne get cl_err 0 0
+    ret
+  end
+  if not u_ok
+    cl_refuse 26
+  end
+end
+
+fn cl_rd u_n ulong to ulong
+  if ne get cl_err 0 0
+    ret 0
+  end
+  u_p = get cl_state 0
+  if gt u_n sub get cl_state 1 u_p
+    cl_refuse 22
+    ret 0
+  end
+  u_v = ulong 0
+  for u_j ulong u_n bound 8
+    u_v = or u_v shl ulong get cl_in add u_p u_j mul u_j 8
+  end
+  put cl_state 0 add u_p u_n
+  ret u_v
+end
+
+fn cl_cap u_n ulong u_maxv ulong to ulong
+  if ne get cl_err 0 0
+    ret 0
+  end
+  if gt u_n u_maxv
+    cl_refuse 23
+    ret 0
+  end
+  ret u_n
+end
+
+fn cl_isflt u_t ulong to bool
+  ret or eq u_t 13 eq u_t 14
+end
+
+fn cl_sgn u_t ulong to bool
+  ret and ge u_t 6 le u_t 9
+end
+
+fn cl_isint u_t ulong to bool
+  ret and ge u_t 2 le u_t 9
+end
+
+fn cl_is64 u_t ulong to bool
+  ret or or eq u_t 5 eq u_t 9 eq u_t 14
+end
+
+fn cl_width u_t ulong to ulong
+  if eq u_t 1
+    ret 1
+  end
+  if or eq u_t 2 eq u_t 6
+    ret 8
+  end
+  if or eq u_t 3 eq u_t 7
+    ret 16
+  end
+  if or or eq u_t 4 eq u_t 8 eq u_t 13
+    ret 32
+  end
+  ret 64
+end
+
+fn cl_mask u_t ulong to ulong
+  u_w = cl_width u_t
+  if eq u_w 64
+    ret 18446744073709551615
+  end
+  ret sub shl ulong 1 u_w 1
+end
+
+fn cl_canon u_v ulong u_t ulong to ulong
+  u_w = cl_width u_t
+  if eq u_w 64
+    ret u_v
+  end
+  u_v = and u_v cl_mask u_t
+  if cl_sgn u_t
+    u_m = shl ulong 1 sub u_w 1
+    u_v = sub xor u_v u_m u_m
+  end
+  ret u_v
+end
+
+fn cl_et u_t ulong to ulong
+  if eq u_t 0
+    ret 0x01
+  end
+  if eq u_t 1
+    ret 0x02
+  end
+  if eq u_t 2
+    ret 0x05
+  end
+  if eq u_t 3
+    ret 0x07
+  end
+  if eq u_t 4
+    ret 0x09
+  end
+  if eq u_t 5
+    ret 0x0b
+  end
+  if eq u_t 6
+    ret 0x04
+  end
+  if eq u_t 7
+    ret 0x06
+  end
+  if eq u_t 8
+    ret 0x08
+  end
+  if eq u_t 9
+    ret 0x0a
+  end
+  if eq u_t 13
+    ret 0x0c
+  end
+  ret 0x0d
+end
+
+fn cl_prim_tr u_t ulong to ulong
+  note TypeRef row (1-based) for element type u_t: row 1 is System.Object, rows 2..11 are primitives
+  if eq u_t 2
+    ret 2
+  end
+  if eq u_t 3
+    ret 3
+  end
+  if eq u_t 4
+    ret 4
+  end
+  if eq u_t 5
+    ret 5
+  end
+  if eq u_t 6
+    ret 6
+  end
+  if eq u_t 7
+    ret 7
+  end
+  if eq u_t 8
+    ret 8
+  end
+  if eq u_t 9
+    ret 9
+  end
+  if eq u_t 13
+    ret 10
+  end
+  ret 11
+end
+
+fn cl_typ to ulong
+  if ne get cl_err 0 0
+    ret 0
+  end
+  u_t = cl_rd 1
+  if ne get cl_err 0 0
+    ret 0
+  end
+  if and eq get cl_state 8 7 cl_isflt u_t
+    put cl_state 11 1
+    ret u_t
+  end
+  if gt u_t 9
+    cl_refuse 25
+    ret 0
+  end
+  ret u_t
+end
+
+fn cl_vr to ulong
+  if ne get cl_err 0 0
+    ret 0
+  end
+  u_v = cl_rd 2
+  if ne get cl_err 0 0
+    ret 0
+  end
+  cl_need lt u_v get cl_state 4
+  if ne get cl_err 0 0
+    ret 0
+  end
+  ret u_v
+end
+
+fn cl_rg to ulong
+  if ne get cl_err 0 0
+    ret 0
+  end
+  u_v = cl_rd 2
+  if ne get cl_err 0 0
+    ret 0
+  end
+  cl_need lt u_v get cl_state 9
+  if ne get cl_err 0 0
+    ret 0
+  end
+  ret u_v
+end
+
+fn cl_txt u_n ulong to void
+  for u_j ulong u_n bound 256
+    u_v = cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need ne u_v 0
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_nametxt u_n ulong to void
+  for u_j ulong u_n bound 64
+    u_v = cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need and ne u_v 0 lt u_v 128
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_same u_a ulong u_b ulong to bool
+  if ne get cl_namelen u_a get cl_namelen u_b
+    ret false
+  end
+  for u_j ulong get cl_namelen u_a bound 64
+    if ne get cl_in add get cl_names u_a u_j get cl_in add get cl_names u_b u_j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cl_name_eq_txt u_f ulong u_t view uchar * to bool
+  u_n = len u_t
+  if ne get cl_namelen u_f u_n
+    ret false
+  end
+  for u_j ulong u_n bound 64
+    if ne get cl_in add get cl_names u_f u_j get u_t u_j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cl_rsame u_a ulong u_b ulong to bool
+  if ne get cl_rnlen u_a get cl_rnlen u_b
+    ret false
+  end
+  for u_j ulong get cl_rnlen u_a bound 64
+    if ne get cl_in add get cl_rname u_a u_j get cl_in add get cl_rname u_b u_j
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cl_skip u_n ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_p = get cl_state 0
+  if gt u_n sub get cl_state 1 u_p
+    cl_refuse 22
+    ret
+  end
+  put cl_state 0 add u_p u_n
+end
+
+fn cl_region u_r ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_n = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need and ge u_n 1 le u_n 63
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_rnlen u_r u_n
+  put cl_rname u_r get cl_state 0
+  for u_j ulong u_n bound 64
+    u_v = cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need and and ne u_v 0 lt u_v 128 ne u_v 46
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_t = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need or cl_isint u_t cl_isflt u_t
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_rtag u_r u_t
+  u_c = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq u_c 3
+    cl_refuse 24
+    ret
+  end
+  cl_need le u_c 2
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_rclass u_r u_c
+  put cl_rowner u_r cl_rd 2
+  if ne get cl_err 0 0
+    ret
+  end
+  u_k = cl_rd 4
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_rcount u_r u_k
+  cl_need le u_k 16777216
+  if ne get cl_err 0 0
+    ret
+  end
+  if ne u_c 2
+    cl_need ne u_k 0
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_m = cl_rd 4
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq u_c 2
+    cl_need and eq u_t 2 eq u_m u_k
+  else
+    cl_need eq u_m 0
+  end
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_rdata u_r get cl_state 0
+  cl_skip u_m
+end
+
+fn cl_regions to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_nr = cl_rd 2
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need le u_nr 1024
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_state 9 u_nr
+  if ne u_nr 0
+    put cl_state 11 1
+  end
+  for u_r ulong u_nr bound 1024
+    cl_region u_r
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_hdr7 to bool
+  if lt get cl_state 1 8
+    ret false
+  end
+  for u_j ulong len cl_magic6 bound 8
+    if ne get cl_in u_j get cl_magic6 u_j
+      ret false
+    end
+  end
+  ret and eq get cl_in 6 0 eq get cl_in 7 7
+end
+
+fn cl_sizechk u_n ulong to void
+  if le u_n CL_MAX_V1_IN
+    ret
+  end
+  if not cl_hdr7
+    cl_refuse 23
+  end
+end
+
+fn cl_version to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_v = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq u_v 7
+    put cl_state 8 7
+    u_n = cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    if gt u_n 16
+      cl_refuse 23
+      ret
+    end
+    if ne u_n 0
+      cl_refuse 25
+      ret
+    end
+    cl_regions
+    ret
+  end
+  if ne u_v 1
+    cl_refuse 21
+    ret
+  end
+  put cl_state 8 1
+end
+
+fn cl_skip_insn to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_o = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq u_o 1
+    cl_skip 10
+    ret
+  end
+  if or eq u_o 2 eq u_o 6
+    cl_skip 4
+    ret
+  end
+  if or eq u_o 3 eq u_o 5
+    cl_skip 7
+    ret
+  end
+  if eq u_o 4
+    cl_skip 5
+    ret
+  end
+  if eq u_o 11
+    cl_skip 4
+    if ne get cl_err 0 0
+      ret
+    end
+    u_na = cl_cap cl_rd 1 6
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_skip mul u_na 2
+    ret
+  end
+  if eq u_o 12
+    cl_skip 1
+    ret
+  end
+  if or eq u_o 13 eq u_o 15
+    cl_skip 2
+    ret
+  end
+  if eq u_o 14
+    cl_skip 6
+    ret
+  end
+  if and eq get cl_state 8 7 and ge u_o 30 le u_o 33
+    if or eq u_o 30 eq u_o 31
+      cl_skip 6
+    else
+      cl_skip 4
+    end
+    ret
+  end
+  cl_refuse 24
+end
+
+fn cl_prescanfn u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_starts u_fi get cl_state 0
+  u_n = cl_cap cl_rd 1 63
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_namelen u_fi u_n
+  put cl_names u_fi get cl_state 0
+  cl_nametxt u_n
+  if ne get cl_err 0 0
+    ret
+  end
+  for u_j ulong u_fi bound 64
+    cl_need not cl_same u_fi u_j
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_np = cl_cap cl_rd 1 6
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_params u_fi u_np
+  put cl_returns u_fi cl_typ
+  if ne get cl_err 0 0
+    ret
+  end
+  u_nv = cl_cap cl_rd 2 480
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ge u_nv u_np
+  if ne get cl_err 0 0
+    ret
+  end
+  for u_j ulong u_nv bound 512
+    u_t = cl_typ
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need ne u_t 0
+    if ne get cl_err 0 0
+      ret
+    end
+    if lt u_j u_np
+      put cl_sigs add mul u_fi 6 u_j u_t
+    end
+  end
+  u_nb = cl_cap cl_rd 2 512
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ne u_nb 0
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_skip mul u_nb 8
+  if ne get cl_err 0 0
+    ret
+  end
+  u_ni = cl_cap cl_rd 4 4096
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ne u_ni 0
+  if ne get cl_err 0 0
+    ret
+  end
+  for u_j ulong u_ni bound 4096
+    cl_skip_insn
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_rq = cl_cap cl_rd 2 255
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_skip u_rq
+  if ne get cl_err 0 0
+    ret
+  end
+  u_en = cl_cap cl_rd 2 255
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_skip u_en
+end
+
+fn cl_insn7 u_i ulong u_o ulong to void
+  put cl_state 11 1
+  if eq u_o 30
+    put cl_dest u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i cl_rg
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg0 u_i cl_vr
+    ret
+  end
+  if eq u_o 31
+    put cl_immed u_i cl_rg
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg0 u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg1 u_i cl_vr
+    ret
+  end
+  if eq u_o 32
+    put cl_dest u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg0 u_i cl_vr
+    ret
+  end
+  put cl_immed u_i cl_rg
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_arg0 u_i cl_vr
+end
+
+fn cl_insn u_i ulong u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_o = cl_rd 1
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_ops u_i u_o
+  put cl_subs u_i 0
+  put cl_dest u_i 65535
+  put cl_arg0 u_i 65535
+  put cl_arg1 u_i 65535
+  put cl_immed u_i 0
+  put cl_nargs u_i 0
+  if eq u_o 1
+    u_d = cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_dest u_i u_d
+    u_v = cl_rd 8
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need eq u_v cl_canon u_v get cl_types u_d
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i u_v
+    ret
+  end
+  if or eq u_o 2 eq u_o 6
+    put cl_dest u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg0 u_i cl_vr
+    ret
+  end
+  if or or eq u_o 3 eq u_o 4 eq u_o 5
+    put cl_subs u_i cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_dest u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg0 u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    if ne u_o 4
+      put cl_arg1 u_i cl_vr
+    end
+    ret
+  end
+  if eq u_o 11
+    u_d = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    if ne u_d 65535
+      cl_need lt u_d get cl_state 4
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+    put cl_dest u_i u_d
+    u_c = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need lt u_c get cl_state 7
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i u_c
+    u_n = cl_cap cl_rd 1 6
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_nargs u_i u_n
+    cl_need eq u_n get cl_params u_c
+    if ne get cl_err 0 0
+      ret
+    end
+    for u_j ulong u_n bound 8
+      u_av = cl_vr
+      if ne get cl_err 0 0
+        ret
+      end
+      put cl_args add mul u_i 6 u_j u_av
+    end
+    ret
+  end
+  if eq u_o 12
+    u_t = cl_rd 1
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need and ge u_t 1 le u_t 14
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i u_t
+    ret
+  end
+  if eq u_o 13
+    u_v = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need lt u_v get cl_state 5
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i u_v
+    ret
+  end
+  if eq u_o 14
+    put cl_arg0 u_i cl_vr
+    if ne get cl_err 0 0
+      ret
+    end
+    u_v = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need lt u_v get cl_state 5
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_immed u_i u_v
+    u_v = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need lt u_v get cl_state 5
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_arg1 u_i u_v
+    ret
+  end
+  if eq u_o 15
+    u_v = cl_rd 2
+    if ne get cl_err 0 0
+      ret
+    end
+    if ne u_v 65535
+      cl_need lt u_v get cl_state 4
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+    put cl_arg0 u_i u_v
+    ret
+  end
+  if and eq get cl_state 8 7 and ge u_o 30 le u_o 33
+    cl_insn7 u_i u_o
+    ret
+  end
+  cl_refuse 24
+end
+
+fn cl_bclass u_t ulong to ulong
+  if or eq u_t 2 eq u_t 6
+    ret 1
+  end
+  if or eq u_t 3 eq u_t 7
+    ret 2
+  end
+  if or or eq u_t 4 eq u_t 8 eq u_t 13
+    ret 3
+  end
+  if or or eq u_t 5 eq u_t 9 eq u_t 14
+    ret 4
+  end
+  ret 0
+end
+
+fn cl_callchk u_i ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_c = get cl_immed u_i
+  u_d = get cl_dest u_i
+  if eq get cl_returns u_c 0
+    cl_need eq u_d 65535
+  else
+    cl_need ne u_d 65535
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need eq get cl_types u_d get cl_returns u_c
+  end
+  if ne get cl_err 0 0
+    ret
+  end
+  for u_j ulong get cl_nargs u_i bound 8
+    u_v = get cl_args add mul u_i 6 u_j
+    u_t = get cl_types u_v
+    u_u = get cl_sigs add mul u_c 6 u_j
+    cl_need eq u_t u_u
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_regok u_r ulong u_fi ulong to void
+  if eq get cl_rclass u_r 1
+    cl_need eq get cl_rowner u_r u_fi
+  end
+end
+
+fn cl_check7 u_i ulong u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_o = get cl_ops u_i
+  u_s = get cl_subs u_i
+  u_a = get cl_arg0 u_i
+  u_t = ulong 0
+  if ne u_a 65535
+    u_t = get cl_types u_a
+  end
+  if and eq u_o 3 cl_isflt u_t
+    cl_need le u_s 4
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  if and eq u_o 3 ge u_s 9
+    cl_need not cl_isflt get cl_types get cl_arg1 u_i
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  if and eq u_o 4 cl_isflt u_t
+    cl_need eq u_s 1
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_r = get cl_immed u_i
+  if eq u_o 30
+    cl_need cl_isint u_t
+    cl_need eq get cl_types get cl_dest u_i get cl_rtag u_r
+    cl_regok u_r u_fi
+  end
+  if eq u_o 31
+    cl_need cl_isint u_t
+    cl_need eq get cl_types get cl_arg1 u_i get cl_rtag u_r
+    cl_need ne get cl_rclass u_r 2
+    cl_regok u_r u_fi
+  end
+  if eq u_o 32
+    u_b = cl_bclass u_t
+    cl_need and ne u_b 0 eq u_b cl_bclass get cl_types get cl_dest u_i
+  end
+  if eq u_o 33
+    cl_need eq get cl_rclass u_r 1
+    cl_regok u_r u_fi
+    cl_need eq u_t get cl_rtag u_r
+  end
+end
+
+fn cl_check u_i ulong u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_o = get cl_ops u_i
+  u_d = get cl_dest u_i
+  u_a = get cl_arg0 u_i
+  u_b = get cl_arg1 u_i
+  u_s = get cl_subs u_i
+  u_t = ulong 0
+  u_u = ulong 0
+  if ne u_a 65535
+    u_t = get cl_types u_a
+  end
+  if ne u_d 65535
+    u_u = get cl_types u_d
+  end
+  if eq u_o 2
+    cl_need eq u_t u_u
+  end
+  if eq u_o 3
+    cl_need and ge u_s 1 le u_s 10
+    cl_need eq u_t u_u
+    if ge u_s 9
+      cl_need and ge u_t 2 ge get cl_types u_b 2
+    else
+      cl_need eq u_t get cl_types u_b
+      if le u_s 5
+        cl_need ge u_t 2
+      end
+    end
+  end
+  if eq u_o 4
+    cl_need and ge u_s 1 le u_s 3
+    cl_need eq u_t u_u
+    if eq u_s 3
+      cl_need eq u_t 1
+    else
+      cl_need ge u_t 2
+    end
+  end
+  if eq u_o 5
+    cl_need and ge u_s 1 le u_s 6
+    cl_need eq u_u 1
+    cl_need eq u_t get cl_types u_b
+  end
+  if eq u_o 6
+    cl_need and ge u_t 2 ge u_u 2
+  end
+  if eq u_o 11
+    cl_callchk u_i
+  end
+  if eq u_o 14
+    cl_need eq u_t 1
+  end
+  if eq u_o 15
+    if eq get cl_returns u_fi 0
+      cl_need eq u_a 65535
+    else
+      cl_need ne u_a 65535
+      if ne get cl_err 0 0
+        ret
+      end
+      cl_need eq u_t get cl_returns u_fi
+    end
+  end
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq get cl_state 8 7
+    cl_check7 u_i u_fi
+  end
+end
+
+fn cl_blocks to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_ni = get cl_state 6
+  for u_j ulong get cl_state 5 bound 512
+    u_f = get cl_first u_j
+    u_n = get cl_counts u_j
+    cl_need and ne u_n 0 le u_f u_ni
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need le u_n sub u_ni u_f
+    if ne get cl_err 0 0
+      ret
+    end
+    for u_k ulong u_n bound 4096
+      u_ix = add u_f u_k
+      cl_need eq get cl_cover u_ix 0
+      if ne get cl_err 0 0
+        ret
+      end
+      put cl_cover u_ix 1
+      u_o = get cl_ops u_ix
+      u_term = and ge u_o 13 le u_o 15
+      cl_need eq u_term eq u_k sub u_n 1
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+  end
+  for u_j ulong u_ni bound 4096
+    cl_need eq get cl_cover u_j 1
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_loadfn u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_state 0 get cl_starts u_fi
+  u_n = cl_cap cl_rd 1 63
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_skip u_n
+  u_np = cl_cap cl_rd 1 6
+  if ne get cl_err 0 0
+    ret
+  end
+  u_rt = cl_typ
+  if ne get cl_err 0 0
+    ret
+  end
+  u_nv = cl_cap cl_rd 2 480
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ge u_nv u_np
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_state 3 u_np
+  put cl_state 4 u_nv
+  for u_j ulong u_nv bound 512
+    u_t = cl_typ
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_need ne u_t 0
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_types u_j u_t
+  end
+  u_nb = cl_cap cl_rd 2 512
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ne u_nb 0
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_state 5 u_nb
+  for u_j ulong u_nb bound 512
+    put cl_first u_j cl_rd 4
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_counts u_j cl_rd 4
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+  u_ni = cl_cap cl_rd 4 4096
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_need ne u_ni 0
+  if ne get cl_err 0 0
+    ret
+  end
+  put cl_state 6 u_ni
+  for u_j ulong u_ni bound 4096
+    cl_insn u_j u_fi
+    if ne get cl_err 0 0
+      ret
+    end
+    cl_check u_j u_fi
+    if ne get cl_err 0 0
+      ret
+    end
+    put cl_cover u_j 0
+  end
+  cl_blocks
+  if ne get cl_err 0 0
+    ret
+  end
+  u_rq = cl_cap cl_rd 2 255
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_txt u_rq
+  if ne get cl_err 0 0
+    ret
+  end
+  u_en = cl_cap cl_rd 2 255
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_txt u_en
+end
+
+fn cl_bitset u_v ulong to void
+  u_k = div u_v 64
+  put cl_work u_k or get cl_work u_k shl ulong 1 rem u_v 64
+end
+
+fn cl_use u_v ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  if eq u_v 65535
+    ret
+  end
+  cl_need ne and get cl_work div u_v 64 shl ulong 1 rem u_v 64 0
+end
+
+fn cl_calluse u_i ulong to void
+  for u_k ulong get cl_nargs u_i bound 8
+    cl_use get cl_args add mul u_i 6 u_k
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_transfer u_b ulong u_verify bool to void
+  if ne get cl_err 0 0
+    ret
+  end
+  for u_k ulong 8
+    put cl_work u_k get cl_dins add mul u_b 8 u_k
+  end
+  for u_j ulong get cl_counts u_b bound 4096
+    u_i = add get cl_first u_b u_j
+    u_o = get cl_ops u_i
+    if u_verify
+      if and ge u_o 2 le u_o 6
+        cl_use get cl_arg0 u_i
+      end
+      if or eq u_o 3 eq u_o 5
+        cl_use get cl_arg1 u_i
+      end
+      if or eq u_o 14 eq u_o 15
+        cl_use get cl_arg0 u_i
+      end
+      if eq u_o 11
+        cl_calluse u_i
+      end
+      if and ge u_o 30 le u_o 33
+        cl_use get cl_arg0 u_i
+      end
+      if eq u_o 31
+        cl_use get cl_arg1 u_i
+      end
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+    u_d = get cl_dest u_i
+    if ne u_d 65535
+      cl_bitset u_d
+    end
+  end
+end
+
+fn cl_merge u_b ulong u_pred ulong to void
+  u_i = add get cl_first u_pred sub get cl_counts u_pred 1
+  u_o = get cl_ops u_i
+  u_target = false
+  if or eq u_o 13 eq u_o 14
+    u_target = eq get cl_immed u_i u_b
+    if eq u_o 14
+      u_target = or u_target eq get cl_arg1 u_i u_b
+    end
+  end
+  if u_target
+    for u_k ulong 8
+      u_ix = add mul u_b 8 u_k
+      u_v = and get cl_douts add mul u_pred 8 u_k get cl_dins u_ix
+      put cl_dins u_ix u_v
+    end
+  end
+end
+
+fn cl_entrydef to void
+  for u_k ulong 8
+    put cl_dins u_k 0
+  end
+  for u_v ulong get cl_state 3 bound 8
+    u_k = div u_v 64
+    u_m = shl ulong 1 rem u_v 64
+    put cl_dins u_k or get cl_dins u_k u_m
+  end
+end
+
+fn cl_defined to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_nb = get cl_state 5
+  for u_b ulong u_nb bound 512
+    for u_k ulong 8
+      put cl_dins add mul u_b 8 u_k 18446744073709551615
+      put cl_douts add mul u_b 8 u_k 18446744073709551615
+    end
+  end
+  u_changed = true
+  while u_changed bound 245761
+    u_changed = false
+    for u_b ulong u_nb bound 512
+      if eq u_b 0
+        cl_entrydef
+      else
+        for u_k ulong 8
+          put cl_dins add mul u_b 8 u_k 18446744073709551615
+        end
+        for u_p ulong u_nb bound 512
+          cl_merge u_b u_p
+        end
+      end
+      cl_transfer u_b false
+      for u_k ulong 8
+        u_ix = add mul u_b 8 u_k
+        u_v = get cl_work u_k
+        if ne u_v get cl_douts u_ix
+          u_changed = true
+          put cl_douts u_ix u_v
+        end
+      end
+    end
+  end
+  for u_b ulong u_nb bound 512
+    cl_transfer u_b true
+    if ne get cl_err 0 0
+      ret
+    end
+  end
+end
+
+fn cl_postchk to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_nr = get cl_state 9
+  for u_r ulong u_nr bound 1024
+    if eq get cl_rclass u_r 1
+      cl_need lt get cl_rowner u_r get cl_state 7
+    else
+      cl_need eq get cl_rowner u_r 65535
+    end
+    if ne get cl_err 0 0
+      ret
+    end
+    for u_q ulong u_r bound 1024
+      if cl_rsame u_q u_r
+        u_lq = eq get cl_rclass u_q 1
+        u_lr = eq get cl_rclass u_r 1
+        cl_need and and u_lq u_lr ne get cl_rowner u_q get cl_rowner u_r
+      end
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+  end
+end
+
+note === Byte / Buffer Emitters ===
+
+fn cl_code_u8 u_v ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_p = get cl_code_len 0
+  if ge u_p CL_MAX_OUT
+    cl_refuse 23
+    ret
+  end
+  cl_ens_code add u_p 1
+  put cl_code u_p uchar and u_v 255
+  put cl_code_len 0 add u_p 1
+end
+
+fn cl_code_u16 u_v ulong to void
+  cl_code_u8 and u_v 255
+  cl_code_u8 and shr u_v 8 255
+end
+
+fn cl_code_u32 u_v ulong to void
+  cl_code_u16 and u_v 65535
+  cl_code_u16 and shr u_v 16 65535
+end
+
+fn cl_code_u64 u_v ulong to void
+  cl_code_u32 and u_v 4294967295
+  cl_code_u32 and shr u_v 32 4294967295
+end
+
+fn cl_code_patch32 u_pos ulong u_v ulong to void
+  put cl_code u_pos uchar and u_v 255
+  put cl_code add u_pos 1 uchar and shr u_v 8 255
+  put cl_code add u_pos 2 uchar and shr u_v 16 255
+  put cl_code add u_pos 3 uchar and shr u_v 24 255
+end
+
+fn cl_code_pad4 to void
+  while ne and get cl_code_len 0 3 0 bound 4
+    cl_code_u8 0
+  end
+end
+
+fn cl_str_u8 u_v ulong to void
+  u_p = get cl_str_len 0
+  cl_ens_str add u_p 1
+  put cl_str u_p uchar and u_v 255
+  put cl_str_len 0 add u_p 1
+end
+
+fn cl_str_add_txt u_t view uchar * to ulong
+  u_off = get cl_str_len 0
+  u_n = len u_t
+  for u_i ulong u_n bound 128
+    cl_str_u8 ulong get u_t u_i
+  end
+  cl_str_u8 0
+  ret u_off
+end
+
+fn cl_str_add_in u_pos ulong u_n ulong to ulong
+  u_off = get cl_str_len 0
+  for u_i ulong u_n bound 128
+    cl_str_u8 ulong get cl_in add u_pos u_i
+  end
+  cl_str_u8 0
+  ret u_off
+end
+
+fn cl_blob_u8 u_v ulong to void
+  u_p = get cl_blob_len 0
+  cl_ens_blob add u_p 1
+  put cl_blob u_p uchar and u_v 255
+  put cl_blob_len 0 add u_p 1
+end
+
+fn cl_blob_cuint u_v ulong to void
+  if lt u_v 128
+    cl_blob_u8 u_v
+    ret
+  end
+  if lt u_v 16384
+    cl_blob_u8 or 128 shr u_v 8
+    cl_blob_u8 and u_v 255
+    ret
+  end
+  cl_blob_u8 or 192 and shr u_v 24 63
+  cl_blob_u8 and shr u_v 16 255
+  cl_blob_u8 and shr u_v 8 255
+  cl_blob_u8 and u_v 255
+end
+
+fn cl_cuint_len u_v ulong to ulong
+  if lt u_v 128
+    ret 1
+  end
+  if lt u_v 16384
+    ret 2
+  end
+  ret 4
+end
+
+fn cl_tbl_u8 u_v ulong to void
+  u_p = get cl_tbl_len 0
+  cl_ens_tbl add u_p 1
+  put cl_tbl u_p uchar and u_v 255
+  put cl_tbl_len 0 add u_p 1
+end
+
+fn cl_tbl_u16 u_v ulong to void
+  cl_tbl_u8 and u_v 255
+  cl_tbl_u8 and shr u_v 8 255
+end
+
+fn cl_tbl_u32 u_v ulong to void
+  cl_tbl_u16 and u_v 65535
+  cl_tbl_u16 and shr u_v 16 65535
+end
+
+fn cl_tbl_u64 u_v ulong to void
+  cl_tbl_u32 and u_v 4294967295
+  cl_tbl_u32 and shr u_v 32 4294967295
+end
+
+fn cl_out_u8 u_v ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_p = get cl_state 2
+  if ge u_p CL_MAX_OUT
+    cl_refuse 23
+    ret
+  end
+  cl_ens_out add u_p 1
+  put cl_out u_p uchar and u_v 255
+  put cl_state 2 add u_p 1
+end
+
+fn cl_out_u16 u_v ulong to void
+  cl_out_u8 and u_v 255
+  cl_out_u8 and shr u_v 8 255
+end
+
+fn cl_out_u32 u_v ulong to void
+  cl_out_u16 and u_v 65535
+  cl_out_u16 and shr u_v 16 65535
+end
+
+fn cl_out_u64 u_v ulong to void
+  cl_out_u32 and u_v 4294967295
+  cl_out_u32 and shr u_v 32 4294967295
+end
+
+fn cl_out_zeros u_n ulong to void
+  for u_i ulong u_n bound 1024
+    cl_out_u8 0
+  end
+end
+
+fn cl_out_txt u_t view uchar * to void
+  u_n = len u_t
+  for u_i ulong u_n bound 128
+    cl_out_u8 ulong get u_t u_i
+  end
+end
+
+fn cl_out_stream_hdr u_off ulong u_sz ulong u_nm view uchar * to void
+  cl_out_u32 u_off
+  cl_out_u32 u_sz
+  u_n = len u_nm
+  for u_i ulong u_n bound 32
+    cl_out_u8 ulong get u_nm u_i
+  end
+  cl_out_u8 0
+  u_tot = add u_n 1
+  while ne and u_tot 3 0 bound 4
+    cl_out_u8 0
+    u_tot = add u_tot 1
+  end
+end
+
+note === CIL Instruction Emission Helpers ===
+
+fn cl_ld_arg u_idx ulong to void
+  if lt u_idx 4
+    cl_code_u8 add 0x02 u_idx
+    ret
+  end
+  if lt u_idx 256
+    cl_code_u8 0x0e
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x09
+  cl_code_u16 u_idx
+end
+
+fn cl_st_arg u_idx ulong to void
+  if lt u_idx 256
+    cl_code_u8 0x10
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x0b
+  cl_code_u16 u_idx
+end
+
+fn cl_lda_arg u_idx ulong to void
+  if lt u_idx 256
+    cl_code_u8 0x0f
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x0a
+  cl_code_u16 u_idx
+end
+
+fn cl_ld_loc u_idx ulong to void
+  if lt u_idx 4
+    cl_code_u8 add 0x06 u_idx
+    ret
+  end
+  if lt u_idx 256
+    cl_code_u8 0x11
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x0c
+  cl_code_u16 u_idx
+end
+
+fn cl_st_loc u_idx ulong to void
+  if lt u_idx 4
+    cl_code_u8 add 0x0a u_idx
+    ret
+  end
+  if lt u_idx 256
+    cl_code_u8 0x13
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x0e
+  cl_code_u16 u_idx
+end
+
+fn cl_lda_loc u_idx ulong to void
+  if lt u_idx 256
+    cl_code_u8 0x12
+    cl_code_u8 u_idx
+    ret
+  end
+  cl_code_u8 0xfe
+  cl_code_u8 0x0d
+  cl_code_u16 u_idx
+end
+
+fn cl_ld_vreg u_v ulong to void
+  u_np = get cl_state 3
+  if lt u_v u_np
+    cl_ld_arg u_v
+  else
+    cl_ld_loc sub u_v u_np
+  end
+end
+
+fn cl_st_vreg u_v ulong to void
+  u_np = get cl_state 3
+  if lt u_v u_np
+    cl_st_arg u_v
+  else
+    cl_st_loc sub u_v u_np
+  end
+end
+
+fn cl_lda_vreg u_v ulong to void
+  u_np = get cl_state 3
+  if lt u_v u_np
+    cl_lda_arg u_v
+  else
+    cl_lda_loc sub u_v u_np
+  end
+end
+
+fn cl_ldc_i4 u_v ulong to void
+  u_w = and u_v 4294967295
+  if le u_w 8
+    cl_code_u8 add 0x16 u_w
+    ret
+  end
+  if eq u_w 4294967295
+    cl_code_u8 0x15
+    ret
+  end
+  cl_code_u8 0x20
+  cl_code_u32 u_w
+end
+
+fn cl_ldc_i8 u_v ulong to void
+  cl_code_u8 0x21
+  cl_code_u64 u_v
+end
+
+fn cl_emit_trap u_code ulong to void
+  note Deterministic trap via (0x7F000000|code)/0: DivideByZeroException on Mono, trap 100+code on clr_vm
+  cl_code_u8 0x20
+  cl_code_u32 or 0x7f000000 and u_code 255
+  cl_code_u8 0x16
+  cl_code_u8 0x5b
+  cl_code_u8 0x26
+end
+
+fn cl_narrow_ovf u_t ulong to void
+  if eq u_t 6
+    cl_code_u8 0xb3
+  end
+  if eq u_t 7
+    cl_code_u8 0xb5
+  end
+end
+
+fn cl_narrow_wrap u_t ulong to void
+  if eq u_t 2
+    cl_code_u8 0xd2
+  end
+  if eq u_t 3
+    cl_code_u8 0xd1
+  end
+  if eq u_t 6
+    cl_code_u8 0x67
+  end
+  if eq u_t 7
+    cl_code_u8 0x68
+  end
+end
+
+fn cl_emit_shift_chk u_b ulong u_width ulong to void
+  u_tb = get cl_types u_b
+  cl_ld_vreg u_b
+  if cl_is64 u_tb
+    cl_ldc_i8 u_width
+  else
+    cl_ldc_i4 u_width
+  end
+  cl_code_u8 0x44
+  u_ok_patch = get cl_code_len 0
+  cl_code_u32 0
+  cl_emit_trap 7
+  u_after = get cl_code_len 0
+  cl_code_patch32 u_ok_patch sub u_after add u_ok_patch 4
+end
+
+fn cl_emit_shl u_a ulong u_b ulong u_t ulong to void
+  u_w = cl_width u_t
+  cl_emit_shift_chk u_b u_w
+  u_tb = get cl_types u_b
+  cl_ld_vreg u_a
+  cl_ld_vreg u_b
+  if cl_is64 u_tb
+    cl_code_u8 0x69
+  end
+  cl_code_u8 0x62
+  cl_narrow_wrap u_t
+  if cl_sgn u_t
+    note Signed shl overflow check: (r >>_arith b) == a
+    u_sc = get cl_state 19
+    if cl_is64 u_t
+      u_sc = get cl_state 20
+    end
+    cl_code_u8 0x25
+    cl_st_loc u_sc
+    cl_ld_vreg u_b
+    if cl_is64 u_tb
+      cl_code_u8 0x69
+    end
+    cl_code_u8 0x63
+    cl_ld_vreg u_a
+    cl_code_u8 0x3b
+    u_ok_p = get cl_code_len 0
+    cl_code_u32 0
+    cl_emit_trap 1
+    u_aft = get cl_code_len 0
+    cl_code_patch32 u_ok_p sub u_aft add u_ok_p 4
+    cl_ld_loc u_sc
+  end
+end
+
+fn cl_emit_shr u_a ulong u_b ulong u_t ulong to void
+  u_w = cl_width u_t
+  cl_emit_shift_chk u_b u_w
+  u_tb = get cl_types u_b
+  cl_ld_vreg u_a
+  cl_ld_vreg u_b
+  if cl_is64 u_tb
+    cl_code_u8 0x69
+  end
+  if cl_sgn u_t
+    cl_code_u8 0x63
+  else
+    cl_code_u8 0x64
+  end
+end
+
+fn cl_emit_srem u_a ulong u_b ulong u_t ulong to void
+  note Signed MIN rem -1 is 0 in Omega (never traps)
+  if or eq u_t 8 eq u_t 9
+    cl_ld_vreg u_b
+    if eq u_t 9
+      cl_ldc_i8 18446744073709551615
+    else
+      cl_code_u8 0x15
+    end
+    cl_code_u8 0x40
+    u_p_norm = get cl_code_len 0
+    cl_code_u32 0
+    if eq u_t 9
+      cl_ldc_i8 0
+    else
+      cl_code_u8 0x16
+    end
+    cl_code_u8 0x38
+    u_p_end = get cl_code_len 0
+    cl_code_u32 0
+    u_norm_pos = get cl_code_len 0
+    cl_code_patch32 u_p_norm sub u_norm_pos add u_p_norm 4
+    cl_ld_vreg u_a
+    cl_ld_vreg u_b
+    cl_code_u8 0x5d
+    u_end_pos = get cl_code_len 0
+    cl_code_patch32 u_p_end sub u_end_pos add u_p_end 4
+    ret
+  end
+  cl_ld_vreg u_a
+  cl_ld_vreg u_b
+  cl_code_u8 0x5d
+end
+
+fn cl_emit_bin u_i ulong to void
+  u_s = get cl_subs u_i
+  u_a = get cl_arg0 u_i
+  u_b = get cl_arg1 u_i
+  u_t = get cl_types u_a
+  u_d = get cl_dest u_i
+  if cl_isflt u_t
+    cl_ld_vreg u_a
+    cl_ld_vreg u_b
+    if eq u_s 1
+      cl_code_u8 0x58
+    end
+    if eq u_s 2
+      cl_code_u8 0x59
+    end
+    if eq u_s 3
+      cl_code_u8 0x5a
+    end
+    if eq u_s 4
+      cl_code_u8 0x5b
+    end
+    if eq u_t 13
+      cl_code_u8 0x6b
+    else
+      cl_code_u8 0x6c
+    end
+    cl_st_vreg u_d
+    ret
+  end
+  if eq u_s 9
+    cl_emit_shl u_a u_b u_t
+    cl_st_vreg u_d
+    ret
+  end
+  if eq u_s 10
+    cl_emit_shr u_a u_b u_t
+    cl_st_vreg u_d
+    ret
+  end
+  if and eq u_s 5 cl_sgn u_t
+    cl_emit_srem u_a u_b u_t
+    cl_st_vreg u_d
+    ret
+  end
+  cl_ld_vreg u_a
+  cl_ld_vreg u_b
+  if cl_sgn u_t
+    if eq u_s 1
+      cl_code_u8 0xd6
+      cl_narrow_ovf u_t
+    end
+    if eq u_s 2
+      cl_code_u8 0xda
+      cl_narrow_ovf u_t
+    end
+    if eq u_s 3
+      cl_code_u8 0xd8
+      cl_narrow_ovf u_t
+    end
+    if eq u_s 4
+      cl_code_u8 0x5b
+      cl_narrow_ovf u_t
+    end
+    if eq u_s 6
+      cl_code_u8 0x5f
+    end
+    if eq u_s 7
+      cl_code_u8 0x60
+    end
+    if eq u_s 8
+      cl_code_u8 0x61
+    end
+  else
+    if eq u_s 1
+      cl_code_u8 0x58
+      cl_narrow_wrap u_t
+    end
+    if eq u_s 2
+      cl_code_u8 0x59
+      cl_narrow_wrap u_t
+    end
+    if eq u_s 3
+      cl_code_u8 0x5a
+      cl_narrow_wrap u_t
+    end
+    if eq u_s 4
+      cl_code_u8 0x5c
+    end
+    if eq u_s 5
+      cl_code_u8 0x5e
+    end
+    if eq u_s 6
+      cl_code_u8 0x5f
+    end
+    if eq u_s 7
+      cl_code_u8 0x60
+    end
+    if eq u_s 8
+      cl_code_u8 0x61
+    end
+  end
+  cl_st_vreg u_d
+end
+
+fn cl_emit_un u_i ulong to void
+  u_s = get cl_subs u_i
+  u_a = get cl_arg0 u_i
+  u_t = get cl_types u_a
+  u_d = get cl_dest u_i
+  if cl_isflt u_t
+    cl_ld_vreg u_a
+    cl_code_u8 0x65
+    cl_st_vreg u_d
+    ret
+  end
+  if eq u_s 1
+    if cl_is64 u_t
+      cl_ldc_i8 0
+    else
+      cl_code_u8 0x16
+    end
+    cl_ld_vreg u_a
+    if cl_sgn u_t
+      cl_code_u8 0xda
+      cl_narrow_ovf u_t
+    else
+      cl_code_u8 0x59
+      cl_narrow_wrap u_t
+    end
+    cl_st_vreg u_d
+    ret
+  end
+  if eq u_s 2
+    cl_ld_vreg u_a
+    cl_code_u8 0x66
+    cl_narrow_wrap u_t
+    cl_st_vreg u_d
+    ret
+  end
+  cl_ld_vreg u_a
+  cl_code_u8 0x16
+  cl_code_u8 0xfe
+  cl_code_u8 0x01
+  cl_st_vreg u_d
+end
+
+fn cl_emit_cmp u_i ulong to void
+  u_s = get cl_subs u_i
+  u_a = get cl_arg0 u_i
+  u_b = get cl_arg1 u_i
+  u_t = get cl_types u_a
+  u_d = get cl_dest u_i
+  cl_ld_vreg u_a
+  cl_ld_vreg u_b
+  if eq u_s 1
+    cl_code_u8 0xfe
+    cl_code_u8 0x01
+  end
+  if eq u_s 2
+    cl_code_u8 0xfe
+    cl_code_u8 0x01
+    cl_code_u8 0x16
+    cl_code_u8 0xfe
+    cl_code_u8 0x01
+  end
+  if eq u_s 3
+    cl_code_u8 0xfe
+    if or cl_sgn u_t cl_isflt u_t
+      cl_code_u8 0x04
+    else
+      cl_code_u8 0x05
+    end
+  end
+  if eq u_s 4
+    cl_code_u8 0xfe
+    if cl_sgn u_t
+      cl_code_u8 0x02
+    else
+      cl_code_u8 0x03
+    end
+    cl_code_u8 0x16
+    cl_code_u8 0xfe
+    cl_code_u8 0x01
+  end
+  if eq u_s 5
+    cl_code_u8 0xfe
+    if or cl_sgn u_t cl_isflt u_t
+      cl_code_u8 0x02
+    else
+      cl_code_u8 0x03
+    end
+  end
+  if eq u_s 6
+    cl_code_u8 0xfe
+    if cl_sgn u_t
+      cl_code_u8 0x04
+    else
+      cl_code_u8 0x05
+    end
+    cl_code_u8 0x16
+    cl_code_u8 0xfe
+    cl_code_u8 0x01
+  end
+  cl_st_vreg u_d
+end
+
+fn cl_ld_fconst u_t ulong u_f32bits ulong u_f64bits ulong to void
+  if eq u_t 13
+    cl_code_u8 0x22
+    cl_code_u32 u_f32bits
+  else
+    cl_code_u8 0x23
+    cl_code_u64 u_f64bits
+  end
+end
+
+fn cl_emit_clamp_i64 u_u ulong to void
+  if eq cl_width u_u 64
+    ret
+  end
+  u_sc = get cl_state 20
+  cl_st_loc u_sc
+  u_sg = cl_sgn u_u
+  u_hi = cl_mask u_u
+  u_lo = ulong 0
+  if u_sg
+    u_hi = sub shl ulong 1 sub cl_width u_u 1 1
+    u_lo = sub ulong 0 shl ulong 1 sub cl_width u_u 1
+  end
+  cl_ld_loc u_sc
+  cl_ldc_i8 u_hi
+  if u_sg
+    cl_code_u8 0x3e
+  else
+    cl_code_u8 0x43
+  end
+  u_p_hi = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 u_hi
+  cl_st_loc u_sc
+  u_after_hi = get cl_code_len 0
+  cl_code_patch32 u_p_hi sub u_after_hi add u_p_hi 4
+  if u_sg
+    cl_ld_loc u_sc
+    cl_ldc_i8 u_lo
+    cl_code_u8 0x3c
+    u_p_lo = get cl_code_len 0
+    cl_code_u32 0
+    cl_ldc_i8 u_lo
+    cl_st_loc u_sc
+    u_after_lo = get cl_code_len 0
+    cl_code_patch32 u_p_lo sub u_after_lo add u_p_lo 4
+  end
+  cl_ld_loc u_sc
+  cl_code_u8 0x69
+  cl_narrow_wrap u_u
+end
+
+fn cl_emit_ftoint_s u_a ulong u_t ulong u_p_done1 ulong to void
+  cl_ld_vreg u_a
+  cl_ld_fconst u_t 1593835520 4890909195324358656
+  cl_code_u8 0x3f
+  u_p1 = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 9223372036854775807
+  cl_code_u8 0x38
+  u_d2 = get cl_code_len 0
+  cl_code_u32 0
+  cl_code_patch32 u_p1 sub get cl_code_len 0 add u_p1 4
+  cl_ld_vreg u_a
+  cl_ld_fconst u_t 3741319168 14114281232179134464
+  cl_code_u8 0x3d
+  u_p2 = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 9223372036854775808
+  cl_code_u8 0x38
+  u_d3 = get cl_code_len 0
+  cl_code_u32 0
+  cl_code_patch32 u_p2 sub get cl_code_len 0 add u_p2 4
+  cl_ld_vreg u_a
+  cl_code_u8 0x6a
+  u_end = get cl_code_len 0
+  cl_code_patch32 u_p_done1 sub u_end add u_p_done1 4
+  cl_code_patch32 u_d2 sub u_end add u_d2 4
+  cl_code_patch32 u_d3 sub u_end add u_d3 4
+end
+
+fn cl_emit_ftoint_u u_a ulong u_t ulong u_p_done1 ulong to void
+  cl_ld_vreg u_a
+  cl_ld_fconst u_t 0 0
+  cl_code_u8 0x3d
+  u_p1 = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 0
+  cl_code_u8 0x38
+  u_d4 = get cl_code_len 0
+  cl_code_u32 0
+  cl_code_patch32 u_p1 sub get cl_code_len 0 add u_p1 4
+  cl_ld_vreg u_a
+  cl_ld_fconst u_t 1602224128 4895412794951729152
+  cl_code_u8 0x3f
+  u_p2 = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 18446744073709551615
+  cl_code_u8 0x38
+  u_d5 = get cl_code_len 0
+  cl_code_u32 0
+  cl_code_patch32 u_p2 sub get cl_code_len 0 add u_p2 4
+  cl_ld_vreg u_a
+  cl_code_u8 0x6e
+  u_end = get cl_code_len 0
+  cl_code_patch32 u_p_done1 sub u_end add u_p_done1 4
+  cl_code_patch32 u_d4 sub u_end add u_d4 4
+  cl_code_patch32 u_d5 sub u_end add u_d5 4
+end
+
+fn cl_emit_ftoint u_a ulong u_t ulong u_u ulong to void
+  note NaN -> 0, out-of-range -> saturating min/max, in-range -> trunc toward zero
+  cl_ld_vreg u_a
+  cl_ld_vreg u_a
+  cl_code_u8 0xfe
+  cl_code_u8 0x01
+  cl_code_u8 0x3a
+  u_p_notnan = get cl_code_len 0
+  cl_code_u32 0
+  cl_ldc_i8 0
+  cl_code_u8 0x38
+  u_p_done1 = get cl_code_len 0
+  cl_code_u32 0
+  cl_code_patch32 u_p_notnan sub get cl_code_len 0 add u_p_notnan 4
+  if cl_sgn u_u
+    cl_emit_ftoint_s u_a u_t u_p_done1
+  else
+    cl_emit_ftoint_u u_a u_t u_p_done1
+  end
+  cl_emit_clamp_i64 u_u
+end
+
+fn cl_emit_conv_ovf u_src_sgn bool u_u ulong to void
+  if u_src_sgn
+    if eq u_u 6
+      cl_code_u8 0xb3
+    end
+    if eq u_u 2
+      cl_code_u8 0xb4
+    end
+    if eq u_u 7
+      cl_code_u8 0xb5
+    end
+    if eq u_u 3
+      cl_code_u8 0xb6
+    end
+    if eq u_u 8
+      cl_code_u8 0xb7
+    end
+    if eq u_u 4
+      cl_code_u8 0xb8
+    end
+    if eq u_u 9
+      cl_code_u8 0xb9
+    end
+    if eq u_u 5
+      cl_code_u8 0xba
+    end
+  else
+    if eq u_u 6
+      cl_code_u8 0x82
+    end
+    if eq u_u 2
+      cl_code_u8 0x86
+    end
+    if eq u_u 7
+      cl_code_u8 0x83
+    end
+    if eq u_u 3
+      cl_code_u8 0x87
+    end
+    if eq u_u 8
+      cl_code_u8 0x84
+    end
+    if eq u_u 4
+      cl_code_u8 0x88
+    end
+    if eq u_u 9
+      cl_code_u8 0x85
+    end
+    if eq u_u 5
+      cl_code_u8 0x89
+    end
+  end
+end
+
+fn cl_emit_conv u_i ulong to void
+  u_a = get cl_arg0 u_i
+  u_d = get cl_dest u_i
+  u_t = get cl_types u_a
+  u_u = get cl_types u_d
+  if eq u_t u_u
+    cl_ld_vreg u_a
+    cl_st_vreg u_d
+    ret
+  end
+  if cl_isflt u_t
+    if cl_isflt u_u
+      cl_ld_vreg u_a
+      if eq u_u 13
+        cl_code_u8 0x6b
+      else
+        cl_code_u8 0x6c
+      end
+      cl_st_vreg u_d
+      ret
+    end
+    cl_emit_ftoint u_a u_t u_u
+    cl_st_vreg u_d
+    ret
+  end
+  if cl_isflt u_u
+    cl_ld_vreg u_a
+    if not cl_sgn u_t
+      cl_code_u8 0x76
+    end
+    if eq u_u 13
+      cl_code_u8 0x6b
+    else
+      cl_code_u8 0x6c
+    end
+    cl_st_vreg u_d
+    ret
+  end
+  cl_ld_vreg u_a
+  cl_emit_conv_ovf cl_sgn u_t u_u
+  cl_st_vreg u_d
+end
+
+fn cl_emit_bitcast u_i ulong to void
+  u_a = get cl_arg0 u_i
+  u_d = get cl_dest u_i
+  u_t = get cl_types u_a
+  u_u = get cl_types u_d
+  if or cl_isflt u_t cl_isflt u_u
+    cl_lda_vreg u_a
+    if eq u_u 13
+      cl_code_u8 0x4e
+    end
+    if eq u_u 14
+      cl_code_u8 0x4f
+    end
+    if eq u_u 4
+      cl_code_u8 0x4b
+    end
+    if eq u_u 8
+      cl_code_u8 0x4a
+    end
+    if or eq u_u 5 eq u_u 9
+      cl_code_u8 0x4c
+    end
+    cl_st_vreg u_d
+    ret
+  end
+  cl_ld_vreg u_a
+  cl_narrow_wrap u_u
+  cl_st_vreg u_d
+end
+
+fn cl_ldelem_op u_t ulong to ulong
+  if eq u_t 2
+    ret 0x91
+  end
+  if eq u_t 3
+    ret 0x93
+  end
+  if eq u_t 4
+    ret 0x95
+  end
+  if or eq u_t 5 eq u_t 9
+    ret 0x96
+  end
+  if eq u_t 6
+    ret 0x90
+  end
+  if eq u_t 7
+    ret 0x92
+  end
+  if eq u_t 8
+    ret 0x94
+  end
+  if eq u_t 13
+    ret 0x98
+  end
+  ret 0x99
+end
+
+fn cl_stelem_op u_t ulong to ulong
+  if or eq u_t 2 eq u_t 6
+    ret 0x9c
+  end
+  if or eq u_t 3 eq u_t 7
+    ret 0x9d
+  end
+  if or eq u_t 4 eq u_t 8
+    ret 0x9e
+  end
+  if or eq u_t 5 eq u_t 9
+    ret 0x9f
+  end
+  if eq u_t 13
+    ret 0xa0
+  end
+  ret 0xa1
+end
+
+fn cl_emit_reg_arr u_r ulong to void
+  if eq get cl_rclass u_r 1
+    cl_ld_loc get cl_rloc u_r
+  else
+    cl_code_u8 0x7e
+    cl_code_u32 or 0x04000000 get cl_rfld u_r
+  end
+end
+
+fn cl_emit_rbound u_x ulong u_r ulong to void
+  u_tx = get cl_types u_x
+  cl_ld_vreg u_x
+  if cl_is64 u_tx
+    cl_ldc_i8 get cl_rcount u_r
+  else
+    cl_ldc_i4 get cl_rcount u_r
+  end
+  cl_code_u8 0x44
+  u_p_ok = get cl_code_len 0
+  cl_code_u32 0
+  cl_emit_trap 3
+  u_aft = get cl_code_len 0
+  cl_code_patch32 u_p_ok sub u_aft add u_p_ok 4
+end
+
+fn cl_emit_rinit u_i ulong to void
+  u_r = get cl_immed u_i
+  u_val = get cl_arg0 u_i
+  u_cnt = get cl_rcount u_r
+  u_rt = get cl_rtag u_r
+  u_rl = get cl_rloc u_r
+  u_sc = get cl_state 19
+  cl_ldc_i4 u_cnt
+  cl_code_u8 0x8d
+  cl_code_u32 or 0x01000000 cl_prim_tr u_rt
+  cl_st_loc u_rl
+  cl_code_u8 0x16
+  cl_st_loc u_sc
+  u_loop = get cl_code_len 0
+  cl_ld_loc u_sc
+  cl_ldc_i4 u_cnt
+  cl_code_u8 0x41
+  u_p_exit = get cl_code_len 0
+  cl_code_u32 0
+  cl_ld_loc u_rl
+  cl_ld_loc u_sc
+  cl_ld_vreg u_val
+  cl_code_u8 cl_stelem_op u_rt
+  cl_ld_loc u_sc
+  cl_code_u8 0x17
+  cl_code_u8 0x58
+  cl_st_loc u_sc
+  cl_code_u8 0x38
+  u_p_back = get cl_code_len 0
+  cl_code_u32 sub u_loop add u_p_back 4
+  u_done = get cl_code_len 0
+  cl_code_patch32 u_p_exit sub u_done add u_p_exit 4
+end
+
+fn cl_add_patch u_tgt ulong to void
+  u_np = get cl_state 17
+  if ge u_np 4096
+    cl_refuse 23
+    ret
+  end
+  put cl_ppos u_np get cl_code_len 0
+  put cl_ptgt u_np u_tgt
+  put cl_state 17 add u_np 1
+  cl_code_u32 0
+end
+
+fn cl_emit_ins u_i ulong u_b ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  u_o = get cl_ops u_i
+  if eq u_o 1
+    u_d = get cl_dest u_i
+    u_dt = get cl_types u_d
+    u_v = get cl_immed u_i
+    if eq u_dt 13
+      cl_code_u8 0x22
+      cl_code_u32 and u_v 4294967295
+    else
+      if eq u_dt 14
+        cl_code_u8 0x23
+        cl_code_u64 u_v
+      else
+        if cl_is64 u_dt
+          cl_ldc_i8 u_v
+        else
+          cl_ldc_i4 u_v
+        end
+      end
+    end
+    cl_st_vreg u_d
+    ret
+  end
+  if eq u_o 2
+    cl_ld_vreg get cl_arg0 u_i
+    cl_st_vreg get cl_dest u_i
+    ret
+  end
+  if eq u_o 3
+    cl_emit_bin u_i
+    ret
+  end
+  if eq u_o 4
+    cl_emit_un u_i
+    ret
+  end
+  if eq u_o 5
+    cl_emit_cmp u_i
+    ret
+  end
+  if eq u_o 6
+    cl_emit_conv u_i
+    ret
+  end
+  if eq u_o 11
+    u_c = get cl_immed u_i
+    for u_j ulong get cl_nargs u_i bound 8
+      cl_ld_vreg get cl_args add mul u_i 6 u_j
+    end
+    cl_code_u8 0x28
+    cl_code_u32 or 0x06000000 add u_c 1
+    if ne get cl_returns u_c 0
+      cl_st_vreg get cl_dest u_i
+    end
+    ret
+  end
+  if eq u_o 12
+    cl_emit_trap get cl_immed u_i
+    ret
+  end
+  if eq u_o 13
+    u_tbb = get cl_immed u_i
+    if ne u_tbb add u_b 1
+      cl_code_u8 0x38
+      cl_add_patch u_tbb
+    end
+    ret
+  end
+  if eq u_o 14
+    u_tbb = get cl_immed u_i
+    u_fbb = get cl_arg1 u_i
+    cl_ld_vreg get cl_arg0 u_i
+    cl_code_u8 0x3a
+    cl_add_patch u_tbb
+    if ne u_fbb add u_b 1
+      cl_code_u8 0x38
+      cl_add_patch u_fbb
+    end
+    ret
+  end
+  if eq u_o 15
+    u_a = get cl_arg0 u_i
+    if ne u_a 65535
+      cl_ld_vreg u_a
+    end
+    cl_code_u8 0x2a
+    ret
+  end
+  if eq u_o 30
+    u_r = get cl_immed u_i
+    u_x = get cl_arg0 u_i
+    cl_emit_rbound u_x u_r
+    cl_emit_reg_arr u_r
+    cl_ld_vreg u_x
+    if cl_is64 get cl_types u_x
+      cl_code_u8 0x69
+    end
+    cl_code_u8 cl_ldelem_op get cl_rtag u_r
+    cl_st_vreg get cl_dest u_i
+    ret
+  end
+  if eq u_o 31
+    u_r = get cl_immed u_i
+    u_x = get cl_arg0 u_i
+    cl_emit_rbound u_x u_r
+    cl_emit_reg_arr u_r
+    cl_ld_vreg u_x
+    if cl_is64 get cl_types u_x
+      cl_code_u8 0x69
+    end
+    cl_ld_vreg get cl_arg1 u_i
+    cl_code_u8 cl_stelem_op get cl_rtag u_r
+    ret
+  end
+  if eq u_o 32
+    cl_emit_bitcast u_i
+    ret
+  end
+  if eq u_o 33
+    cl_emit_rinit u_i
+    ret
+  end
+end
+
+fn cl_add_local_sig u_fi ulong to ulong
+  note Non-param vregs + 2 scratch (i4, i8) + local regions owned by u_fi
+  u_np = get cl_state 3
+  u_nv = get cl_state 4
+  u_nbase = sub u_nv u_np
+  put cl_state 19 u_nbase
+  put cl_state 20 add u_nbase 1
+  u_nlreg = ulong 0
+  u_nr = get cl_state 9
+  for u_r ulong u_nr bound 1024
+    if and eq get cl_rclass u_r 1 eq get cl_rowner u_r u_fi
+      put cl_rloc u_r add add u_nbase 2 u_nlreg
+      u_nlreg = add u_nlreg 1
+    end
+  end
+  u_tot = add add u_nbase 2 u_nlreg
+  u_blen = add 1 add cl_cuint_len u_tot add add u_nbase 2 mul u_nlreg 2
+  u_boff = get cl_blob_len 0
+  cl_blob_cuint u_blen
+  cl_blob_u8 0x07
+  cl_blob_cuint u_tot
+  for u_v ulong u_nbase bound 512
+    cl_blob_u8 cl_et get cl_types add u_np u_v
+  end
+  cl_blob_u8 0x08
+  cl_blob_u8 0x0a
+  for u_r ulong u_nr bound 1024
+    if and eq get cl_rclass u_r 1 eq get cl_rowner u_r u_fi
+      cl_blob_u8 0x1d
+      cl_blob_u8 cl_et get cl_rtag u_r
+    end
+  end
+  u_row = add get cl_state 14 1
+  put cl_ls_blob sub u_row 1 u_boff
+  put cl_state 14 u_row
+  ret u_row
+end
+
+fn cl_emit_func u_fi ulong to void
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_loadfn u_fi
+  if ne get cl_err 0 0
+    ret
+  end
+  cl_defined
+  if ne get cl_err 0 0
+    ret
+  end
+  u_lsrow = cl_add_local_sig u_fi
+  cl_code_pad4
+  put cl_m_rva u_fi add CL_CODE_RVA get cl_code_len 0
+  put cl_m_locsig u_fi u_lsrow
+  u_hdr = get cl_code_len 0
+  cl_code_u16 0x3013
+  cl_code_u16 16
+  cl_code_u32 0
+  cl_code_u32 or 0x11000000 u_lsrow
+  u_il0 = get cl_code_len 0
+  put cl_state 18 u_il0
+  put cl_state 17 0
+  u_nb = get cl_state 5
+  for u_b ulong u_nb bound 512
+    put cl_bboff u_b sub get cl_code_len 0 u_il0
+    u_first = get cl_first u_b
+    u_cnt = get cl_counts u_b
+    for u_k ulong u_cnt bound 4096
+      cl_emit_ins add u_first u_k u_b
+      if ne get cl_err 0 0
+        ret
+      end
+    end
+  end
+  u_np = get cl_state 17
+  for u_p ulong u_np bound 4096
+    u_ppos = get cl_ppos u_p
+    u_tgt_abs = add u_il0 get cl_bboff get cl_ptgt u_p
+    u_rel = sub u_tgt_abs add u_ppos 4
+    cl_code_patch32 u_ppos u_rel
+  end
+  u_csz = sub get cl_code_len 0 u_il0
+  cl_code_patch32 add u_hdr 4 u_csz
+  cl_code_pad4
+end
+
+fn cl_emit_cctor u_mi ulong to void
+  cl_code_pad4
+  put cl_m_rva u_mi add CL_CODE_RVA get cl_code_len 0
+  put cl_m_nameoff u_mi get cl_soffs 7
+  put cl_m_flags u_mi 0x1896
+  u_boff = get cl_blob_len 0
+  cl_blob_u8 3
+  cl_blob_u8 0
+  cl_blob_u8 0
+  cl_blob_u8 0x01
+  put cl_m_sigoff u_mi u_boff
+  u_hdr = get cl_code_len 0
+  cl_code_u16 0x3003
+  cl_code_u16 8
+  cl_code_u32 0
+  cl_code_u32 0
+  u_il0 = get cl_code_len 0
+  u_nr = get cl_state 9
+  for u_r ulong u_nr bound 1024
+    if ne get cl_rclass u_r 1
+      u_cnt = get cl_rcount u_r
+      u_rt = get cl_rtag u_r
+      cl_ldc_i4 u_cnt
+      cl_code_u8 0x8d
+      cl_code_u32 or 0x01000000 cl_prim_tr u_rt
+      cl_code_u8 0x80
+      cl_code_u32 or 0x04000000 get cl_rfld u_r
+      if eq get cl_rclass u_r 2
+        u_dp = get cl_rdata u_r
+        for u_k ulong u_cnt bound 65536
+          u_bv = ulong get cl_in add u_dp u_k
+          if ne u_bv 0
+            cl_code_u8 0x7e
+            cl_code_u32 or 0x04000000 get cl_rfld u_r
+            cl_ldc_i4 u_k
+            cl_ldc_i4 u_bv
+            cl_code_u8 0x9c
+          end
+        end
+      end
+    end
+  end
+  cl_code_u8 0x2a
+  u_csz = sub get cl_code_len 0 u_il0
+  cl_code_patch32 add u_hdr 4 u_csz
+  cl_code_pad4
+end
+
+fn cl_emit_entry_thunk u_mi ulong u_main_f ulong to void
+  cl_code_pad4
+  put cl_m_rva u_mi add CL_CODE_RVA get cl_code_len 0
+  put cl_m_nameoff u_mi get cl_soffs 8
+  put cl_m_flags u_mi 0x0096
+  u_boff = get cl_blob_len 0
+  cl_blob_u8 3
+  cl_blob_u8 0
+  cl_blob_u8 0
+  cl_blob_u8 0x08
+  put cl_m_sigoff u_mi u_boff
+  u_hdr = get cl_code_len 0
+  cl_code_u16 0x3003
+  cl_code_u16 8
+  cl_code_u32 0
+  cl_code_u32 0
+  u_il0 = get cl_code_len 0
+  cl_code_u8 0x28
+  cl_code_u32 or 0x06000000 add u_main_f 1
+  u_rt = get cl_returns u_main_f
+  if ne u_rt 8
+    cl_code_u8 0x69
+  end
+  cl_code_u8 0x2a
+  u_csz = sub get cl_code_len 0 u_il0
+  cl_code_patch32 add u_hdr 4 u_csz
+  cl_code_pad4
+end
+
+fn cl_init_heaps to void
+  put cl_str_len 0 0
+  put cl_blob_len 0 0
+  put cl_code_len 0 0
+  put cl_tbl_len 0 0
+  cl_str_u8 0
+  put cl_soffs 0 cl_str_add_txt cl_s_module
+  put cl_soffs 1 cl_str_add_txt cl_s_prog
+  put cl_soffs 2 cl_str_add_txt cl_s_moddll
+  put cl_soffs 3 cl_str_add_txt cl_s_asmname
+  put cl_soffs 4 cl_str_add_txt cl_s_mscorlib
+  put cl_soffs 5 cl_str_add_txt cl_s_system
+  put cl_soffs 6 cl_str_add_txt cl_s_object
+  put cl_soffs 7 cl_str_add_txt cl_s_cctor
+  put cl_soffs 8 cl_str_add_txt cl_s_entry
+  u_nr = get cl_state 9
+  if ne u_nr 0
+    put cl_soffs 10 cl_str_add_txt cl_s_t_u1
+    put cl_soffs 11 cl_str_add_txt cl_s_t_u2
+    put cl_soffs 12 cl_str_add_txt cl_s_t_u4
+    put cl_soffs 13 cl_str_add_txt cl_s_t_u8
+    put cl_soffs 14 cl_str_add_txt cl_s_t_i1
+    put cl_soffs 15 cl_str_add_txt cl_s_t_i2
+    put cl_soffs 16 cl_str_add_txt cl_s_t_i4
+    put cl_soffs 17 cl_str_add_txt cl_s_t_i8
+    put cl_soffs 18 cl_str_add_txt cl_s_t_r4
+    put cl_soffs 19 cl_str_add_txt cl_s_t_r8
+    put cl_state 21 11
+  else
+    put cl_state 21 1
+  end
+  cl_blob_u8 0
+  put cl_soffs 9 get cl_blob_len 0
+  cl_blob_u8 8
+  cl_blob_u8 0xb7
+  cl_blob_u8 0x7a
+  cl_blob_u8 0x5c
+  cl_blob_u8 0x56
+  cl_blob_u8 0x19
+  cl_blob_u8 0x34
+  cl_blob_u8 0xe0
+  cl_blob_u8 0x89
+  u_nfld = ulong 0
+  for u_r ulong u_nr bound 1024
+    if ne get cl_rclass u_r 1
+      u_nfld = add u_nfld 1
+      put cl_rfld u_r u_nfld
+      put cl_fld_nameoff sub u_nfld 1 cl_str_add_in get cl_rname u_r get cl_rnlen u_r
+      u_fs = get cl_blob_len 0
+      cl_blob_u8 3
+      cl_blob_u8 0x06
+      cl_blob_u8 0x1d
+      cl_blob_u8 cl_et get cl_rtag u_r
+      put cl_fld_sigoff sub u_nfld 1 u_fs
+    end
+  end
+  put cl_state 10 u_nfld
+  u_nf = get cl_state 7
+  for u_f ulong u_nf bound 64
+    put cl_m_nameoff u_f cl_str_add_in get cl_names u_f get cl_namelen u_f
+    put cl_m_flags u_f 0x0096
+    u_np = get cl_params u_f
+    u_ms = get cl_blob_len 0
+    cl_blob_cuint add 3 u_np
+    cl_blob_u8 0x00
+    cl_blob_u8 u_np
+    cl_blob_u8 cl_et get cl_returns u_f
+    for u_j ulong u_np bound 8
+      cl_blob_u8 cl_et get cl_sigs add mul u_f 6 u_j
+    end
+    put cl_m_sigoff u_f u_ms
+  end
+end
+
+fn cl_build_tables to void
+  u_nfld = get cl_state 10
+  u_nm = get cl_state 13
+  u_nls = get cl_state 14
+  u_ntr = get cl_state 21
+  cl_tbl_u32 0
+  cl_tbl_u8 2
+  cl_tbl_u8 0
+  cl_tbl_u8 0
+  cl_tbl_u8 1
+  u_valid = or or or shl ulong 1 0 shl ulong 1 1 shl ulong 1 2 shl ulong 1 6
+  u_valid = or u_valid or shl ulong 1 32 shl ulong 1 35
+  if ne u_nfld 0
+    u_valid = or u_valid shl ulong 1 4
+  end
+  if ne u_nls 0
+    u_valid = or u_valid shl ulong 1 17
+  end
+  cl_tbl_u64 u_valid
+  cl_tbl_u64 0
+  cl_tbl_u32 1
+  cl_tbl_u32 u_ntr
+  cl_tbl_u32 2
+  if ne u_nfld 0
+    cl_tbl_u32 u_nfld
+  end
+  cl_tbl_u32 u_nm
+  if ne u_nls 0
+    cl_tbl_u32 u_nls
+  end
+  cl_tbl_u32 1
+  cl_tbl_u32 1
+  cl_tbl_u16 0
+  cl_tbl_u16 get cl_soffs 2
+  cl_tbl_u16 1
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u16 6
+  cl_tbl_u16 get cl_soffs 6
+  cl_tbl_u16 get cl_soffs 5
+  if gt u_ntr 1
+    for u_k ulong 10
+      cl_tbl_u16 6
+      cl_tbl_u16 get cl_soffs add 10 u_k
+      cl_tbl_u16 get cl_soffs 5
+    end
+  end
+  cl_tbl_u32 0
+  cl_tbl_u16 get cl_soffs 0
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u16 1
+  cl_tbl_u16 1
+  cl_tbl_u32 0x00100181
+  cl_tbl_u16 get cl_soffs 1
+  cl_tbl_u16 0
+  cl_tbl_u16 5
+  cl_tbl_u16 1
+  cl_tbl_u16 1
+  for u_f ulong u_nfld bound 1024
+    cl_tbl_u16 0x0016
+    cl_tbl_u16 get cl_fld_nameoff u_f
+    cl_tbl_u16 get cl_fld_sigoff u_f
+  end
+  for u_m ulong u_nm bound 68
+    cl_tbl_u32 get cl_m_rva u_m
+    cl_tbl_u16 0
+    cl_tbl_u16 get cl_m_flags u_m
+    cl_tbl_u16 get cl_m_nameoff u_m
+    cl_tbl_u16 get cl_m_sigoff u_m
+    cl_tbl_u16 1
+  end
+  for u_s ulong u_nls bound 68
+    cl_tbl_u16 get cl_ls_blob u_s
+  end
+  cl_tbl_u32 0x00008004
+  cl_tbl_u16 1
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u32 0
+  cl_tbl_u16 0
+  cl_tbl_u16 get cl_soffs 3
+  cl_tbl_u16 0
+  cl_tbl_u16 4
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  cl_tbl_u32 0
+  cl_tbl_u16 get cl_soffs 9
+  cl_tbl_u16 get cl_soffs 4
+  cl_tbl_u16 0
+  cl_tbl_u16 0
+  while ne and get cl_tbl_len 0 3 0 bound 4
+    cl_tbl_u8 0
+  end
+  while ne and get cl_str_len 0 3 0 bound 4
+    cl_str_u8 0
+  end
+  while ne and get cl_blob_len 0 3 0 bound 4
+    cl_blob_u8 0
+  end
+end
+
+fn cl_emit_pe_headers u_text_vsz ulong u_text_raw ulong u_entry ulong to void
+  cl_out_u8 0x4d
+  cl_out_u8 0x5a
+  cl_out_u16 0x0090
+  cl_out_u16 0x0003
+  cl_out_u16 0x0000
+  cl_out_u16 0x0004
+  cl_out_u16 0x0000
+  cl_out_u16 0xffff
+  cl_out_u16 0x0000
+  cl_out_u16 0x00b8
+  cl_out_u16 0x0000
+  cl_out_u16 0x0000
+  cl_out_u16 0x0000
+  cl_out_u16 0x0040
+  cl_out_zeros 34
+  cl_out_u32 0x00000080
+  cl_out_u8 0x0e
+  cl_out_u8 0x1f
+  cl_out_u8 0xba
+  cl_out_u8 0x0e
+  cl_out_u8 0x00
+  cl_out_u8 0xb4
+  cl_out_u8 0x09
+  cl_out_u8 0xcd
+  cl_out_u8 0x21
+  cl_out_u8 0xb8
+  cl_out_u8 0x01
+  cl_out_u8 0x4c
+  cl_out_u8 0xcd
+  cl_out_u8 0x21
+  cl_out_txt cl_s_dosmsg
+  cl_out_zeros 9
+  cl_out_u8 0x50
+  cl_out_u8 0x45
+  cl_out_u8 0x00
+  cl_out_u8 0x00
+  cl_out_u16 0xaa64
+  cl_out_u16 1
+  cl_out_u32 0
+  cl_out_u32 0
+  cl_out_u32 0
+  cl_out_u16 0x00f0
+  if ne u_entry 0
+    cl_out_u16 0x0022
+  else
+    cl_out_u16 0x2022
+  end
+  cl_out_u16 0x020b
+  cl_out_u8 11
+  cl_out_u8 0
+  cl_out_u32 u_text_raw
+  cl_out_u32 0
+  cl_out_u32 0
+  cl_out_u32 0
+  cl_out_u32 CL_TEXT_RVA
+  cl_out_u64 0x0000000140000000
+  cl_out_u32 0x00002000
+  cl_out_u32 0x00000200
+  cl_out_u16 4
+  cl_out_u16 0
+  cl_out_u16 0
+  cl_out_u16 0
+  cl_out_u16 4
+  cl_out_u16 0
+  cl_out_u32 0
+  u_img_sz = and add add CL_TEXT_RVA u_text_vsz 0x1fff not ulong 0x1fff
+  cl_out_u32 u_img_sz
+  cl_out_u32 0x00000200
+  cl_out_u32 0
+  cl_out_u16 3
+  cl_out_u16 0x8540
+  cl_out_u64 0x0000000000100000
+  cl_out_u64 0x0000000000001000
+  cl_out_u64 0x0000000000100000
+  cl_out_u64 0x0000000000001000
+  cl_out_u32 0
+  cl_out_u32 16
+  cl_out_zeros 112
+  cl_out_u32 CL_TEXT_RVA
+  cl_out_u32 0x00000048
+  cl_out_zeros 8
+  cl_out_txt cl_s_text
+  cl_out_zeros 3
+  cl_out_u32 u_text_vsz
+  cl_out_u32 CL_TEXT_RVA
+  cl_out_u32 u_text_raw
+  cl_out_u32 0x00000200
+  cl_out_u32 0
+  cl_out_u32 0
+  cl_out_u16 0
+  cl_out_u16 0
+  cl_out_u32 0x60000020
+  cl_out_zeros 80
+end
+
+fn cl_emit_meta_payload to void
+  u_tbl_sz = get cl_tbl_len 0
+  u_str_sz = get cl_str_len 0
+  u_blob_sz = get cl_blob_len 0
+  u_off = ulong 108
+  cl_out_u32 0x424a5342
+  cl_out_u16 1
+  cl_out_u16 1
+  cl_out_u32 0
+  cl_out_u32 12
+  cl_out_txt cl_s_ver
+  cl_out_zeros 2
+  cl_out_u16 0
+  cl_out_u16 5
+  cl_out_stream_hdr u_off u_tbl_sz cl_s_st_tilde
+  u_off = add u_off u_tbl_sz
+  cl_out_stream_hdr u_off u_str_sz cl_s_st_str
+  u_off = add u_off u_str_sz
+  cl_out_stream_hdr u_off 4 cl_s_st_us
+  u_off = add u_off 4
+  cl_out_stream_hdr u_off 16 cl_s_st_guid
+  u_off = add u_off 16
+  cl_out_stream_hdr u_off u_blob_sz cl_s_st_blob
+  for u_j ulong u_tbl_sz bound 8388608
+    cl_out_u8 ulong get cl_tbl u_j
+  end
+  for u_k ulong u_str_sz bound 65536
+    cl_out_u8 ulong get cl_str u_k
+  end
+  cl_out_zeros 4
+  cl_out_txt cl_s_guid16
+  for u_m ulong u_blob_sz bound 65536
+    cl_out_u8 ulong get cl_blob u_m
+  end
+end
+
+fn cl_emit_assembly to void
+  if ne get cl_err 0 0
+    ret
+  end
+  if or ge get cl_str_len 0 65535 ge get cl_blob_len 0 65535
+    cl_refuse 23
+    ret
+  end
+  u_code_sz = get cl_code_len 0
+  u_meta_sz = add add 128 get cl_tbl_len 0 add get cl_str_len 0 get cl_blob_len 0
+  u_meta_rva = add CL_CODE_RVA u_code_sz
+  u_text_vsz = add add 0x48 u_code_sz u_meta_sz
+  u_text_raw = and add u_text_vsz 0x1ff not ulong 0x1ff
+  u_entry = get cl_state 15
+  cl_emit_pe_headers u_text_vsz u_text_raw u_entry
+  cl_out_u32 72
+  cl_out_u16 2
+  cl_out_u16 5
+  cl_out_u32 u_meta_rva
+  cl_out_u32 u_meta_sz
+  cl_out_u32 1
+  cl_out_u32 u_entry
+  cl_out_zeros 48
+  for u_i ulong u_code_sz bound 8388608
+    cl_out_u8 ulong get cl_code u_i
+  end
+  cl_emit_meta_payload
+  cl_out_zeros sub u_text_raw u_text_vsz
+end
+
+fn cl_find_main to ulong
+  u_nf = get cl_state 7
+  for u_f ulong u_nf bound 64
+    if eq get cl_params u_f 0
+      if or cl_name_eq_txt u_f cl_s_main_lo cl_name_eq_txt u_f cl_s_main_hi
+        ret u_f
+      end
+    end
+  end
+  ret 65535
+end
+
+fn cl_run_in to ulong
+  u_private = get cl_source_helpers 0
+  put cl_source_helpers 0 0
+  for u_i ulong 32
+    put cl_state u_i 0
+  end
+  put cl_err 0 0
+  put cl_out_len 0 0
+  u_n = get cl_in_len 0
+  if gt u_n CL_MAX_IN
+    cl_refuse 23
+    ret get cl_err 0
+  end
+  if gt u_n len cl_in
+    cl_refuse 28
+    ret get cl_err 0
+  end
+  put cl_state 1 u_n
+  cl_sizechk u_n
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  u_magic = new uchar 7 0
+  put u_magic 0 79
+  put u_magic 1 83
+  put u_magic 2 67
+  put u_magic 3 49
+  put u_magic 4 73
+  put u_magic 5 82
+  for u_j ulong 7
+    u_v = cl_rd 1
+    if ne get cl_err 0 0
+      ret get cl_err 0
+    end
+    if ne u_v ulong get u_magic u_j
+      cl_refuse 20
+      ret get cl_err 0
+    end
+  end
+  cl_version
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  u_nf = cl_cap cl_rd 2 add 32 u_private
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  cl_need and ge u_nf 1 ge u_nf u_private
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  put cl_state 7 u_nf
+  put cl_state 12 sub u_nf u_private
+  for u_f ulong u_nf bound 64
+    cl_prescanfn u_f
+    if ne get cl_err 0 0
+      ret get cl_err 0
+    end
+  end
+  if ne get cl_state 0 get cl_state 1
+    cl_refuse 27
+    ret get cl_err 0
+  end
+  cl_postchk
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  cl_init_heaps
+  for u_f ulong u_nf bound 64
+    cl_emit_func u_f
+    if ne get cl_err 0 0
+      ret get cl_err 0
+    end
+  end
+  u_nm = u_nf
+  if ne get cl_state 10 0
+    cl_emit_cctor u_nm
+    u_nm = add u_nm 1
+  end
+  u_mf = cl_find_main
+  if ne u_mf 65535
+    u_mrt = get cl_returns u_mf
+    if or eq u_mrt 8 eq u_mrt 0
+      put cl_state 15 or 0x06000000 add u_mf 1
+    else
+      if cl_isint u_mrt
+        cl_emit_entry_thunk u_nm u_mf
+        put cl_state 15 or 0x06000000 add u_nm 1
+        u_nm = add u_nm 1
+      end
+    end
+  end
+  put cl_state 13 u_nm
+  cl_build_tables
+  cl_emit_assembly
+  if ne get cl_err 0 0
+    ret get cl_err 0
+  end
+  put cl_out_len 0 get cl_state 2
+  ret 0
+end

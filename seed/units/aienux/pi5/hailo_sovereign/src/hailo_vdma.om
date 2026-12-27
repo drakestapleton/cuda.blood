@@ -1,0 +1,389 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note aienux/pi5/hailo_sovereign/src/hailo_vdma.om:
+note 100% Pure Seeded OM-2 Sovereign Hailo-8/8L & Hailo-10H (8 GiB RAM) hardware register,
+note BAR0 ATR window, BAR2 VDMA channel/descriptor ring, firmware header, SoC mailbox,
+note HEF container, and Hailo-10H LPDDR4X memory-lending aperture engine.
+note Zero syscalls, dit=0 ARMv8.2 Pi 5 safe, target-independent (a64efi/a64linux/x86linux).
+note All top-level symbols prefixed hs_ / HS_.
+
+const HS_PCI_VID_HAILO ulong 7776
+const HS_PCI_DID_H8 ulong 10340
+const HS_PCI_DID_H10H ulong 17860
+const HS_PCI_DID_H15L ulong 17314
+const HS_PCI_DID_MARS ulong 9890
+
+const HS_TIER_NONE ulong 0
+const HS_TIER_H8 ulong 1
+const HS_TIER_H10H ulong 2
+const HS_TIER_H15L ulong 3
+const HS_TIER_MARS ulong 4
+
+const HS_BAR_CONFIG ulong 0
+const HS_BAR_VDMA ulong 2
+const HS_BAR_FW_ACCESS ulong 4
+
+const HS_REG_IMASK_HOST ulong 392
+const HS_REG_ISTATUS_HOST ulong 396
+const HS_REG_SRC_IRQ_CHAN ulong 1024
+const HS_REG_DST_IRQ_CHAN ulong 1280
+const HS_REG_REQ_SIZE ulong 1600
+const HS_REG_ATR0_BASE ulong 1792
+const HS_ATR_STRIDE ulong 32
+const HS_ATR_PARAM_4K ulong 23
+const HS_ATR_TRSL_PARAM ulong 6
+const HS_ATR_WIN_SIZE ulong 4096
+
+const HS_VDMA_CHAN_STRIDE ulong 32
+const HS_VDMA_SIDE_STRIDE ulong 16
+const HS_VDMA_REG_CONTROL ulong 0
+const HS_VDMA_REG_PROGRESS ulong 4
+const HS_VDMA_REG_ADDR_L ulong 8
+const HS_VDMA_REG_ADDR_H ulong 12
+const HS_VDMA_DESC_BYTES ulong 16
+const HS_VDMA_LIST_ALIGN ulong 65536
+const HS_VDMA_DESC_CTRL ulong 2
+const HS_VDMA_DESC_IRQ_PROC ulong 4
+const HS_VDMA_DESC_IRQ_ERR ulong 8
+
+const HS_FW_MAGIC_H8 ulong 500735456
+const HS_FW_MAGIC_H10H ulong 3909474987
+const HS_FW_MAGIC_H15L ulong 4182194603
+const HS_FW_MAGIC_MARS ulong 2251926082
+const HS_FW_MIN_CODE ulong 80
+
+const HS_H8_BOOT_STATUS ulong 917504
+const HS_H8_TRIGGER ulong 919936
+const HS_H8_CTRL_BASE ulong 1610612736
+const HS_H10H_BOOT_STATUS ulong 524288
+const HS_H10H_SKU_ID ulong 913404
+const HS_H10H_SCU_LOG ulong 913408
+const HS_H10H_TRIG_S1 ulong 560280
+const HS_H10H_TRIG_S2 ulong 913400
+const HS_H10H_TRIG_S3 ulong 2150625280
+const HS_H10H_DRAM_BASE ulong 2150629376
+const HS_H10H_DRAM_MB ulong 8192
+const HS_H10H_BOOT_RESERVE_MB ulong 768
+
+const HS_SOC_CONNECT ulong 256
+const HS_SOC_CLOSE ulong 257
+const HS_SOC_QUERY_INFO ulong 258
+const HS_SOC_POWER_OFF ulong 259
+
+const HS_HEF_MAGIC ulong 21513542
+
+note Staging state for ATR config (5 x u32), descriptor ring (256 x 16B = 4096 B), and SoC mailbox
+global hs_atr_words ulong 5
+global hs_ring uchar 4096
+global hs_ring_st ulong 4
+global hs_soc_buf uchar 32
+global hs_fw_info ulong 6
+global hs_dram_plan ulong 4
+
+fn hs_le32_get b view uchar * off ulong to ulong
+  b0 = ulong get b off
+  b1 = ulong get b add off 1
+  b2 = ulong get b add off 2
+  b3 = ulong get b add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn hs_ring_w32 off ulong v ulong to void
+  put hs_ring off uchar and v 255
+  put hs_ring add off 1 uchar and shr v 8 255
+  put hs_ring add off 2 uchar and shr v 16 255
+  put hs_ring add off 3 uchar and shr v 24 255
+end
+
+fn hs_soc_w32 off ulong v ulong to void
+  put hs_soc_buf off uchar and v 255
+  put hs_soc_buf add off 1 uchar and shr v 8 255
+  put hs_soc_buf add off 2 uchar and shr v 16 255
+  put hs_soc_buf add off 3 uchar and shr v 24 255
+end
+
+fn hs_classify_pci vid ulong did ulong to ulong
+  if ne vid HS_PCI_VID_HAILO
+    ret HS_TIER_NONE
+  end
+  if eq did HS_PCI_DID_H8
+    ret HS_TIER_H8
+  end
+  if eq did HS_PCI_DID_H10H
+    ret HS_TIER_H10H
+  end
+  if eq did HS_PCI_DID_H15L
+    ret HS_TIER_H15L
+  end
+  if eq did HS_PCI_DID_MARS
+    ret HS_TIER_MARS
+  end
+  ret HS_TIER_NONE
+end
+
+fn hs_tier_dram_mb tier ulong to ulong
+  if eq tier HS_TIER_H10H
+    ret HS_H10H_DRAM_MB
+  end
+  ret 0
+end
+
+fn hs_tier_boot_status_addr tier ulong to ulong
+  if eq tier HS_TIER_H8
+    ret HS_H8_BOOT_STATUS
+  end
+  if or eq tier HS_TIER_H10H eq tier HS_TIER_H15L
+    ret HS_H10H_BOOT_STATUS
+  end
+  ret 0
+end
+
+note ---- BAR0 ATR (Address Translation Register) Window Builder ----
+
+fn hs_atr_reg_offset atr_idx ulong to long
+  if gt atr_idx 3
+    ret -1
+  end
+  ret long add HS_REG_ATR0_BASE mul atr_idx HS_ATR_STRIDE
+end
+
+fn hs_atr_build trsl_addr ulong to bool
+  if ne and trsl_addr 4095 0
+    ret false
+  end
+  put hs_atr_words 0 HS_ATR_PARAM_4K
+  put hs_atr_words 1 0
+  put hs_atr_words 2 and trsl_addr 4294967295
+  put hs_atr_words 3 shr trsl_addr 32
+  put hs_atr_words 4 HS_ATR_TRSL_PARAM
+  ret true
+end
+
+note ---- BAR2 VDMA Channel MMIO Register & Ring Engine ----
+
+fn hs_vdma_chan_off chan_idx ulong is_dest ulong reg_off ulong to long
+  if or ge chan_idx 32 gt is_dest 1
+    ret -1
+  end
+  if or gt reg_off 12 ne and reg_off 3 0
+    ret -1
+  end
+  base = mul chan_idx HS_VDMA_CHAN_STRIDE
+  side = mul is_dest HS_VDMA_SIDE_STRIDE
+  ret long add add base side reg_off
+end
+
+fn hs_vdma_ctrl_pack ctrl_bits ulong data_id ulong depth ulong avail ulong to long
+  if or gt ctrl_bits 255 or gt data_id 7 or gt depth 16 gt avail 65535
+    ret -1
+  end
+  w = or ctrl_bits shl data_id 8
+  w = or w shl depth 11
+  w = or w shl avail 16
+  ret long w
+end
+
+fn hs_vdma_progress_done reg_val ulong to ulong
+  ret and reg_val 65535
+end
+
+fn hs_vdma_progress_ongoing reg_val ulong to ulong
+  ret and shr reg_val 16 65535
+end
+
+fn hs_vdma_is_idle progress_reg ulong to bool
+  ret eq hs_vdma_progress_done progress_reg hs_vdma_progress_ongoing progress_reg
+end
+
+fn hs_vdma_err_bits addr_l_reg ulong to ulong
+  ret and addr_l_reg 248
+end
+
+fn hs_vdma_desclist_addr_valid dma_addr ulong to bool
+  if eq dma_addr 0
+    ret false
+  end
+  ret eq and dma_addr 65535 0
+end
+
+fn hs_ring_reset page_sz ulong max_descs ulong to bool
+  if or eq page_sz 0 gt page_sz 4096
+    ret false
+  end
+  if or eq max_descs 0 gt max_descs 256
+    ret false
+  end
+  put hs_ring_st 0 page_sz
+  put hs_ring_st 1 max_descs
+  put hs_ring_st 2 0
+  put hs_ring_st 3 0
+  for i ulong 4096
+    put hs_ring i 0
+  end
+  ret true
+end
+
+fn hs_desc_write slot ulong dma_addr ulong bytes ulong flags ulong to bool
+  if ge slot get hs_ring_st 1
+    ret false
+  end
+  if or eq bytes 0 gt bytes 4096
+    ret false
+  end
+  if ne and dma_addr 63 0
+    ret false
+  end
+  off = mul slot HS_VDMA_DESC_BYTES
+  ctrl = or shl bytes 8 or HS_VDMA_DESC_CTRL and flags 12
+  hs_ring_w32 off ctrl
+  hs_ring_w32 add off 4 and dma_addr 4294967295
+  hs_ring_w32 add off 8 shr dma_addr 32
+  hs_ring_w32 add off 12 0
+  ret true
+end
+
+fn hs_ring_program_transfer dma_base ulong total_bytes ulong irq_last ulong to long
+  page_sz = get hs_ring_st 0
+  cap = get hs_ring_st 1
+  if or eq page_sz 0 eq total_bytes 0
+    ret -1
+  end
+  if ne and dma_base 63 0
+    ret -2
+  end
+  need = div add total_bytes sub page_sz 1 page_sz
+  cur = get hs_ring_st 2
+  if gt add cur need cap
+    ret -3
+  end
+  rem_b = total_bytes
+  addr = dma_base
+  i = ulong 0
+  while lt i need bound 256
+    ch = page_sz
+    if lt rem_b ch
+      ch = rem_b
+    end
+    fl = ulong 0
+    if and ne irq_last 0 eq add i 1 need
+      fl = or HS_VDMA_DESC_IRQ_PROC HS_VDMA_DESC_IRQ_ERR
+    end
+    if not hs_desc_write add cur i addr ch fl
+      ret -4
+    end
+    addr = add addr ch
+    rem_b = sub rem_b ch
+    i = add i 1
+  end
+  put hs_ring_st 2 add cur need
+  put hs_ring_st 3 add get hs_ring_st 3 total_bytes
+  ret long need
+end
+
+note ---- Firmware Header, SoC Mailbox & Sovereign HEF Parser ----
+
+fn hs_fw_hdr_validate buf view uchar * n ulong tier ulong max_code ulong to bool
+  if lt n 24
+    ret false
+  end
+  mg = hs_le32_get buf 0
+  ver = hs_le32_get buf 4
+  maj = hs_le32_get buf 8
+  mnr = hs_le32_get buf 12
+  rev = hs_le32_get buf 16
+  csz = hs_le32_get buf 20
+  want = ulong 0
+  if eq tier HS_TIER_H8
+    want = HS_FW_MAGIC_H8
+  end
+  if eq tier HS_TIER_H10H
+    want = HS_FW_MAGIC_H10H
+  end
+  if eq tier HS_TIER_H15L
+    want = HS_FW_MAGIC_H15L
+  end
+  if eq tier HS_TIER_MARS
+    want = HS_FW_MAGIC_MARS
+  end
+  if or eq want 0 ne mg want
+    ret false
+  end
+  if ne ver 0
+    ret false
+  end
+  if or lt csz HS_FW_MIN_CODE or gt csz max_code gt add 24 csz n
+    ret false
+  end
+  put hs_fw_info 0 mg
+  put hs_fw_info 1 maj
+  put hs_fw_info 2 mnr
+  put hs_fw_info 3 rev
+  put hs_fw_info 4 csz
+  ret true
+end
+
+fn hs_soc_req_pack code ulong p0 ulong to bool
+  if or lt code HS_SOC_CONNECT gt code HS_SOC_POWER_OFF
+    ret false
+  end
+  for i ulong 20
+    put hs_soc_buf i 0
+  end
+  hs_soc_w32 0 code
+  hs_soc_w32 4 p0
+  ret true
+end
+
+fn hs_soc_rsp_check buf view uchar * n ulong expect_code ulong to long
+  if lt n 24
+    ret -1
+  end
+  code = hs_le32_get buf 0
+  if ne code expect_code
+    ret -2
+  end
+  st = hs_le32_get buf 4
+  if ne st 0
+    ret -3
+  end
+  ret long hs_le32_get buf 8
+end
+
+fn hs_hef_validate buf view uchar * n ulong to long
+  if lt n 16
+    ret -1
+  end
+  mg = hs_le32_get buf 0
+  if ne mg HS_HEF_MAGIC
+    ret -2
+  end
+  ver = hs_le32_get buf 4
+  if or eq ver 0 gt ver 3
+    ret -3
+  end
+  hlen = hs_le32_get buf 8
+  if or lt hlen 16 gt hlen n
+    ret -4
+  end
+  ret long hlen
+end
+
+note ---- Hailo-10H 8 GiB LPDDR4X Memory-Lending Aperture Planner ----
+
+fn hs_plan_dram_lending tier ulong lend_mb ulong to bool
+  if ne tier HS_TIER_H10H
+    put hs_dram_plan 0 0
+    put hs_dram_plan 1 0
+    put hs_dram_plan 2 0
+    ret false
+  end
+  avail_mb = sub HS_H10H_DRAM_MB HS_H10H_BOOT_RESERVE_MB
+  if or eq lend_mb 0 gt lend_mb avail_mb
+    ret false
+  end
+  base = add HS_H10H_DRAM_BASE mul HS_H10H_BOOT_RESERVE_MB 1048576
+  put hs_dram_plan 0 base
+  put hs_dram_plan 1 mul lend_mb 1048576
+  put hs_dram_plan 2 sub avail_mb lend_mb
+  ret true
+end

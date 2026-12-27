@@ -1,0 +1,7 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note core/archive/omds_app.om: Standalone CLI wrapper for omds_lib.om (composed for omc --build-app omds).
+
+fn main to int
+  ret omds_run 1
+end

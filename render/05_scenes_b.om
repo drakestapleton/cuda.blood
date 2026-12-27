@@ -1,0 +1,825 @@
+note Module 05: Scenes Beat 7 through Beat 13 (00:13 - 00:38)
+note Beat 7:  00:13-00:15 WARM STARTUP (TTFT) dual circular segmented progress dials
+note Beat 8:  00:15-00:17 <ratio>x FASTER cyan banner slam
+note Beat 9:  00:17-00:21 16 CONCURRENT AGENTS 16-lane real-time token block race
+note Beat 10: 00:21-00:23 <ratio>x FASTER cyan banner slam
+note Beat 11: 00:23-00:25 ZERO NETWORK + 3D rotating cyan wireframe globe
+note Beat 12: 00:25-00:31 Live terminal typing -> 8-pane ANSI live stream
+note Beat 13: 00:31-00:38 Finale logo card (Omega omega.blood)
+
+note Beat 7 (00:13-00:15): COLD COMPILE dual circular 48-tick progress dials
+fn scene_beat7_prog u f64 to void
+  clear_fb BG_R BG_G BG_B
+
+  set_pen 244 248 251 255
+  draw_text F_MONO_HDR view tx_warm_ttft 90 78 0
+  set_pen 142 156 170 255
+  draw_text F_MONO_UI view tx_ttft_top 1830 76 2
+
+  tb = div add get m_num 4 50 100
+  to_v = div add get m_num 5 50 100
+  if eq tb 0
+    tb = 4582
+  end
+  if eq to_v 0
+    to_v = 79
+  end
+  mx_ms = tb
+  if gt to_v mx_ms
+    mx_ms = to_v
+  end
+  note Exact 48 ticks = 4.80 s (1 tick = 0.10 s) when mx_ms <= 4600, else clean auto-scale
+  scale_ms = f64 4800.0
+  if gt mul f64 mx_ms 1.05 scale_ms
+    scale_ms = mul f64 mx_ms 1.05
+  end
+  cur_ms = mul f64 mx_ms u
+
+  o_done = ge cur_ms f64 to_v
+  o_ms = ulong cur_ms
+  if o_done
+    o_ms = to_v
+  end
+  o_prog = clamp01 div f64 o_ms scale_ms
+  if and o_done lt o_prog 0.022
+    o_prog = 0.022
+  end
+
+  b_done = ge cur_ms f64 tb
+  b_ms = ulong cur_ms
+  if b_done
+    b_ms = tb
+  end
+  b_prog = clamp01 div f64 b_ms scale_ms
+
+  note Left Dial: omega.blood (Electric Cyan)
+  if o_done
+    set_pen 0 229 255 255
+    add_radial_glow 540 530 280 46
+  end
+  draw_ttft_dial 540.0 530.0 o_prog o_done true
+
+  sb_clear
+  sb_ms_or_sec o_ms
+  set_pen 0 229 255 255
+  draw_sbuf F_NUM_MD 540 554 1
+  if o_done
+    set_pen 0 229 255 255
+    draw_text F_MONO_UI view tx_first_tok 540 604 1
+  else
+    set_pen 142 156 170 230
+    draw_text F_MONO_UI view tx_loading 540 604 1
+  end
+  set_pen 0 229 255 255
+  draw_text F_MONO_HDR view tx_omega_blood 540 854 1
+
+  note Right Dial: blood.cpp (Muted Crimson)
+  draw_ttft_dial 1380.0 530.0 b_prog b_done false
+
+  sb_clear
+  if ge tb 1000
+    sb_fixed2 div add b_ms 5 10
+    sb_str view tx_sec
+  else
+    sb_u64 b_ms
+    sb_str view tx_ms
+  end
+  set_pen 244 248 251 255
+  draw_sbuf F_NUM_MD 1380 554 1
+  if b_done
+    set_pen 201 48 62 255
+    draw_text F_MONO_UI view tx_first_tok 1380 604 1
+  else
+    set_pen 142 156 170 230
+    draw_text F_MONO_UI view tx_loading 1380 604 1
+  end
+  set_pen 201 48 62 255
+  draw_text F_MONO_HDR view tx_blood_cpp 1380 854 1
+
+  note Footer
+  set_pen 130 144 158 235
+  draw_text F_MONO_UI view tx_ttft_foot 960 996 1
+end
+
+fn scene_beat7 t f64 to void
+  u = clamp01 div sub t 13.0 1.72
+  scene_beat7_prog u
+end
+
+note Beat 8 (00:15-00:17): Full-width Electric Cyan banner <ratio>x FASTER over dimmed Beat 7 dials
+fn scene_beat8 t f64 to void
+  scene_beat7_prog 1.0
+  dim_fb 64
+
+  dt = sub t 15.0
+  e = ease_out3 clamp01 div dt 0.11
+  half_h = long mul 276.0 e
+  by0 = sub 540 half_h
+  by1 = add 540 half_h
+
+  shx = long 0
+  if lt dt 0.08
+    if eq rem ulong mul dt 60.0 2 0
+      shx = 6
+    else
+      shx = -5
+    end
+  end
+
+  set_pen 0 229 255 255
+  fill_distressed_banner by0 by1 8801
+
+  if gt e 0.55
+    ta = long mul clamp01 div sub e 0.55 0.45 255.0
+    sb_clear
+    sb_fixed1 get m_num 12
+    sb_str view tx_x_faster
+    set_pen 6 8 11 ta
+    draw_sbuf F_SLAM_XL add 960 shx 636 1
+
+    to_ms = div add get m_num 5 50 100
+    tb_ms = div add get m_num 4 50 100
+    sb_clear
+    sb_ms_or_sec to_ms
+    sb_str view tx_vs
+    sb_ms_or_sec tb_ms
+    sb_str view tx_ttft_sub_tail
+    set_pen 6 8 11 ta
+    draw_sbuf F_MONO_HDR 960 754 1
+  end
+end
+
+note Helper: draw 16 horizontal real-time token lanes for one contender
+fn draw_16_lanes y0 long blocks_f f64 is_cyan bool to void
+  lane = ulong 0
+  while lt lane 16 bound 20
+    ly = add y0 long mul lane 22
+    note Subtle dark track rail
+    set_pen 22 30 38 255
+    fill_rect 90 add ly 7 1280 2
+
+    note Slight authentic per-agent phase offset (-1..+1 blocks)
+    jit = sub f64 rem hash2 long lane 3 77 5 2.0
+    nb_f = add blocks_f mul jit 0.35
+    if lt nb_f 0.0
+      nb_f = 0.0
+    end
+    nb = ulong nb_f
+    if gt nb 82
+      nb = 82
+    end
+
+    bi = ulong 0
+    while lt bi nb bound 88
+      bx = add 90 long mul bi 15
+      h = and hash2 long bi long lane 413 31
+      if eq add bi 1 nb
+        note Crisp glowing leading head token block
+        set_pen 244 248 251 255
+      else
+        if is_cyan
+          note Electric Cyan with subtle organic compute brightness shimmer
+          gv = sub 229 long mul h 2
+          bv = sub 255 long h
+          set_pen 0 gv bv 245
+        else
+          note Muted Crimson with organic compute variation
+          rv = sub 201 long mul h 2
+          gv = sub 52 long div h 2
+          bv = sub 64 long div h 2
+          set_pen rv gv bv 235
+        end
+      end
+      fill_rect bx ly 12 16
+      bi = add bi 1
+    end
+
+    note Forward kinetic glow streak ahead of the leading block (exact heman10x signature!)
+    if and gt nb 0 lt nb 82
+      hx = add 90 long mul nb 15
+      st = ulong 0
+      while lt st 10 bound 12
+        sa = mul sub 10 st 14
+        if is_cyan
+          set_pen 0 229 255 long sa
+        else
+          set_pen 201 48 62 long div mul sa 7 10
+        end
+        fill_rect add hx long mul st 9 add ly 3 9 10
+        st = add st 1
+      end
+    end
+    lane = add lane 1
+  end
+end
+
+note Beat 9 (00:17-00:21): 16 CONCURRENT AGENTS real-time token race
+fn scene_beat9_prog dt f64 to void
+  clear_fb BG_R BG_G BG_B
+
+  set_pen 244 248 251 255
+  draw_text F_MONO_HDR view tx_16_agents 90 78 0
+  sb_clear
+  sb_str view tx_16_top
+  sb_mslot 10
+  set_pen 142 156 170 255
+  draw_sbuf F_MONO_UI 1830 76 2
+
+  to_s = div get m_num 7 100
+  tb_s = div get m_num 6 100
+  if eq to_s 0
+    to_s = 264
+  end
+  if eq tb_s 0
+    tb_s = 138
+  end
+  mx_s = to_s
+  if gt tb_s mx_s
+    mx_s = tb_s
+  end
+
+  u = clamp01 div dt 3.85
+  note Authentic warmup ramp for live tok/s readout (hits peak within 1.1s like heman10x)
+  ramp = ease_out3 clamp01 div dt 1.15
+  o_cur_tps = ulong add mul f64 to_s add 0.32 mul 0.68 ramp 0.5
+  b_cur_tps = ulong add mul f64 tb_s add 0.30 mul 0.70 ramp 0.5
+  if ge dt 1.25
+    o_cur_tps = to_s
+    b_cur_tps = tb_s
+  end
+
+  note Token blocks scale proportionally to actual tok/s across 3.85s so top winner hits ~76 blocks
+  o_blocks = mul 76.0 mul u div f64 to_s f64 mx_s
+  b_blocks = mul 76.0 mul u div f64 tb_s f64 mx_s
+
+  o_tot_tok = ulong mul f64 to_s mul dt 1.0
+  b_tot_tok = ulong mul f64 tb_s mul dt 1.0
+
+  note Top 16 lanes: omega.blood (Electric Cyan)
+  draw_16_lanes 154 o_blocks true
+  set_pen 0 229 255 255
+  draw_text F_MONO_HDR view tx_omega_blood 1445 208 0
+  sb_clear
+  sb_u64 o_cur_tps
+  set_pen 0 229 255 255
+  draw_sbuf F_SLAM_LG 1445 362 0
+  set_pen 0 229 255 235
+  draw_text F_MONO_HDR view tx_toks_unit 1445 418 0
+  sb_clear
+  sb_u64_commas o_tot_tok
+  sb_str view tx_tokens_suf
+  set_pen 142 156 170 240
+  draw_sbuf F_MONO_UI 1445 462 0
+
+  note Mid divider
+  set_pen 34 46 58 255
+  fill_rect 90 542 1740 2
+
+  note Bottom 16 lanes: blood.cpp (Muted Crimson)
+  draw_16_lanes 578 b_blocks false
+  set_pen 201 48 62 255
+  draw_text F_MONO_HDR view tx_blood_cpp 1445 632 0
+  sb_clear
+  sb_u64 b_cur_tps
+  set_pen 244 248 251 255
+  draw_sbuf F_SLAM_LG 1445 786 0
+  set_pen 201 48 62 235
+  draw_text F_MONO_HDR view tx_toks_unit 1445 842 0
+  sb_clear
+  sb_u64_commas b_tot_tok
+  sb_str view tx_tokens_suf
+  set_pen 142 156 170 240
+  draw_sbuf F_MONO_UI 1445 886 0
+
+  note Footer
+  set_pen 130 144 158 235
+  draw_text F_MONO_UI view tx_16_foot 90 1024 0
+end
+
+fn scene_beat9 t f64 to void
+  scene_beat9_prog sub t 17.0
+end
+
+note Beat 10 (00:21-00:23): Full-width Electric Cyan banner <ratio>x FASTER over dimmed Beat 9
+fn scene_beat10 t f64 to void
+  scene_beat9_prog 3.85
+  dim_fb 64
+
+  dt = sub t 21.0
+  e = ease_out3 clamp01 div dt 0.11
+  half_h = long mul 276.0 e
+  by0 = sub 540 half_h
+  by1 = add 540 half_h
+
+  shx = long 0
+  if lt dt 0.08
+    if eq rem ulong mul dt 60.0 2 0
+      shx = 6
+    else
+      shx = -5
+    end
+  end
+
+  set_pen 0 229 255 255
+  fill_distressed_banner by0 by1 10101
+
+  if gt e 0.55
+    ta = long mul clamp01 div sub e 0.55 0.45 255.0
+    sb_clear
+    sb_fixed1 get m_num 13
+    sb_str view tx_x_faster
+    set_pen 6 8 11 ta
+    draw_sbuf F_SLAM_XL add 960 shx 636 1
+
+    sb_clear
+    sb_mslot 7
+    sb_str view tx_vs
+    sb_mslot 6
+    sb_str view tx_16_sub_tail
+    sb_mslot 10
+    set_pen 6 8 11 ta
+    draw_sbuf F_MONO_HDR 960 754 1
+  end
+end
+
+note Beat 11 (00:23-00:25): Rotating 3D Cyan Wireframe Globe + ZERO NETWORK slam
+fn scene_beat11 t f64 to void
+  clear_fb BG_R BG_G BG_B
+  dt = sub t 23.0
+
+  note Subtle deep cyan ambient core glow behind wireframe globe
+  set_pen 0 185 220 255
+  add_radial_glow 960 515 470 36
+
+  note Smoothly rotating 3D cyan wireframe globe
+  yaw = add 0.35 mul dt 0.85
+  draw_wireframe_globe 960.0 515.0 415.0 yaw
+
+  shx = long 0
+  if lt dt 0.08
+    if eq rem ulong mul dt 60.0 2 0
+      shx = 6
+    else
+      shx = -5
+    end
+  end
+
+  note Subtle dark drop shadow behind headline so it pops cleanly off wireframe rings
+  set_pen 6 8 11 220
+  draw_text F_SLAM_XL view tx_zero_net add 966 shx 604 1
+  draw_text F_SLAM_XL view tx_zero_net add 954 shx 598 1
+
+  note Hero Electric Cyan distressed slam ZERO NETWORK
+  set_pen 0 229 255 255
+  draw_text F_SLAM_XL view tx_zero_net add 960 shx 600 1
+
+  note Crisp white subtitle below with subtle dark drop-shadow (lets globe rings flow cleanly behind!)
+  sa = long mul clamp01 div sub dt 0.12 0.25 255.0
+  if gt sa 0
+    set_pen 6 8 11 div mul sa 85 100
+    draw_text F_MONO_HDR view tx_zero_sub 963 739 1
+    draw_text F_MONO_HDR view tx_zero_sub 957 735 1
+    set_pen 244 248 251 sa
+    draw_text F_MONO_HDR view tx_zero_sub 960 737 1
+  end
+end
+
+note Helper: wrap first vis_n chars of agent ag's captured text into tl_s/tl_e lines (max_cols=33)
+fn wrap_agent_text ag ulong vis_n ulong max_cols ulong to void
+  base = mul ag 8192
+  put tl_cnt 0 ulong 0
+  pos = ulong 0
+  while lt pos vis_n bound 8192
+    lcnt = get tl_cnt 0
+    if ge lcnt 250
+      break
+    end
+    ls = pos
+    last_sp = ulong 0
+    has_sp = false
+    col = ulong 0
+    while lt pos vis_n bound 8192
+      c = get d_txt add base pos
+      if eq c 10
+        break
+      end
+      if eq c 32
+        last_sp = pos
+        has_sp = true
+      end
+      col = add col 1
+      pos = add pos 1
+      if ge col max_cols
+        if and has_sp gt last_sp ls
+          pos = last_sp
+        end
+        break
+      end
+    end
+    put tl_s lcnt ls
+    put tl_e lcnt pos
+    put tl_cnt 0 add lcnt 1
+    if lt pos vis_n
+      nc = get d_txt add base pos
+      if or eq nc 10 eq nc 32
+        pos = add pos 1
+      end
+    end
+  end
+end
+
+note Draw one terminal pane in Beat 12 (ag=0..7)
+fn draw_term_pane ag ulong x0 long y0 long pw long ph long stream_u f64 to void
+  note Pane dark fill + cyan border
+  set_pen 8 12 16 255
+  fill_rect x0 y0 pw ph
+  set_pen 0 142 172 255
+  stroke_rect x0 y0 pw ph 2
+  note Crisp cyan top accent line
+  set_pen 0 229 255 255
+  fill_rect x0 y0 pw 2
+
+  tot_ch = get d_len ag
+  note Slight organic speed variance per agent so all 8 panes feel genuinely live
+  spd = add 0.86 mul 0.28 div f64 rem hash2 long ag 11 909 100 100.0
+  vis_n = ulong mul f64 tot_ch clamp01 mul stream_u spd
+  if gt vis_n tot_ch
+    vis_n = tot_ch
+  end
+  tok_est = div add vis_n 3 4
+
+  note Pane header: agent K (left) and N tok · live (right)
+  sb_clear
+  sb_str view tx_agent_sp
+  sb_u64 ag
+  set_pen 0 229 255 255
+  draw_sbuf F_MONO_TERMB add x0 14 add y0 30 0
+
+  sb_clear
+  sb_u64 tok_est
+  sb_str view tx_tok_live
+  set_pen 158 172 186 255
+  draw_sbuf F_MONO_TERM sub add x0 pw 14 add y0 30 2
+
+  note Thin inner divider below pane title
+  set_pen 16 44 54 255
+  fill_rect add x0 2 add y0 42 sub pw 4 1
+
+  note Word-wrap visible slice and display the bottom 12 lines (auto-scroll!)
+  wrap_agent_text ag vis_n 33
+  nlines = get tl_cnt 0
+  start_l = ulong 0
+  if gt nlines 12
+    start_l = sub nlines 12
+  end
+
+  base = mul ag 8192
+  note Snap live cyan highlight cleanly to the start of the active trailing word!
+  hot_start = vis_n
+  if gt vis_n 0
+    hs_i = sub vis_n 1
+    while gt hs_i 0 bound 32
+      hc = get d_txt add base hs_i
+      if or eq hc 32 eq hc 10
+        hot_start = add hs_i 1
+        break
+      end
+      if gt sub vis_n hs_i 18
+        hot_start = hs_i
+        break
+      end
+      hs_i = sub hs_i 1
+      hot_start = hs_i
+    end
+  end
+
+  set_clip add x0 10 add y0 46 sub add x0 pw 10 sub add y0 ph 8
+  row_i = ulong 0
+  li = start_l
+  while lt li nlines bound 16
+    ls = get tl_s li
+    le_p = get tl_e li
+    ly = add add y0 70 long mul row_i 27
+    lx = add x0 14
+    ci = ls
+    while lt ci le_p bound 64
+      ch = ulong get d_txt add base ci
+      if and ge ch 32 le ch 126
+        sl = sub ch 32
+        note Highlight the newest trailing emitted token in glowing Electric Cyan!
+        if ge ci hot_start
+          set_pen 0 229 255 255
+        else
+          set_pen 232 240 246 245
+        end
+        blit_glyph F_MONO_TERM sl lx ly
+        gidx = add mul F_MONO_TERM GLYPHS_PER_STYLE sl
+        lx = add lx long get gl_adv gidx
+      end
+      ci = add ci 1
+    end
+    li = add li 1
+    row_i = add row_i 1
+  end
+  reset_clip
+end
+
+note Beat 12 (00:25-00:31): Live terminal typing -> 8-pane ANSI live stream
+fn scene_beat12 t f64 to void
+  clear_fb BG_R BG_G BG_B
+  dt = sub t 25.0
+
+  note 25.00..26.18s: Typing "$ ./omega_blood agents l32-3b-q4_0.gguf --demo"
+  if lt dt 1.18
+    cmd_len = len tx_demo_cmd
+    nshow = ulong 0
+    if gt dt 0.05
+      nshow = ulong mul f64 cmd_len clamp01 div sub dt 0.05 1.02
+    end
+    if gt nshow cmd_len
+      nshow = cmd_len
+    end
+    set_pen 0 229 255 255
+    draw_text F_MONO_HDR view tx_dollar 120 556 0
+    dw = measure_sbuf F_MONO_HDR
+
+    sb_clear
+    ci = ulong 0
+    while lt ci nshow bound 64
+      sb_byte get tx_demo_cmd ci
+      ci = add ci 1
+    end
+    set_pen 244 248 251 255
+    draw_sbuf F_MONO_HDR add 120 dw 556 0
+    cw = measure_sbuf F_MONO_HDR
+
+    note Solid Electric Cyan terminal block cursor
+    set_pen 0 229 255 255
+    fill_rect add add 124 dw cw 522 22 42
+    ret
+  end
+
+  note 26.18..31.00s: Full 8-pane ANSI live terminal dashboard
+  set_pen 0 229 255 255
+  draw_text F_MONO_HDR view tx_dollar 60 56 0
+  dw = measure_sbuf F_MONO_HDR
+  set_pen 244 248 251 255
+  draw_text F_MONO_HDR view tx_demo_cmd add 60 dw 56 0
+
+  note Solid Electric Cyan top status ribbon
+  set_pen 0 229 255 255
+  fill_rect 60 76 1800 48
+  sb_clear
+  sb_mslot 8
+  sb_str view tx_demo_mid
+  sb_mslot 9
+  sb_str view tx_ms_step
+  set_pen 6 8 11 255
+  draw_sbuf F_MONO_HDR 84 112 0
+
+  note 2x4 grid of 8 crisp streaming agent panes
+  stream_u = clamp01 div sub dt 1.18 4.45
+  ag = ulong 0
+  while lt ag 8 bound 8
+    col = rem ag 4
+    row = div ag 4
+    px = add 60 long mul col 454
+    py = add 142 long mul row 420
+    draw_term_pane ag px py 438 402 stream_u
+    ag = add ag 1
+  end
+
+  note Bottom solid Electric Cyan ribbon
+  set_pen 0 229 255 255
+  fill_rect 60 990 1800 48
+  set_pen 6 8 11 255
+  draw_text F_MONO_HDR view tx_demo_bot 960 1026 1
+
+  note Smooth fade to black on final 0.22s before finale drop
+  if gt t 30.78
+    f_mul = ulong mul sub 1.0 clamp01 div sub t 30.78 0.22 256.0
+    dim_fb f_mul
+  end
+end
+
+note Beat 13 (00:31-00:38): Finale logo card (Omega omega.blood)
+fn scene_beat13 t f64 to void
+  clear_fb BG_R BG_G BG_B
+  dt = sub t 31.0
+
+  note Compute balanced centered horizontal lockup: [Omega emblem] + "omega.blood"
+  sb_clear
+  sb_str view tx_omega_word
+  w_om = measure_sbuf F_SLAM_XL
+  sb_clear
+  sb_str view tx_dot_blood
+  w_bl = measure_sbuf F_SLAM_XL
+  em_rad = f64 114.0
+  gap = long 38
+  tot_w = add add long mul em_rad 2.0 gap add w_om w_bl
+  left_x = sub 960 div tot_w 2
+  om_cx = add f64 left_x em_rad
+  om_cy_rest = f64 404.0
+
+  note 0.00..0.46s: Omega emblem drops in from top with crisp ease-out + subtle bounce
+  om_cy = om_cy_rest
+  if lt dt 0.46
+    u = clamp01 div dt 0.42
+    e = ease_out3 u
+    om_cy = add -160.0 mul sub om_cy_rest -160.0 e
+    if gt dt 0.42
+      b = sub dt 0.42
+      om_cy = add om_cy_rest mul 14.0 fsin mul div b 0.04 PI
+    end
+  end
+
+  note Breathing cyan aura glow around Omega emblem
+  pulse = add 46.0 mul 14.0 fsin mul dt 2.2
+  if gt dt 0.35
+    ga = long mul clamp01 div sub dt 0.35 0.40 pulse
+    set_pen 0 229 255 255
+    add_radial_glow long om_cx long om_cy 310 ga
+  end
+
+  note Particle splash scatter on Omega landing (0.40..1.10s)
+  if and ge dt 0.40 lt dt 1.15
+    pu = div sub dt 0.40 0.75
+    pa = long mul sub 1.0 pu 230.0
+    pi = ulong 0
+    while lt pi 26 bound 32
+      ang = add mul div f64 pi 26.0 TAU mul 0.15 f64 rem hash2 long pi 5 33 7
+      spd = add 90.0 mul 160.0 div f64 and hash2 long pi 9 71 255 255.0
+      dist = mul spd ease_out3 pu
+      sx = add om_cx mul dist fcos ang
+      sy = add add om_cy 40.0 mul dist fsin ang
+      sz = add 2.2 mul 3.8 sub 1.0 pu
+      set_pen 0 229 255 pa
+      draw_aa_disc sx sy sz
+      pi = add pi 1
+    end
+  end
+
+  note Draw bold unmistakable Electric Cyan distressed Omega emblem!
+  set_pen 0 229 255 255
+  draw_omega_emblem om_cx om_cy em_rad true
+
+  note Wordmark reveals at 0.48..0.88s: Electric Cyan "omega" + crisp white ".blood"
+  tx_x = add add left_x long mul em_rad 2.0 gap
+  if ge dt 0.46
+    wu = clamp01 div sub dt 0.46 0.36
+    wa = long mul ease_out3 wu 255.0
+    slide = long mul sub 1.0 ease_out3 wu 24.0
+    set_pen 0 229 255 wa
+    draw_text F_SLAM_XL view tx_omega_word add tx_x slide 506 0
+    set_pen 244 248 251 wa
+    draw_text F_SLAM_XL view tx_dot_blood add add tx_x w_om slide 506 0
+  end
+
+  note Tagline reveals at 0.92..1.45s: "Same .blood source. Zero Blood compiler." + cyan badge "Zero clang."
+  if ge dt 0.92
+    tu = clamp01 div sub dt 0.92 0.35
+    ta = long mul tu 255.0
+    sb_clear
+    sb_str view tx_fin_tag1
+    tw1 = measure_sbuf F_MONO_HDR
+    sb_clear
+    sb_str view tx_fin_tag2
+    tw2 = measure_sbuf F_MONO_HDR
+    badge_w = add tw2 28
+    row_w = add add tw1 18 badge_w
+    rx = sub 960 div row_w 2
+
+    set_pen 230 238 245 ta
+    draw_text F_MONO_HDR view tx_fin_tag1 rx 702 0
+
+    note Cyan highlight badge for "Zero clang." (mirrors heman10x "once." highlight!)
+    if ge dt 1.15
+      bu = clamp01 div sub dt 1.15 0.25
+      ba = long mul bu 255.0
+      bx = add add rx tw1 18
+      set_pen 0 229 255 ba
+      fill_rect bx 662 badge_w 52
+      set_pen 6 8 11 ba
+      draw_text F_MONO_HDR view tx_fin_tag2 add bx 14 702 0
+    end
+  end
+
+  note Cyan repo URL fades in at 1.45..1.85s
+  if ge dt 1.45
+    ua = long mul clamp01 div sub dt 1.45 0.35 255.0
+    sb_clear
+    sb_mslot 11
+    set_pen 0 229 255 ua
+    draw_sbuf F_MONO_HDR 960 790 1
+  end
+
+  note Bottom metadata fades in at 1.85..2.25s
+  if ge dt 1.85
+    ma = long mul clamp01 div sub dt 1.85 0.35 255.0
+    sb_clear
+    sb_mslot 1
+    sb_str view tx_fin_meta_mid
+    sb_mslot 12
+    set_pen 142 156 170 ma
+    draw_sbuf F_MONO_UI 960 924 1
+  end
+end
+
+note Return non-zero static key for bit-identical plateau frames (0 = dynamic frame)
+fn frame_static_key frame ulong to long
+  if and ge frame 22 lt frame 72
+    ret long 101
+  end
+  if and ge frame 72 lt frame 120
+    ret long 102
+  end
+  if and ge frame 152 lt frame 270
+    ret long 201
+  end
+  if and ge frame 401 lt frame 420
+    ret long 301
+  end
+  if and ge frame 428 lt frame 540
+    ret long 401
+  end
+  if and ge frame 646 lt frame 660
+    ret long 501
+  end
+  if and ge frame 667 lt frame 780
+    ret long 601
+  end
+  if and ge frame 886 lt frame 900
+    ret long 701
+  end
+  if and ge frame 908 lt frame 1020
+    ret long 801
+  end
+  if and ge frame 1268 lt frame 1380
+    ret long 1001
+  end
+  ret long 0
+end
+
+note Master frame dispatcher across all 38.0 seconds (frames 0..2279 @ 60 fps)
+fn render_frame frame ulong to void
+  sk = frame_static_key frame
+  if and gt sk 0 eq sk get cli_cfg 4
+    ret
+  end
+  put cli_cfg 4 sk
+  t = div f64 frame 60.0
+  set_shear -1 0
+  reset_clip
+
+  if lt frame 120
+    scene_beat1 t
+  else
+    if lt frame 300
+      scene_beat2 t
+    else
+      if lt frame 420
+        scene_beat3 t
+      else
+        if lt frame 540
+          scene_beat4 t
+        else
+          if lt frame 660
+            scene_beat5 t
+          else
+            if lt frame 780
+              scene_beat6 t
+            else
+              if lt frame 900
+                scene_beat7 t
+              else
+                if lt frame 1020
+                  scene_beat8 t
+                else
+                  if lt frame 1260
+                    scene_beat9 t
+                  else
+                    if lt frame 1380
+                      scene_beat10 t
+                    else
+                      if lt frame 1500
+                        scene_beat11 t
+                      else
+                        if lt frame 1860
+                          scene_beat12 t
+                        else
+                          scene_beat13 t
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  draw_preview_badge frame
+end

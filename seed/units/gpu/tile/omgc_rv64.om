@@ -1,0 +1,1335 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note RV64IM linker for fixed arrays. s1 holds the zeroed arena base, outside
+note all call frames. Both simulated boards use s2/s3 for an input source
+note and its remaining byte budget. Only QEMU virt offers serial input.
+note s4 holds the lowest live local frame offset, relative to s1.
+note The scalar backend uses s0, argument and temporary registers.
+const OGV_S1 ulong 9
+const OGV_S2 ulong 18
+const OGV_S3 ulong 19
+const OGV_S4 ulong 20
+const OGV_A1 ulong 11
+const OGV_A2 ulong 12
+const OGV_A3 ulong 13
+const OGV_VIRT_BASE ulong 0x80000000
+const OGV_VIRT_SP ulong 0x81000000
+const OGV_VIRT_INPUT ulong 0x82000000
+const OGV_VIRT_UART ulong 0x10000000
+const OGV_VIRT_TEST ulong 0x100000
+
+note The Omega Immortal testbench resets at zero with 2 MiB of RAM.
+note Keep the bottom MiB for code, the next 256 KiB for input and the
+note remainder for the stack. ECALL provides stdout and exit on that core.
+const OGV_RTL_INPUT ulong 1048576
+const OGV_RTL_LIMIT ulong 262144
+const OGV_RTL_SP ulong 2097136
+text ogv_hex "0123456789abcdef"
+text ogv_at "@000ffff8\n"
+global ogv_data uchar *
+global ogv_data_len ulong 1
+note One provenance tag per source vreg, matching ir_newreg. The 64-entry
+note limit is for array descriptors, independent of the number of scalars.
+note Match the 480 virtual registers accepted by the scalar IR reader.
+global ogv_reg_ref ulong 480
+note A pooled literal and a named scalar initialized from it differ. Only
+note a direct constant index is checked at translation time.
+global ogv_constant_op ulong 480
+global ogv_defined uchar 480
+global ogv_subview uchar 480
+global ogv_op_base ulong 1
+
+note Use the original validated call graph, including edges through normal
+note functions. A function marked inline may not reach itself by any path.
+note Each row holds 128 bits, one per function in the private IR.
+global ogv_edges ulong 256
+global ogv_expand uchar 128
+global ogv_expansions ulong 1
+note Depth zero is the standalone body. Four expansion frames follow it.
+note Each has at most 512 block starts plus one return destination.
+global ogv_body_fn ulong 5
+global ogv_body_size ulong 5
+global ogv_body_fix ulong 5
+global ogv_body_block ulong 5
+global ogv_body_cursor ulong 5
+global ogv_body_result ulong 5
+global ogv_body_pc ulong 2565
+
+fn ogv_is_rtl to bool
+  ret eq get ogv_state 0 3
+end
+
+fn ogv_uart to bool
+  ret eq get ogv_state 0 4
+end
+
+fn ogv_board to bool
+  ret or eq get ogv_state 0 2 ogv_uart
+end
+
+note Initialize literal slots a word at a time. No write or read-into
+note operation can be generated for these slots by the source front end.
+fn ogv_strings_init to void
+  for v_g ulong get ogv_state 5 bound 64
+    if ne get ogv_storage v_g 4
+      continue
+    end
+    rv_li RV_R_T0 get ogv_base v_g
+    rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+    v_n = get ogv_count v_g
+    v_a = get ogv_offset v_g
+    v_k = ulong 0
+    while lt v_k v_n bound 512
+      v_w = ulong 0
+      for v_i ulong 8
+        if lt add v_k v_i v_n
+          v_b = ulong get ogv_strings add v_a add v_k v_i
+          v_w = or v_w shl v_b mul v_i 8
+        end
+      end
+      rv_li RV_R_T1 v_w
+      rv_emit rv_enc_s 0 RV_R_T1 RV_R_T0 3 0x23
+      rv_emit rv_enc_i 8 RV_R_T0 0 RV_R_T0 0x13
+      v_k = add v_k 8
+    end
+  end
+end
+
+fn ogv_start to void
+  note Save Linux's initial stack pointer before creating the array arena.
+  note Board and RTL programs reserve s2 for their own input transport.
+  for v_j ulong get ogv_state 7 bound 31
+    v_kind = get ogv_kind v_j
+    if and ge v_kind OGV_ARG_COUNT le v_kind OGV_ARG_LOCAL
+      if ne get ogv_state 0 1
+        ogv_fail
+      end
+      rv_emit rv_enc_i 0 RV_R_SP 0 OGV_S2 0x13
+      break
+    end
+  end
+  if or ogv_board ogv_is_rtl
+    if ogv_is_rtl
+      rv_li RV_R_SP OGV_RTL_SP
+      rv_li OGV_S2 OGV_RTL_INPUT
+      rv_li RV_R_T0 OGV_RTL_LIMIT
+    else
+      rv_li RV_R_SP OGV_VIRT_SP
+      rv_li OGV_S2 OGV_VIRT_INPUT
+      rv_li RV_R_T0 1048576
+    end
+    rv_emit rv_enc_i sub ulong 0 8 OGV_S2 3 OGV_S3 0x03
+    rv_emit rv_enc_b 8 OGV_S3 RV_R_T0 7
+    rv_emit_trap 3
+    if ogv_uart
+      note Only the length word is supplied by the loader. No payload in RAM.
+      rv_li OGV_S2 OGV_VIRT_UART
+    end
+  end
+  v_bytes = get ogv_state 6
+  v_reserve = v_bytes
+  if ne get ogv_local_bytes 0 0
+    v_reserve = OGV_ARENA
+    rv_li OGV_S4 v_reserve
+  end
+  if ne v_reserve 0
+    rv_li RV_R_T0 v_reserve
+    rv_emit rv_enc_r 32 RV_R_T0 RV_R_SP 0 RV_R_SP 0x33
+    rv_emit rv_enc_i 0 RV_R_SP 0 OGV_S1 0x13
+  end
+  if ne v_bytes 0
+    rv_li RV_R_T0 v_bytes
+    rv_emit rv_enc_i 0 OGV_S1 0 RV_R_T1 0x13
+    v_loop = get rv_st 7
+    rv_emit rv_enc_s 0 RV_R_ZERO RV_R_T1 3 0x23
+    rv_emit rv_enc_i 8 RV_R_T1 0 RV_R_T1 0x13
+    rv_emit rv_enc_i sub ulong 0 8 RV_R_T0 0 RV_R_T0 0x13
+    rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T0 0
+    rv_emit_jal_to RV_R_ZERO v_loop
+    ogv_strings_init
+  end
+end
+
+fn ogv_exit to void
+  rv_emit rv_enc_i 255 RV_R_A0 7 RV_R_A0 0x13
+  if ogv_board
+    note SiFive test finisher on the emulated virt machine. Return guest status.
+    rv_li RV_R_T0 OGV_VIRT_TEST
+    rv_li RV_R_T1 0x5555
+    v_ok = get rv_st 7
+    rv_emit 0
+    rv_li RV_R_T1 0x3333
+    rv_emit rv_enc_i 16 RV_R_A0 1 RV_R_A0 0x13
+    rv_emit rv_enc_r 0 RV_R_A0 RV_R_T1 6 RV_R_T1 0x33
+    v_delta = mul sub get rv_st 7 v_ok 4
+    put rv_code v_ok uint rv_enc_b v_delta RV_R_ZERO RV_R_A0 0
+    rv_emit rv_enc_s 0 RV_R_T1 RV_R_T0 2 0x23
+    rv_emit rv_enc_j 0 RV_R_ZERO
+  else
+    rv_li RV_R_A7 93
+    rv_emit 0x73
+  end
+end
+
+fn ogv_board_io v_read bool to void
+  note a0 points into a validated byte array and a1 holds the count.
+  if v_read
+    note Clip to the remaining byte budget, including zero-length reads.
+    rv_emit rv_enc_b 8 OGV_A1 OGV_S3 7
+    rv_emit rv_enc_i 0 OGV_S3 0 OGV_A1 0x13
+    rv_emit rv_enc_r 32 OGV_A1 OGV_S3 0 OGV_S3 0x33
+  else
+    rv_li RV_R_T0 OGV_VIRT_UART
+  end
+  rv_emit rv_enc_i 0 RV_R_A0 0 RV_R_T1 0x13
+  rv_emit rv_enc_i 0 OGV_A1 0 RV_R_A0 0x13
+  v_loop = get rv_st 7
+  rv_emit rv_enc_b 8 RV_R_ZERO OGV_A1 1
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+  if ogv_uart
+    note QEMU virt's 16550 byte registers. LSR bit 0 means data ready,
+    note bit 5 means the transmit register accepts a byte. Keep s2 fixed.
+    v_mask = ulong 32
+    if v_read
+      v_mask = 1
+    end
+    v_poll = get rv_st 7
+    rv_emit rv_enc_i 5 OGV_S2 4 RV_R_T2 0x03
+    rv_emit rv_enc_i v_mask RV_R_T2 7 RV_R_T2 0x13
+    rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T2 1
+    rv_emit_jal_to RV_R_ZERO v_poll
+  end
+  if v_read
+    rv_emit rv_enc_i 0 OGV_S2 4 RV_R_T2 0x03
+    rv_emit rv_enc_s 0 RV_R_T2 RV_R_T1 0 0x23
+    if not ogv_uart
+      rv_emit rv_enc_i 1 OGV_S2 0 OGV_S2 0x13
+    end
+  else
+    rv_emit rv_enc_i 0 RV_R_T1 4 RV_R_T2 0x03
+    rv_emit rv_enc_s 0 RV_R_T2 RV_R_T0 0 0x23
+  end
+  rv_emit rv_enc_i 1 RV_R_T1 0 RV_R_T1 0x13
+  rv_emit rv_enc_i sub ulong 0 1 OGV_A1 0 OGV_A1 0x13
+  rv_emit_jal_to RV_R_ZERO v_loop
+end
+
+note Give each invocation its own local arrays. Only functions declaring
+note storage need this entry. The scalar body still saves its own ra and s0.
+fn ogv_frame_entry v_f ulong v_internal ulong to void
+  v_size = get ogv_frame_bytes sub v_f v_internal
+  if eq v_size 0
+    ret
+  end
+  v_body = get rv_faddr v_f
+  put rv_faddr v_f get rv_st 7
+  note Check space before subtracting to prevent wrap or a global overlap.
+  rv_li RV_R_T0 add get ogv_state 6 v_size
+  rv_emit rv_enc_b 8 RV_R_T0 OGV_S4 7
+  rv_emit_trap 3
+  rv_li RV_R_T0 v_size
+  rv_emit rv_enc_r 32 RV_R_T0 OGV_S4 0 OGV_S4 0x33
+  rv_emit_sp_sub 16
+  rv_emit rv_enc_s 0 RV_R_RA RV_R_SP 3 0x23
+  rv_emit_jal_to RV_R_RA v_body
+  rv_emit rv_enc_i 0 RV_R_SP 3 RV_R_RA 0x03
+  rv_emit_sp_add 16
+  rv_li RV_R_T0 v_size
+  rv_emit rv_enc_r 0 RV_R_T0 OGV_S4 0 OGV_S4 0x33
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+note The store funct3 is also the shift for scaling the element index.
+fn ogv_scale v_width ulong to ulong
+  if eq v_width 1
+    ret 0
+  end
+  if eq v_width 2
+    ret 1
+  end
+  if eq v_width 4
+    ret 2
+  end
+  ret 3
+end
+
+note Signed values require LB, LH or LW. Unsigned values and the bit
+note pattern of an f32 require LBU, LHU or LWU. All 64-bit values use LD.
+fn ogv_load_op v_ty ulong v_scale ulong to ulong
+  if or eq v_scale 3 rv_sgn v_ty
+    ret v_scale
+  end
+  ret add v_scale 4
+end
+
+fn ogv_local_array v_g ulong to void
+  note Save the typed value before replacing a0 with the handle.
+  note Boards retain the no-argument zero-fill constructor.
+  v_fill = RV_R_ZERO
+  if eq get ogv_state 0 1
+    v_fill = OGV_A2
+    rv_emit rv_enc_i 0 RV_R_A0 0 v_fill 0x13
+  end
+  v_step = get ogv_width v_g
+  v_store = ogv_scale v_step
+  note Encode a byte offset and a one-based descriptor in the low seven bits.
+  rv_li RV_R_T0 get ogv_base v_g
+  rv_emit rv_enc_r 0 OGV_S4 RV_R_T0 0 RV_R_T0 0x33
+  rv_emit rv_enc_i 7 RV_R_T0 1 RV_R_A0 0x13
+  rv_emit rv_enc_i add v_g 1 RV_R_A0 0 RV_R_A0 0x13
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+  rv_li RV_R_T1 get ogv_count v_g
+  v_loop = get rv_st 7
+  rv_emit rv_enc_s 0 v_fill RV_R_T0 v_store 0x23
+  rv_emit rv_enc_i v_step RV_R_T0 0 RV_R_T0 0x13
+  rv_emit rv_enc_i sub ulong 0 1 RV_R_T1 0 RV_R_T1 0x13
+  rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T1 0
+  rv_emit_jal_to RV_R_ZERO v_loop
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+note t0 holds the capacity. Check offset first, then count against the
+note remaining bytes. This also permits a zero-length slice at the end.
+fn ogv_check_slice v_off ulong v_count ulong to void
+  rv_emit rv_enc_b 8 v_off RV_R_T0 7
+  rv_emit_trap 3
+  rv_emit rv_enc_r 32 v_off RV_R_T0 0 RV_R_T0 0x33
+  rv_emit rv_enc_b 8 v_count RV_R_T0 7
+  rv_emit_trap 3
+end
+
+note a1 and a2 hold a checked pointer and byte count.
+fn ogv_linux_io v_fd ulong to void
+  rv_li RV_R_A0 v_fd
+  rv_li RV_R_A7 add 63 v_fd
+  rv_emit 0x73
+end
+
+note Resolve a private handle using the compiler's allocation table. A
+note nonzero shape requires an exact count. Mode 0 reads a local or a
+note read-only static argument, 1 requires a live local, and 2 selects
+note a writable global only for direct argread, and 3 selects a writable
+note global or local for direct pread. Return t0=count and
+note t1=arena offset. No pointer or extent comes from a scalar argument.
+fn ogv_resolve_base v_handle ulong v_ty ulong v_shape ulong v_mode ulong to void
+  v_fix = new ulong 64 0
+  rv_emit rv_enc_i 7 v_handle 5 RV_R_T1 0x13
+  rv_emit rv_enc_i 127 v_handle 7 v_handle 0x13
+  rv_emit rv_enc_i 15 RV_R_T1 7 RV_R_T0 0x13
+  rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T0 0
+  rv_emit_trap 3
+  for v_g ulong get ogv_state 5 bound 64
+    v_s = get ogv_storage v_g
+    v_n = get ogv_count v_g
+    if or and ne v_ty 0 ne get ogv_elem v_g v_ty and ne v_shape 0 ne v_shape v_n
+      continue
+    end
+    if or eq v_s 2 eq v_s 3
+      continue
+    end
+    if or and eq v_mode 1 ne v_s 1 and eq v_mode 2 ne v_s 0
+      continue
+    end
+    if and eq v_mode 3 eq v_s 4
+      continue
+    end
+    rv_li RV_R_T0 add v_g 1
+    v_skip = get rv_st 7
+    rv_emit 0
+    if eq v_s 1
+      rv_emit rv_enc_b 8 OGV_S4 RV_R_T1 7
+      rv_emit_trap 3
+      rv_li RV_R_T0 sub OGV_ARENA mul v_n get ogv_width v_g
+      rv_emit rv_enc_b 8 RV_R_T1 RV_R_T0 7
+      rv_emit_trap 3
+    else
+      rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T1 0
+      rv_emit_trap 3
+      rv_li RV_R_T1 get ogv_base v_g
+    end
+    rv_li RV_R_T0 v_n
+    put v_fix v_g get rv_st 7
+    rv_emit 0
+    v_delta = mul sub get rv_st 7 v_skip 4
+    put rv_code v_skip uint rv_enc_b v_delta RV_R_T0 v_handle 1
+  end
+  rv_emit_trap 3
+  for v_i ulong get ogv_state 5 bound 64
+    if ne get v_fix v_i 0
+      rv_patch_jal get v_fix v_i RV_R_ZERO get rv_st 7
+    end
+  end
+end
+
+note A part keeps its original 23-bit handle. Bits 23..42 are an
+note element offset within the allocation and 43..62 the element count.
+note Bit 63 distinguishes even an empty part at zero from the whole.
+note t4 retains the original handle and t2 returns the element offset.
+fn ogv_resolve v_handle ulong v_ty ulong v_shape ulong v_mode ulong to void
+  if or eq get ogv_part_fn 0 0 or ne v_shape 0 eq v_mode 2
+    ogv_resolve_base v_handle v_ty v_shape v_mode
+    ret
+  end
+  rv_emit rv_enc_i 0 v_handle 0 RV_R_T4 0x13
+  rv_emit rv_enc_b 12 RV_R_ZERO v_handle 5
+  rv_emit rv_enc_i 41 v_handle 1 v_handle 0x13
+  rv_emit rv_enc_i 41 v_handle 5 v_handle 0x13
+  ogv_resolve_base v_handle v_ty 0 v_mode
+  rv_emit rv_enc_i 0 RV_R_ZERO 0 RV_R_T2 0x13
+  v_plain = get rv_st 7
+  rv_emit 0
+  rv_emit rv_enc_i 21 RV_R_T4 1 RV_R_T2 0x13
+  rv_emit rv_enc_i 44 RV_R_T2 5 RV_R_T2 0x13
+  rv_emit rv_enc_i 1 RV_R_T4 1 RV_R_T3 0x13
+  rv_emit rv_enc_i 44 RV_R_T3 5 RV_R_T3 0x13
+  ogv_check_slice RV_R_T2 RV_R_T3
+  rv_emit rv_enc_i 0 RV_R_T3 0 RV_R_T0 0x13
+  note The part constructor needs only the extent. A typed access
+  note converts the cumulative element offset to bytes exactly once.
+  if ne v_ty 0
+    v_shift = ogv_scale div rv_width v_ty 8
+    rv_emit rv_enc_i v_shift RV_R_T2 1 RV_R_T3 0x13
+    rv_emit rv_enc_r 0 RV_R_T3 RV_R_T1 0 RV_R_T1 0x33
+  end
+  v_skip = mul sub get rv_st 7 v_plain 4
+  put rv_code v_plain uint rv_enc_b v_skip RV_R_ZERO RV_R_T4 5
+end
+
+note a0 is the parent handle, a1 the new offset and a2 the count.
+note Check against the parent before composing offsets. Both fields
+note fit because the entire arena holds at most 32768 elements.
+fn ogv_part to void
+  ogv_resolve RV_R_A0 0 0 0
+  ogv_check_slice OGV_A1 OGV_A2
+  rv_emit rv_enc_i 41 RV_R_T4 1 RV_R_A0 0x13
+  rv_emit rv_enc_i 41 RV_R_A0 5 RV_R_A0 0x13
+  rv_emit rv_enc_r 0 OGV_A1 RV_R_T2 0 RV_R_T2 0x33
+  rv_emit rv_enc_i 23 RV_R_T2 1 RV_R_T2 0x13
+  rv_emit rv_enc_r 0 RV_R_T2 RV_R_A0 6 RV_R_A0 0x33
+  rv_emit rv_enc_i 43 OGV_A2 1 RV_R_T3 0x13
+  rv_emit rv_enc_r 0 RV_R_T3 RV_R_A0 6 RV_R_A0 0x33
+  rv_emit rv_enc_i 1 RV_R_ZERO 0 RV_R_T4 0x13
+  rv_emit rv_enc_i 63 RV_R_T4 1 RV_R_T4 0x13
+  rv_emit rv_enc_r 0 RV_R_T4 RV_R_A0 6 RV_R_A0 0x33
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+fn ogv_reference v_g ulong v_op ulong to void
+  v_mode = ulong 0
+  if or ne get ogv_state 0 1 or eq v_op 1 eq v_op 2
+    v_mode = 1
+  end
+  ogv_resolve RV_R_A0 get ogv_elem v_g get ogv_count v_g v_mode
+  if eq v_op OGV_LENGTH
+    rv_emit rv_enc_i 0 RV_R_T0 0 RV_R_A0 0x13
+    rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+    ret
+  end
+  v_shift = ogv_scale get ogv_width v_g
+  if ge v_op 2
+    ogv_check_slice OGV_A1 OGV_A2
+  else
+    rv_emit rv_enc_b 8 RV_R_T0 OGV_A1 6
+    rv_emit_trap 3
+  end
+  rv_emit rv_enc_i v_shift OGV_A1 1 OGV_A1 0x13
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T1 0 RV_R_T0 0x33
+  rv_emit rv_enc_r 0 OGV_A1 RV_R_T0 0 RV_R_T0 0x33
+  if ge v_op 2
+    rv_emit rv_enc_i 0 RV_R_T0 0 OGV_A1 0x13
+    ogv_linux_io sub v_op 2
+  else
+    if eq v_op 1
+      rv_emit rv_enc_s 0 OGV_A2 RV_R_T0 v_shift 0x23
+    else
+      v_load = ogv_load_op get ogv_elem v_g v_shift
+      rv_emit rv_enc_i 0 RV_R_T0 v_load RV_R_A0 0x03
+    end
+  end
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+note Share one load and one store function per global element type. The
+note table of branches has no caller-provided addresses or lengths.
+fn ogv_words v_op ulong v_ty ulong to void
+  v_sh = ogv_scale div rv_width v_ty 8
+  v_load = ogv_load_op v_ty v_sh
+  for v_k ulong get ogv_state 5 bound 64
+    v_storage = get ogv_storage v_k
+    if and eq v_storage 0 eq get ogv_elem v_k v_ty
+      rv_li RV_R_T0 v_k
+      v_skip = get rv_st 7
+      rv_emit 0
+      rv_li RV_R_T0 get ogv_count v_k
+      rv_emit rv_enc_b 8 RV_R_T0 OGV_A1 6
+      rv_emit_trap 3
+      rv_li RV_R_T0 get ogv_base v_k
+      rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+      rv_emit rv_enc_i v_sh OGV_A1 1 OGV_A1 0x13
+      rv_emit rv_enc_r 0 OGV_A1 RV_R_T0 0 RV_R_T0 0x33
+      if eq v_op 0
+        rv_emit rv_enc_i 0 RV_R_T0 v_load RV_R_A0 0x03
+      else
+        rv_emit rv_enc_s 0 OGV_A2 RV_R_T0 v_sh 0x23
+      end
+      rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+      v_delta = mul sub get rv_st 7 v_skip 4
+      put rv_code v_skip uint rv_enc_b v_delta RV_R_T0 RV_R_A0 1
+    end
+  end
+  rv_emit_trap 3
+end
+
+note a0 = argv index, a1 = private descriptor or live frame handle,
+note a2 = destination offset, a3 = capacity. Resolve the actual allocation
+note and check the entire slice before accessing argv or writing any byte.
+fn ogv_arg_copy v_local bool to void
+  v_mode = ulong 2
+  if v_local
+    v_mode = 1
+  end
+  ogv_resolve OGV_A1 2 0 v_mode
+  ogv_check_slice OGV_A2 OGV_A3
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T1 0 RV_R_T1 0x33
+  rv_emit rv_enc_r 0 OGV_A2 RV_R_T1 0 RV_R_T1 0x33
+  rv_emit rv_enc_i 0 OGV_S2 3 RV_R_T0 0x03
+  rv_emit rv_enc_b 8 RV_R_T0 RV_R_A0 6
+  rv_emit_trap 3
+  rv_emit rv_enc_i 3 RV_R_A0 1 RV_R_A0 0x13
+  rv_emit rv_enc_r 0 OGV_S2 RV_R_A0 0 RV_R_A0 0x33
+  rv_emit rv_enc_i 8 RV_R_A0 3 RV_R_A0 0x03
+  note Scan for NUL before copying. On short capacity return -105 and
+  note leave the complete destination untouched, including adjacent bytes.
+  rv_li RV_R_T0 1048576
+  rv_emit rv_enc_i 0 RV_R_A0 0 RV_R_T2 0x13
+  v_scan = get rv_st 7
+  rv_emit rv_enc_i 0 RV_R_T2 4 RV_R_T3 0x03
+  rv_emit rv_enc_b 24 RV_R_ZERO RV_R_T3 0
+  rv_emit rv_enc_i sub ulong 0 1 RV_R_T0 0 RV_R_T0 0x13
+  rv_emit rv_enc_b 8 RV_R_ZERO RV_R_T0 1
+  rv_emit_trap 3
+  rv_emit rv_enc_i 1 RV_R_T2 0 RV_R_T2 0x13
+  rv_emit_jal_to RV_R_ZERO v_scan
+  rv_emit rv_enc_r 32 RV_R_A0 RV_R_T2 0 RV_R_T0 0x33
+  rv_emit rv_enc_b 12 RV_R_T0 OGV_A3 7
+  rv_emit rv_enc_i sub ulong 0 105 RV_R_ZERO 0 RV_R_A0 0x13
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+  v_copy = get rv_st 7
+  rv_emit rv_enc_b 24 RV_R_A0 RV_R_T2 0
+  rv_emit rv_enc_i 0 RV_R_A0 4 RV_R_T3 0x03
+  rv_emit rv_enc_s 0 RV_R_T3 RV_R_T1 0 0x23
+  rv_emit rv_enc_i 1 RV_R_T1 0 RV_R_T1 0x13
+  rv_emit rv_enc_i 1 RV_R_A0 0 RV_R_A0 0x13
+  rv_emit_jal_to RV_R_ZERO v_copy
+  rv_emit rv_enc_i 0 RV_R_T0 0 RV_R_A0 0x13
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+note The private call receives fd in a0, the checked byte subrange in
+note a1 and the signed file position in a2. Leave the descriptor intact.
+fn ogv_position v_op ulong to void
+  v_mode = ulong 0
+  if eq v_op OGV_PREAD
+    v_mode = 3
+  end
+  ogv_resolve OGV_A1 2 0 v_mode
+  rv_emit rv_enc_i 0 OGV_A2 0 OGV_A3 0x13
+  rv_emit rv_enc_i 0 RV_R_T0 0 OGV_A2 0x13
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T1 0 OGV_A1 0x33
+  rv_li RV_R_A7 add 67 sub v_op OGV_PREAD
+  rv_emit 0x73
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+fn ogv_memory v_j ulong to void
+  v_g = get ogv_array v_j
+  v_op = get ogv_kind v_j
+  put rv_faddr v_j get rv_st 7
+  if or eq v_op OGV_PREAD eq v_op OGV_PWRITE
+    ogv_position v_op
+    ret
+  end
+  if eq v_op OGV_PART
+    ogv_part
+    ret
+  end
+  if eq v_op OGV_ARG_COUNT
+    rv_emit rv_enc_i 0 OGV_S2 3 RV_R_A0 0x03
+    rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+    ret
+  end
+  if eq v_op OGV_EXIT
+    ogv_exit
+    ret
+  end
+  if eq v_op OGV_LENGTH
+    ogv_reference v_g v_op
+    ret
+  end
+  if or eq v_op OGV_ARG_GLOBAL eq v_op OGV_ARG_LOCAL
+    ogv_arg_copy eq v_op OGV_ARG_LOCAL
+    ret
+  end
+  if eq v_op 4
+    ogv_local_array v_g
+    ret
+  end
+  if ge v_op 5
+    ogv_reference v_g sub v_op 5
+    ret
+  end
+  if ne get ogv_elem v_g 2
+    ogv_words v_op get ogv_elem v_g
+    ret
+  end
+  rv_li RV_R_T0 get ogv_count v_g
+  if lt v_op 2
+    note Unsigned index < element count.
+    rv_emit rv_enc_b 8 RV_R_T0 RV_R_A0 6
+    rv_emit_trap 3
+  else
+    ogv_check_slice RV_R_A0 OGV_A1
+  end
+  rv_li RV_R_T0 get ogv_base v_g
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+  rv_emit rv_enc_r 0 RV_R_T0 RV_R_A0 0 RV_R_A0 0x33
+  if eq v_op 0
+    rv_emit rv_enc_i 0 RV_R_A0 4 RV_R_A0 0x03
+  end
+  if eq v_op 1
+    rv_emit rv_enc_s 0 OGV_A1 RV_R_A0 0 0x23
+  end
+  if ge v_op 2
+    if or ogv_board and ogv_is_rtl eq v_op 2
+      ogv_board_io eq v_op 2
+      ret
+    end
+    rv_emit rv_enc_i 0 OGV_A1 0 OGV_A2 0x13
+    rv_emit rv_enc_i 0 RV_R_A0 0 OGV_A1 0x13
+    ogv_linux_io sub v_op 2
+  end
+  rv_emit rv_enc_i 0 RV_R_RA 0 RV_R_ZERO 0x67
+end
+
+note References lower to integer registers in OSC1IR. Check their provenance
+note before publishing code. Only local allocations, formal parameters
+note and explicitly marked static arguments can supply a reference. No
+note scalar may copy, return or change one. Only OM-2 views may alias.
+note The IR reader already validated the call and registered its inputs.
+note Map only source errors. Broken descriptors and resource limits stay 61.
+fn ogv_ref_error v_i ulong v_code ulong to void
+  v_ix = add get ogv_op_base 0 v_i
+  if lt v_ix len ogv_op_line
+    v_l = ulong get ogv_op_line v_ix
+    if ne v_l 0
+      put omc_line 0 v_l
+      fail v_code
+    end
+  end
+  ogv_fail
+end
+
+note A byte global has its own intrinsic. Other globals share one by
+note element type and carry the selected descriptor as argument zero.
+note Local and formal get/put use an address followed by the index.
+fn ogv_check_index v_i ulong v_to ulong v_op ulong to void
+  if eq len ogv_access 0
+    ret
+  end
+  if not or le v_op 1 or eq v_op 5 eq v_op 6
+    ret
+  end
+  v_first = mul v_i 6
+  v_buf = get ogv_array v_to
+  v_arg = v_first
+  if ge v_op 5
+    v_handle = get rv_args v_first
+    v_ref = get ogv_reg_ref v_handle
+    if or eq v_ref 0 ne get ogv_subview v_handle 0
+      ret
+    end
+    note An unsized formal always retains its dynamic check, even if
+    note the particular caller happens to pass a nonempty allocation.
+    if eq get ogv_count v_buf 0
+      ret
+    end
+    v_buf = sub v_ref 1
+    v_arg = add v_arg 1
+  else
+    if ne get ogv_elem v_buf 2
+      v_key = get ogv_constant_op get rv_args v_first
+      if eq v_key 0
+        ogv_fail
+      end
+      v_buf = get rv_immed sub v_key 1
+      if ge v_buf get ogv_state 5
+        ogv_fail
+      end
+      if or ne get ogv_storage v_buf 0 ne get ogv_elem v_buf get ogv_elem get ogv_array v_to
+        ogv_fail
+      end
+      v_arg = add v_arg 1
+    end
+  end
+  v_count = get ogv_count v_buf
+  if and eq v_count 0 ne get ogv_storage v_buf 4
+    ret
+  end
+  v_lit = get ogv_constant_op get rv_args v_arg
+  if ne v_lit 0
+    v_index = get rv_immed sub v_lit 1
+    if ge v_index v_count
+      note Preserve legacy branch-local traps. Only expansion and OM-2
+      note text require a translation-time refusal in the private route.
+      if ne len ogv_op_expanded 0
+        if or eq get ogv_storage v_buf 4 ne get ogv_op_expanded add get ogv_op_base 0 v_i 0
+          ogv_ref_error v_i 21
+        end
+      end
+      ret
+    end
+    v_f = div get ogv_op_base 0 4096
+    if eq get ogv_storage v_buf 1
+      if or ne get ogv_scope v_buf add v_f 1 ne get ogv_inline v_f 0
+        ogv_fail
+      end
+    end
+    put ogv_access add get ogv_op_base 0 v_i uint add 1 add v_buf mul 64 v_index
+    put ogv_expand add get ogv_state 7 v_f 1
+  end
+end
+
+fn ogv_check_position v_i ulong v_source ulong v_op ulong to void
+  if eq v_source 0
+    ogv_ref_error v_i 7
+  end
+  v_g = sub v_source 1
+  if ne get ogv_elem v_g 2
+    ogv_ref_error v_i 7
+  end
+  if eq v_op OGV_PREAD
+    v_origin = get ogv_storage v_g
+    if or eq v_origin 2 eq v_origin 4
+      ogv_ref_error v_i 20
+    end
+  end
+end
+
+fn ogv_check_call v_i ulong v_internal ulong to void
+  v_to = get rv_immed v_i
+  v_start = mul v_i 6
+  if lt v_to v_internal
+    ogv_check_index v_i v_to get ogv_kind v_to
+  end
+  for v_p ulong get rv_nargs v_i bound 6
+    v_r = get rv_args add v_start v_p
+    v_source = get ogv_reg_ref v_r
+    v_required = ulong 0
+    v_write = false
+    if lt v_to v_internal
+      v_op = get ogv_kind v_to
+      if and eq v_p 1 or eq v_op OGV_PREAD eq v_op OGV_PWRITE
+        note Direct pread may fill a global. The general edit check
+        note below excludes globals, so enforce the I/O rules here.
+        ogv_check_position v_i v_source v_op
+        v_required = v_source
+      end
+      if and eq v_op OGV_PART eq v_p 0
+        if eq v_source 0
+          ogv_ref_error v_i 7
+        end
+        v_required = v_source
+      end
+      if and or and ge v_op 5 lt v_op OGV_ARG_COUNT eq v_op OGV_LENGTH eq v_p 0
+        v_required = add get ogv_array v_to 1
+        v_write = or eq v_op 6 eq v_op 7
+      end
+      if and eq v_op OGV_ARG_LOCAL eq v_p 1
+        if eq v_source 0
+          ogv_ref_error v_i 7
+        end
+        if ne get ogv_elem sub v_source 1 2
+          ogv_ref_error v_i 7
+        end
+        v_required = v_source
+        v_write = true
+      end
+    else
+      v_required = get ogv_formal add mul sub v_to v_internal 6 v_p
+      if ne v_required 0
+        v_write = eq get ogv_storage sub v_required 1 3
+      end
+    end
+    if eq v_required 0
+      if ne v_source 0
+        ogv_ref_error v_i 7
+      end
+      continue
+    end
+    if eq v_source 0
+      ogv_ref_error v_i 7
+    end
+    v_index = sub v_source 1
+    v_count = get ogv_count sub v_required 1
+    if and ne v_count 0 ne get ogv_count v_index v_count
+      ogv_ref_error v_i 7
+    end
+    if ne get ogv_elem v_index get ogv_elem sub v_required 1
+      ogv_ref_error v_i 7
+    end
+    v_storage = get ogv_storage v_index
+    if and v_write and ne v_storage 1 ne v_storage 3
+      if eq v_storage 0
+        ogv_ref_error v_i 19
+      end
+      ogv_ref_error v_i 20
+    end
+    for v_k ulong v_p bound 6
+      if eq v_source get ogv_reg_ref get rv_args add v_start v_k
+        if or v_write or lt v_to v_internal eq get ogv_hex_numbers 0 0
+          ogv_ref_error v_i 19
+        end
+        v_other = get ogv_formal add mul sub v_to v_internal 6 v_k
+        if eq v_other 0
+          ogv_fail
+        end
+        if ne get ogv_storage sub v_other 1 2
+          ogv_ref_error v_i 19
+        end
+      end
+    end
+  end
+end
+
+note A mutable vreg cannot be used as an immutable index or descriptor.
+fn ogv_mark_definition v_i ulong to void
+  v_op = get rv_ops v_i
+  if not or le v_op 6 or eq v_op 11 or eq v_op 32 ne rv_math_arity v_op 0
+    ret
+  end
+  v_r = get rv_dest v_i
+  if eq v_r 65535
+    ret
+  end
+  if ne get ogv_defined v_r 0
+    if or eq v_op 1 ne get ogv_constant_op v_r 0
+      ogv_fail
+    end
+  end
+  put ogv_defined v_r 1
+end
+
+fn ogv_mark_refs v_f ulong v_internal ulong to void
+  note Mark every allocation first so a later block cannot assign a scalar
+  note to the same register. The IR validator already checked definite use.
+  for v_i ulong get rv_st 5 bound 4096
+    ogv_mark_definition v_i
+    if eq get rv_ops v_i 1
+      v_static_r = get rv_dest v_i
+      put ogv_constant_op v_static_r add v_i 1
+      v_id = ulong get ogv_static_reg add mul v_f 480 v_static_r
+      if ne v_id 0
+        if or ne get rv_immed v_i v_id ne get ogv_reg_ref v_static_r 0
+          ogv_fail
+        end
+        v_class = get ogv_storage sub v_id 1
+        if and ne v_class 0 ne v_class 4
+          ogv_fail
+        end
+        put ogv_reg_ref v_static_r v_id
+      end
+    end
+    if eq get rv_ops v_i 11
+      v_fn = get rv_immed v_i
+      if lt v_fn v_internal
+        if eq get ogv_kind v_fn 4
+          if ne get ogv_storage get ogv_array v_fn 1
+            ogv_fail
+          end
+          v_reg = get rv_dest v_i
+          if ne get ogv_reg_ref v_reg 0
+            ogv_fail
+          end
+          put ogv_reg_ref v_reg add get ogv_array v_fn 1
+        end
+      end
+    end
+  end
+end
+
+note A part is only a call argument and always names an array. Give it
+note the same identity as the base, even for disjoint or empty ranges.
+fn ogv_mark_parts to void
+  v_id = get ogv_part_fn 0
+  if eq v_id 0
+    ret
+  end
+  for v_i ulong get rv_st 5 bound 4096
+    if and eq get rv_ops v_i 11 eq get rv_immed v_i sub v_id 1
+      v_result_reg = get rv_dest v_i
+      if ge v_result_reg get rv_st 3
+        ogv_fail
+      end
+      v_base = get ogv_reg_ref get rv_args mul v_i 6
+      if eq v_base 0
+        ogv_ref_error v_i 7
+      end
+      if ne get ogv_reg_ref v_result_reg 0
+        ogv_fail
+      end
+      put ogv_reg_ref v_result_reg v_base
+      put ogv_subview v_result_reg 1
+    end
+  end
+end
+
+fn ogv_check_refs v_f ulong v_internal ulong to void
+  put ogv_op_base 0 mul sub v_f v_internal 4096
+  v_regs = get rv_st 3
+  if gt v_regs len ogv_reg_ref
+    ogv_fail
+  end
+  for v_r ulong v_regs bound 480
+    put ogv_reg_ref v_r 0
+    put ogv_constant_op v_r 0
+    put ogv_defined v_r 0
+    put ogv_subview v_r 0
+  end
+  for v_p ulong get rv_st 2 bound 6
+    v_formal = add mul sub v_f v_internal 6 v_p
+    put ogv_reg_ref v_p get ogv_formal v_formal
+    put ogv_defined v_p 1
+  end
+  ogv_mark_refs v_f v_internal
+  ogv_mark_parts
+  for v_j ulong get rv_st 5 bound 4096
+    v_op = get rv_ops v_j
+    if eq v_op 1
+      if ne get ogv_static_reg add mul v_f 480 get rv_dest v_j 0
+        continue
+      end
+    end
+    if eq v_op 11
+      ogv_check_call v_j v_internal
+      v_callee = get rv_immed v_j
+      if lt v_callee v_internal
+        if or eq get ogv_kind v_callee 4 eq get ogv_kind v_callee OGV_PART
+          continue
+        end
+      end
+    end
+    v_arity = rv_math_arity v_op
+    if or ne v_arity 0 or eq v_op 32 or le v_op 6 eq v_op 11
+      v_d = get rv_dest v_j
+      if ne v_d 65535
+        if ne get ogv_reg_ref v_d 0
+          ogv_ref_error v_j 7
+        end
+      end
+    end
+    if or ne v_arity 0 or eq v_op 32 or and ge v_op 2 le v_op 6 or eq v_op 14 eq v_op 15
+      v_a = get rv_arg0 v_j
+      if ne v_a 65535
+        if ne get ogv_reg_ref v_a 0
+          ogv_ref_error v_j 7
+        end
+      end
+    end
+    if or ge v_arity 2 or eq v_op 3 eq v_op 5
+      if ne get ogv_reg_ref get rv_arg1 v_j 0
+        ogv_ref_error v_j 7
+      end
+    end
+    if eq v_arity 3
+      if ne get ogv_reg_ref get rv_immed v_j 0
+        ogv_ref_error v_j 7
+      end
+    end
+  end
+end
+
+fn ogv_is_inline v_f ulong to bool
+  v_n = get ogv_state 7
+  if lt v_f v_n
+    ret false
+  end
+  ret ne get ogv_inline sub v_f v_n 0
+end
+
+fn ogv_edge v_f ulong v_to ulong to bool
+  v_w = get ogv_edges add mul v_f 2 div v_to 64
+  ret ne and v_w shl ulong 1 rem v_to 64 0
+end
+
+fn ogv_inline_plan v_n ulong to void
+  v_total = get rv_st 6
+  for v_f ulong v_total bound 128
+    if lt v_f v_n
+      continue
+    end
+    rv_loadfn v_f
+    if ne get rv_last_err 0 0
+      ogv_fail
+    end
+    ogv_check_refs v_f v_n
+    for v_i ulong get rv_st 5 bound 4096
+      if ne get rv_ops v_i 11
+        continue
+      end
+      v_to = get rv_immed v_i
+      if ogv_is_inline v_to
+        if eq v_to v_f
+          ogv_ref_error v_i 9
+        end
+        put ogv_expand v_f 1
+      end
+      v_slot = add mul v_f 2 div v_to 64
+      put ogv_edges v_slot or get ogv_edges v_slot shl ulong 1 rem v_to 64
+    end
+  end
+  for v_k ulong v_total bound 128
+    for v_from ulong v_total bound 128
+      if ogv_edge v_from v_k
+        for v_j ulong 2
+          v_at = add mul v_from 2 v_j
+          put ogv_edges v_at or get ogv_edges v_at get ogv_edges add mul v_k 2 v_j
+        end
+      end
+    end
+  end
+  for v_root ulong v_total bound 128
+    if and ogv_is_inline v_root ogv_edge v_root v_root
+      note This is an end-of-file error. The ordinary reporter subtracts
+      note the private headers and adds the removed source headers.
+      put omc_line 0 add get ogv_input_line 0 ut_count_ogv_head_nl
+      fail 9
+    end
+  end
+end
+
+note Give every inline body private spill slots. The outer function alone
+note saves ra. No jump to the standalone copy is emitted at an inline site.
+fn ogv_open_body v_f ulong v_depth ulong to void
+  rv_loadfn v_f
+  if ne get rv_last_err 0 0
+    ogv_fail
+  end
+  v_bytes = and add mul add get rv_st 3 2 8 15 not ulong 15
+  if eq v_depth 0
+    put rv_faddr v_f get rv_st 7
+    put rv_st 11 0
+  end
+  put ogv_body_fn v_depth v_f
+  put ogv_body_size v_depth v_bytes
+  put ogv_body_fix v_depth get rv_st 11
+  put ogv_body_block v_depth 0
+  put ogv_body_cursor v_depth 0
+  put rv_st 12 v_bytes
+  rv_emit_sp_sub v_bytes
+  if eq v_depth 0
+    rv_emit rv_enc_s 0 RV_R_RA RV_R_SP 3 0x23
+  end
+  rv_emit rv_enc_s 8 RV_R_S0 RV_R_SP 3 0x23
+  rv_emit rv_enc_i 16 RV_R_SP 0 RV_R_S0 0x13
+  for v_p ulong get rv_st 2 bound 6
+    rv_st_vreg v_p add RV_R_A0 v_p
+  end
+end
+
+note A child owns a suffix of the branch fixup stack. Resolve that suffix
+note before restoring the caller's decoder, leaving its branches pending.
+fn ogv_close_body v_depth ulong to void
+  v_first_fix = get ogv_body_fix v_depth
+  v_base = mul v_depth 513
+  put ogv_body_pc add v_base get rv_st 4 get rv_st 7
+  for v_n ulong sub get rv_st 11 v_first_fix bound 1024
+    v_q = add v_first_fix v_n
+    rv_patch_jal get rv_fix_at v_q RV_R_ZERO get ogv_body_pc add v_base get rv_fix_blk v_q
+  end
+  put rv_st 11 v_first_fix
+  if ne v_depth 0
+    rv_emit rv_enc_i 8 RV_R_SP 3 RV_R_S0 0x03
+    rv_emit_sp_add get ogv_body_size v_depth
+    v_parent = sub v_depth 1
+    rv_loadfn get ogv_body_fn v_parent
+    put rv_st 12 get ogv_body_size v_parent
+    if ne get rv_fret get ogv_body_fn v_depth 0
+      rv_st_vreg get ogv_body_result v_parent RV_R_A0
+    end
+  end
+  if ne get rv_last_err 0 0
+    ogv_fail
+  end
+end
+
+note A validated sized access uses its proven byte offset. An array
+note parameter still has to resolve the caller's actual handle and rights.
+note The caller frame is the current frame only for its own local arrays.
+fn ogv_fixed_address v_i ulong v_buf ulong v_offset ulong v_write bool to void
+  v_storage = get ogv_storage v_buf
+  if or eq v_storage 2 eq v_storage 3
+    v_mode = ulong 0
+    if v_write
+      v_mode = 1
+    end
+    rv_ld_vreg RV_R_A0 get rv_args mul v_i 6
+    ogv_resolve RV_R_A0 get ogv_elem v_buf get ogv_count v_buf v_mode
+    rv_li RV_R_T0 v_offset
+    rv_emit rv_enc_r 0 RV_R_T1 RV_R_T0 0 RV_R_T0 0x33
+  else
+    rv_li RV_R_T0 add get ogv_base v_buf v_offset
+    if eq v_storage 1
+      rv_emit rv_enc_r 0 OGV_S4 RV_R_T0 0 RV_R_T0 0x33
+    end
+  end
+  rv_emit rv_enc_r 0 OGV_S1 RV_R_T0 0 RV_R_T0 0x33
+end
+
+fn ogv_fixed v_i ulong v_f ulong v_to ulong to bool
+  if or ge v_to get ogv_state 7 eq len ogv_access 0
+    ret false
+  end
+  v_base = mul sub v_f get ogv_state 7 4096
+  v_mark = ulong get ogv_access add v_base v_i
+  if eq v_mark 0
+    ret false
+  end
+  v_buf = rem sub v_mark 1 64
+  v_index = div sub v_mark 1 64
+  v_op = get ogv_kind v_to
+  v_store = or eq v_op 1 eq v_op 6
+  v_width = get ogv_width v_buf
+  v_sh = ogv_scale v_width
+  ogv_fixed_address v_i v_buf mul v_index v_width v_store
+  if v_store
+    v_last = sub add mul v_i 6 get rv_nargs v_i 1
+    rv_ld_vreg RV_R_T1 get rv_args v_last
+    rv_emit rv_enc_s 0 RV_R_T1 RV_R_T0 v_sh 0x23
+  else
+    v_kind = ogv_load_op get ogv_elem v_buf v_sh
+    rv_emit rv_enc_i 0 RV_R_T0 v_kind RV_R_T1 0x03
+    rv_st_vreg get rv_dest v_i RV_R_T1
+  end
+  ret true
+end
+
+note Advance the caller before a possible push. rv_chk_blocks proves that
+note ret ends its block. Only the final block can fall into the join.
+fn ogv_body_step v_depth ulong to ulong
+  v_f = get ogv_body_fn v_depth
+  v_b = get ogv_body_block v_depth
+  v_j = get ogv_body_cursor v_depth
+  if eq v_j 0
+    put ogv_body_pc add mul v_depth 513 v_b get rv_st 7
+  end
+  v_i = add get rv_first v_b v_j
+  if eq add v_j 1 get rv_counts v_b
+    put ogv_body_block v_depth add v_b 1
+    put ogv_body_cursor v_depth 0
+  else
+    put ogv_body_cursor v_depth add v_j 1
+  end
+  v_op = get rv_ops v_i
+  if and eq v_op 15 ne v_depth 0
+    if ne get rv_fret v_f 0
+      rv_ld_vreg RV_R_A0 get rv_arg0 v_i
+    end
+    if ne add v_b 1 get rv_st 4
+      rv_add_fix get rv_st 7 get rv_st 4
+      rv_emit 0
+    end
+    ret v_depth
+  end
+  if eq v_op 11
+    v_to = get rv_immed v_i
+    if ogv_fixed v_i v_f v_to
+      ret v_depth
+    end
+    if ogv_is_inline v_to
+      if or ge v_depth 4 ge get ogv_expansions 0 65536
+        put ogv_op_base 0 mul sub v_f get ogv_state 7 4096
+        ogv_ref_error v_i 14
+      end
+      put ogv_expansions 0 add get ogv_expansions 0 1
+      for v_arg ulong get rv_nargs v_i bound 6
+        rv_ld_vreg add RV_R_A0 v_arg get rv_args add mul v_i 6 v_arg
+      end
+      put ogv_body_result v_depth get rv_dest v_i
+      ogv_open_body v_to add v_depth 1
+      ret add v_depth 1
+    end
+  end
+  rv_emit_insn v_i v_f
+  ret v_depth
+end
+
+fn ogv_emit_body v_f ulong to void
+  ogv_open_body v_f 0
+  v_depth = ulong 0
+  note At most 262144 emitted words and 65536 expansion boundaries.
+  for v_step ulong 1048576
+    if ne get rv_last_err 0 0
+      ogv_fail
+    end
+    if eq get ogv_body_block v_depth get rv_st 4
+      ogv_close_body v_depth
+      if eq v_depth 0
+        ret
+      end
+      v_depth = sub v_depth 1
+    else
+      v_depth = ogv_body_step v_depth
+    end
+  end
+  ogv_fail
+end
+
+fn ogv_link to void
+  note No board or RTL image may depend on Linux floating register state.
+  if and ne get ogv_state 0 1 ne get rv_st 14 1
+    ogv_fail
+  end
+  v_main = get rv_st 9
+  if not rv_is_main_fn v_main
+    ogv_fail
+  end
+  if ne get rv_fparams v_main 0
+    ogv_fail
+  end
+  v_n = get ogv_state 7
+  if ne add v_n get ogv_state 9 get rv_st 6
+    ogv_fail
+  end
+  note Keep the stock ELF for programs with no globals or I/O on Linux.
+  if ne get ogv_has_inline 0 0
+    ogv_inline_plan v_n
+  end
+  if and eq get ogv_has_inline 0 0 and and eq v_n 0 eq get ogv_state 5 0 eq get ogv_state 0 1
+    ret
+  end
+  note Re-emit validated functions with the private ABI. No binary rewriting.
+  put rv_st 7 0
+  rv_reset_nan
+  note The stock call sites belong to the discarded layout. Collect new ones.
+  put rv_st 13 0
+  rv_emit 0
+  v_exit = get rv_st 7
+  ogv_exit
+  put rv_st 8 get rv_st 7
+  for v_t ulong 14
+    rv_li RV_R_A0 add 101 v_t
+    rv_emit_jal_to RV_R_ZERO v_exit
+    rv_emit rv_enc_i 0 RV_R_ZERO 0 RV_R_ZERO 0x13
+  end
+  rv_patch_jal 0 RV_R_ZERO get rv_st 7
+  ogv_start
+  v_call = get rv_st 7
+  rv_emit 0
+  if eq get rv_fret v_main 0
+    rv_li RV_R_A0 0
+  end
+  rv_emit_jal_to RV_R_ZERO v_exit
+  for v_f ulong get rv_st 6 bound 128
+    if lt v_f v_n
+      ogv_memory v_f
+    else
+      if and ne len ogv_access 0 eq get ogv_has_inline 0 0
+        rv_loadfn v_f
+        if ne get rv_last_err 0 0
+          ogv_fail
+        end
+        ogv_check_refs v_f v_n
+      end
+      if ne get ogv_expand v_f 0
+        ogv_emit_body v_f
+      else
+        rv_emit_fn v_f
+      end
+      if eq get rv_last_err 0 0
+        if and eq get ogv_has_inline 0 0 eq len ogv_access 0
+          ogv_check_refs v_f v_n
+        end
+        ogv_frame_entry v_f v_n
+      end
+    end
+    if ne get rv_last_err 0 0
+      ogv_fail
+    end
+  end
+  rv_patch_jal v_call RV_R_RA get rv_faddr v_main
+  if ne get rv_last_err 0 0
+    ogv_fail
+  end
+  rv_patch_calls
+  if ne get rv_last_err 0 0
+    ogv_fail
+  end
+  rv_build_elf
+  if ogv_board
+    note With -bios none QEMU starts at the bottom of RAM. Map only code.
+    v_bytes = sub get rv_out_len 0 RV_ELF_HDR_BYTES
+    rv_out_put 24 OGV_VIRT_BASE 8
+    rv_out_put 72 RV_ELF_HDR_BYTES 8
+    rv_out_put 80 OGV_VIRT_BASE 8
+    rv_out_put 88 OGV_VIRT_BASE 8
+    rv_out_put 96 v_bytes 8
+    rv_out_put 104 v_bytes 8
+    rv_out_put 112 8 8
+  end
+end
+
+fn ogv_attach v_fd int to ulong
+  v_grow = enlarge ogv_data add OGV_RTL_LIMIT 1
+  if lt v_grow 0
+    ret 3
+  end
+  v_bytes = ulong 0
+  while le v_bytes OGV_RTL_LIMIT bound 262145
+    v_n = read v_fd ogv_data v_bytes sub add OGV_RTL_LIMIT 1 v_bytes
+    if lt v_n 0
+      ret 3
+    end
+    if eq v_n 0
+      put ogv_data_len 0 v_bytes
+      ret 0
+    end
+    v_bytes = add v_bytes ulong v_n
+  end
+  ret 61
+end
+
+fn ogv_hexbyte v_x ulong to void
+  ogv_char get ogv_hex and shr v_x 4 15
+  ogv_char get ogv_hex and v_x 15
+  ogv_char 10
+end
+
+fn ogv_rom to void
+  v_code = sub get rv_out_len 0 RV_ELF_HDR_BYTES
+  v_size = get ogv_data_len 0
+  if gt v_code sub OGV_RTL_INPUT 8
+    ogv_fail
+  end
+  omgs_ensure_buf add 64 mul 3 add v_size v_code
+  put ogv_state 4 0
+  for v_i ulong v_code bound 1048576
+    ogv_hexbyte ulong get rv_out add RV_ELF_HDR_BYTES v_i
+  end
+  ogv_text ogv_at
+  for v_j ulong 8
+    ogv_hexbyte shr v_size mul v_j 8
+  end
+  for v_k ulong v_size bound 262144
+    ogv_hexbyte ulong get ogv_data v_k
+  end
+  v_n = get ogv_state 4
+  v_p = ulong 0
+  while lt v_p v_n bound 4194304
+    v_w = write 1 omgs_buf v_p sub v_n v_p
+    if le v_w 0
+      exit 3
+    end
+    v_p = add v_p ulong v_w
+  end
+  exit 0
+end

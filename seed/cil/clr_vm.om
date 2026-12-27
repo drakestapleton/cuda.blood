@@ -1,0 +1,2384 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note seed/cil/clr_vm.om: Standalone Pure Seeded OM-2 ECMA-335 PE32+/CLI Validator and Mini-CLR VM.
+note Embeddable via source:uapp_u_clr_vm seed/cil/clr_vm.om (omc --build-app clr-vm).
+note Usage:
+note   clr_vm <path.dll>                         Validate and run EntryPointToken (exit = guest code)
+note   clr_vm <path.dll> --validate              Strict ECMA-335 PE32+/CLI structural validation only
+note   clr_vm <path.dll> --invoke <fn> [args...] Validate and invoke MethodDef by name, print RESULT=
+note Exit codes:
+note   guest exit (0..255) on normal EntryPoint run; 0 on --validate / --invoke pass
+note   90=usage/IO, 91=bad PE32+/COR20/BSJB/#~/CIL, 92=runtime fault/opcode/stack, 93=step limit
+note   101=OverflowException, 102=DivideByZeroException, 103=IndexOutOfRange, 105=Cast, 107=Shift, 100+N=Trap N
+om2
+
+const VM_MAX_FILE ulong 8388608
+const VM_MAX_STEPS ulong 50000000
+const VM_MAX_STK ulong 4096
+const VM_MAX_FRAMES ulong 1024
+const VM_MAX_SLOTS ulong 65536
+const VM_MAX_METHODS ulong 256
+const VM_MAX_SECS ulong 16
+const VM_MAX_ARRS ulong 2048
+
+const VM_ERR_IO int 90
+const VM_ERR_PE int 91
+const VM_ERR_FAULT int 92
+const VM_ERR_LIMIT int 93
+
+note Stack / slot value kinds
+const VM_K_I4 ulong 1
+const VM_K_I8 ulong 2
+const VM_K_R4 ulong 3
+const VM_K_R8 ulong 4
+const VM_K_REF ulong 5
+const VM_K_PTR ulong 6
+
+global vm_buf uchar *
+global vm_len ulong 1
+
+note vm_st slots:
+note   0=mode (0=run, 1=validate, 2=invoke)
+note   1=nsecs, 2=pe_off, 3=opt_magic, 4=cor20_off, 5=meta_off, 6=meta_sz
+note   7=entry_tok, 8=tilde_off, 9=tilde_sz, 10=str_off, 11=str_sz
+note   12=blob_off, 13=blob_sz, 14=heap_sizes, 15=n_methods, 16=n_locsigs
+note   17=n_fields, 18=cctor_idx, 19=sp, 20=fp, 21=slot_top, 22=n_arrs
+note   23=arr_data_top, 24=trap_code, 25=halted, 26=ret_val, 27=ret_kind
+note   28=n_typedefs, 29=n_typerefs, 30=n_asm, 31=n_asmref
+global vm_st ulong 32
+
+note PE section table
+global vm_sec_va ulong 16
+global vm_sec_vsz ulong 16
+global vm_sec_raw ulong 16
+global vm_sec_rsz ulong 16
+
+note Metadata table row counts and file offsets (tables 0..63)
+global vm_t_rows ulong 64
+global vm_t_off ulong 64
+global vm_t_rsz ulong 64
+
+note Parsed MethodDef table (up to 256 methods)
+global vm_m_rva ulong 256
+global vm_m_flags ulong 256
+global vm_m_name ulong 256
+global vm_m_sig ulong 256
+global vm_m_code_off ulong 256
+global vm_m_code_sz ulong 256
+global vm_m_maxstk ulong 256
+global vm_m_nparams ulong 256
+global vm_m_ret_et ulong 256
+global vm_m_nlocs ulong 256
+global vm_m_lsig_row ulong 256
+global vm_m_ptypes uchar 2048
+global vm_m_ltypes uchar 131072
+
+note Parsed StandAloneSig blob offsets (up to 256)
+global vm_ls_off ulong 256
+
+note Runtime VM state
+global vm_stk_val ulong 4096
+global vm_stk_kind uchar 4096
+global vm_fr_m ulong 1024
+global vm_fr_pc ulong 1024
+global vm_fr_ab ulong 1024
+global vm_fr_lb ulong 1024
+global vm_fr_sb ulong 1024
+global vm_slots ulong 65536
+global vm_slot_kind uchar 65536
+global vm_sfld ulong 1024
+global vm_arr_base ulong 2048
+global vm_arr_len ulong 2048
+global vm_arr_et ulong 2048
+global vm_arr_data ulong *
+
+note CLI argument scratch buffers
+global vm_arg_path uchar 4096
+global vm_arg_fn uchar 256
+global vm_arg_fn_len ulong 1
+global vm_arg_vals ulong 8
+global vm_arg_n ulong 1
+global vm_tmp uchar 256
+global vm_outbuf uchar 256
+
+text vm_f_val "--validate"
+text vm_f_inv "--invoke"
+text vm_s_tilde "#~"
+text vm_s_tilde_u "#-"
+text vm_s_str "#Strings"
+text vm_s_blob "#Blob"
+text vm_s_cctor ".cctor"
+text vm_s_res "RESULT="
+text vm_s_val_ok "VALID PE32+/CLI methods="
+text vm_s_nl "\n"
+text vm_e_use "clr_vm: usage: clr_vm <file.dll> [--validate | --invoke <fn> [args...]]\n"
+text vm_e_io "clr_vm: cannot read assembly file\n"
+text vm_e_pe "clr_vm: invalid ECMA-335 PE32+/CLI structure or metadata\n"
+text vm_e_fault "clr_vm: runtime fault or unsupported CIL opcode\n"
+text vm_e_limit "clr_vm: step limit exceeded\n"
+text vm_e_nometh "clr_vm: method not found or bad invoke arguments\n"
+text vm_e_noentry "clr_vm: assembly has no EntryPointToken (use --validate or --invoke)\n"
+text vm_e_trap "clr_vm: CLR exception / trap\n"
+
+fn vm_fail u_code int u_msg view uchar * to void
+  u_k = write 2 u_msg 0 len u_msg
+  exit u_code
+end
+
+fn vm_ens_buf u_need ulong to void
+  u_cur = len vm_buf
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 16384
+    u_nc = ulong 16384
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge vm_buf u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn vm_ens_arr u_need ulong to void
+  u_cur = len vm_arr_data
+  if le u_need u_cur
+    ret
+  end
+  u_nc = mul u_cur 2
+  if lt u_nc 4096
+    u_nc = ulong 4096
+  end
+  if lt u_nc u_need
+    u_nc = u_need
+  end
+  u_r = enlarge vm_arr_data u_nc
+  if lt u_r 0
+    trap 11
+  end
+end
+
+fn vm_chk u_ok bool to void
+  if not u_ok
+    vm_fail VM_ERR_PE vm_e_pe
+  end
+end
+
+fn vm_rd8 u_off ulong to ulong
+  vm_chk lt u_off get vm_len 0
+  ret ulong get vm_buf u_off
+end
+
+fn vm_rd16 u_off ulong to ulong
+  vm_chk le add u_off 2 get vm_len 0
+  u_a = ulong get vm_buf u_off
+  u_b = ulong get vm_buf add u_off 1
+  ret or u_a shl u_b 8
+end
+
+fn vm_rd32 u_off ulong to ulong
+  vm_chk le add u_off 4 get vm_len 0
+  u_a = vm_rd16 u_off
+  u_b = vm_rd16 add u_off 2
+  ret or u_a shl u_b 16
+end
+
+fn vm_rd64 u_off ulong to ulong
+  vm_chk le add u_off 8 get vm_len 0
+  u_a = vm_rd32 u_off
+  u_b = vm_rd32 add u_off 4
+  ret or u_a shl u_b 32
+end
+
+fn vm_sext8 u_v ulong to ulong
+  u_x = and u_v 255
+  if ge u_x 128
+    ret or u_x 0xffffffffffffff00
+  end
+  ret u_x
+end
+
+fn vm_sext16 u_v ulong to ulong
+  u_x = and u_v 65535
+  if ge u_x 32768
+    ret or u_x 0xffffffffffff0000
+  end
+  ret u_x
+end
+
+fn vm_sext32 u_v ulong to ulong
+  u_x = and u_v 4294967295
+  if ge u_x 2147483648
+    ret or u_x 0xffffffff00000000
+  end
+  ret u_x
+end
+
+fn vm_et_kind u_et ulong to ulong
+  if or eq u_et 0x0a eq u_et 0x0b
+    ret VM_K_I8
+  end
+  if eq u_et 0x0c
+    ret VM_K_R4
+  end
+  if eq u_et 0x0d
+    ret VM_K_R8
+  end
+  if eq u_et 0x1d
+    ret VM_K_REF
+  end
+  ret VM_K_I4
+end
+
+fn vm_rva_to_off u_rva ulong u_sz ulong to ulong
+  u_ns = get vm_st 1
+  for u_i ulong u_ns bound 16
+    u_va = get vm_sec_va u_i
+    u_rsz = get vm_sec_rsz u_i
+    if and ge u_rva u_va le add sub u_rva u_va u_sz u_rsz
+      u_off = add get vm_sec_raw u_i sub u_rva u_va
+      vm_chk le add u_off u_sz get vm_len 0
+      ret u_off
+    end
+  end
+  vm_fail VM_ERR_PE vm_e_pe
+  ret 0
+end
+
+fn vm_buf_eq_txt u_off ulong u_t view uchar * to bool
+  u_n = len u_t
+  if gt add u_off add u_n 1 get vm_len 0
+    ret false
+  end
+  for u_i ulong u_n bound 64
+    if ne get vm_buf add u_off u_i get u_t u_i
+      ret false
+    end
+  end
+  ret eq get vm_buf add u_off u_n 0
+end
+
+fn vm_cuint_val u_off ulong to ulong
+  u_b0 = vm_rd8 u_off
+  if lt u_b0 128
+    ret u_b0
+  end
+  if lt u_b0 192
+    u_b1 = vm_rd8 add u_off 1
+    ret or shl and u_b0 63 8 u_b1
+  end
+  vm_chk lt u_b0 224
+  u_b1 = vm_rd8 add u_off 1
+  u_b2 = vm_rd8 add u_off 2
+  u_b3 = vm_rd8 add u_off 3
+  ret or or shl and u_b0 31 24 shl u_b1 16 or shl u_b2 8 u_b3
+end
+
+fn vm_cuint_sz u_off ulong to ulong
+  u_b0 = vm_rd8 u_off
+  if lt u_b0 128
+    ret 1
+  end
+  if lt u_b0 192
+    ret 2
+  end
+  ret 4
+end
+
+fn vm_str_idx_sz to ulong
+  if ne and get vm_st 14 1 0
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_guid_idx_sz to ulong
+  if ne and get vm_st 14 2 0
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_blob_idx_sz to ulong
+  if ne and get vm_st 14 4 0
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_rd_idx u_off ulong u_sz ulong to ulong
+  if eq u_sz 4
+    ret vm_rd32 u_off
+  end
+  ret vm_rd16 u_off
+end
+
+fn vm_chk_str u_sidx ulong to ulong
+  u_so = get vm_st 10
+  u_ss = get vm_st 11
+  vm_chk lt u_sidx u_ss
+  u_p = add u_so u_sidx
+  u_end = add u_so u_ss
+  u_ok = false
+  u_q = u_p
+  while lt u_q u_end bound 4096
+    if eq get vm_buf u_q 0
+      u_ok = true
+      break
+    end
+    u_q = add u_q 1
+  end
+  vm_chk u_ok
+  ret u_p
+end
+
+fn vm_chk_blob u_bidx ulong to ulong
+  u_bo = get vm_st 12
+  u_bs = get vm_st 13
+  vm_chk lt u_bidx u_bs
+  u_p = add u_bo u_bidx
+  u_l = vm_cuint_val u_p
+  u_lsz = vm_cuint_sz u_p
+  vm_chk le add add u_bidx u_lsz u_l u_bs
+  ret u_p
+end
+
+note === ECMA-335 PE32+/CLI Structural Validator & Metadata Parser ===
+
+fn vm_val_pe to void
+  u_n = get vm_len 0
+  vm_chk and ge u_n 0x200 le u_n VM_MAX_FILE
+  vm_chk and eq vm_rd8 0 0x4d eq vm_rd8 1 0x5a
+  u_pe = vm_rd32 0x3c
+  vm_chk and ge u_pe 0x40 le add u_pe 264 u_n
+  put vm_st 2 u_pe
+  vm_chk eq vm_rd32 u_pe 0x00004550
+  u_mach = vm_rd16 add u_pe 4
+  vm_chk or or eq u_mach 0x014c eq u_mach 0x8664 eq u_mach 0xaa64
+  u_ns = vm_rd16 add u_pe 6
+  vm_chk and ge u_ns 1 le u_ns VM_MAX_SECS
+  put vm_st 1 u_ns
+  u_opt_sz = vm_rd16 add u_pe 20
+  u_opt = add u_pe 24
+  u_magic = vm_rd16 u_opt
+  vm_chk or eq u_magic 0x020b eq u_magic 0x010b
+  put vm_st 3 u_magic
+  u_dd_off = ulong 0
+  if eq u_magic 0x020b
+    vm_chk ge u_opt_sz 240
+    vm_chk ge vm_rd32 add u_opt 0x6c 15
+    u_dd_off = add u_opt 0x70
+  else
+    vm_chk ge u_opt_sz 224
+    vm_chk ge vm_rd32 add u_opt 0x5c 15
+    u_dd_off = add u_opt 0x60
+  end
+  u_sec_off = add u_opt u_opt_sz
+  vm_chk le add u_sec_off mul u_ns 40 u_n
+  for u_i ulong u_ns bound 16
+    u_s = add u_sec_off mul u_i 40
+    u_vsz = vm_rd32 add u_s 8
+    u_va = vm_rd32 add u_s 12
+    u_rsz = vm_rd32 add u_s 16
+    u_raw = vm_rd32 add u_s 20
+    vm_chk le add u_raw u_rsz u_n
+    put vm_sec_va u_i u_va
+    put vm_sec_vsz u_i u_vsz
+    put vm_sec_raw u_i u_raw
+    put vm_sec_rsz u_i u_rsz
+  end
+  u_cor_rva = vm_rd32 add u_dd_off 112
+  u_cor_sz = vm_rd32 add u_dd_off 116
+  vm_chk and ne u_cor_rva 0 ge u_cor_sz 72
+  u_cor_off = vm_rva_to_off u_cor_rva 72
+  put vm_st 4 u_cor_off
+  vm_chk eq vm_rd32 u_cor_off 72
+  u_flags = vm_rd32 add u_cor_off 16
+  vm_chk ne and u_flags 1 0
+  u_mrva = vm_rd32 add u_cor_off 8
+  u_msz = vm_rd32 add u_cor_off 12
+  vm_chk and ne u_mrva 0 ge u_msz 32
+  u_moff = vm_rva_to_off u_mrva u_msz
+  put vm_st 5 u_moff
+  put vm_st 6 u_msz
+  put vm_st 7 vm_rd32 add u_cor_off 20
+end
+
+fn vm_val_bsjb to void
+  u_moff = get vm_st 5
+  u_msz = get vm_st 6
+  vm_chk eq vm_rd32 u_moff 0x424a5342
+  u_vlen = vm_rd32 add u_moff 12
+  vm_chk and eq and u_vlen 3 0 le add 20 u_vlen u_msz
+  u_sh_pos = add add u_moff 16 u_vlen
+  u_nstr = vm_rd16 add u_sh_pos 2
+  vm_chk and ge u_nstr 1 le u_nstr 16
+  u_p = add u_sh_pos 4
+  u_mend = add u_moff u_msz
+  put vm_st 8 0
+  put vm_st 10 0
+  put vm_st 12 0
+  for u_i ulong u_nstr bound 16
+    vm_chk le add u_p 8 u_mend
+    u_soff = vm_rd32 u_p
+    u_ssz = vm_rd32 add u_p 4
+    vm_chk le add u_soff u_ssz u_msz
+    u_np = add u_p 8
+    u_nl = ulong 0
+    while lt add u_np u_nl u_mend bound 64
+      if eq get vm_buf add u_np u_nl 0
+        break
+      end
+      u_nl = add u_nl 1
+    end
+    vm_chk and gt u_nl 0 lt add u_np u_nl u_mend
+    if or vm_buf_eq_txt u_np vm_s_tilde vm_buf_eq_txt u_np vm_s_tilde_u
+      put vm_st 8 add u_moff u_soff
+      put vm_st 9 u_ssz
+    end
+    if vm_buf_eq_txt u_np vm_s_str
+      put vm_st 10 add u_moff u_soff
+      put vm_st 11 u_ssz
+    end
+    if vm_buf_eq_txt u_np vm_s_blob
+      put vm_st 12 add u_moff u_soff
+      put vm_st 13 u_ssz
+    end
+    u_adv = and add add u_nl 1 3 not ulong 3
+    u_p = add u_np u_adv
+  end
+  vm_chk and ne get vm_st 8 0 and ne get vm_st 10 0 ne get vm_st 12 0
+end
+
+fn vm_tbl_idx_sz u_tid ulong to ulong
+  if ge get vm_t_rows u_tid 65536
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_coded2_sz u_a ulong u_b ulong u_c ulong to ulong
+  u_m = get vm_t_rows u_a
+  if gt get vm_t_rows u_b u_m
+    u_m = get vm_t_rows u_b
+  end
+  if gt get vm_t_rows u_c u_m
+    u_m = get vm_t_rows u_c
+  end
+  if ge u_m 16384
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_coded4_sz u_a ulong u_b ulong u_c ulong u_d ulong to ulong
+  u_m = get vm_t_rows u_a
+  if gt get vm_t_rows u_b u_m
+    u_m = get vm_t_rows u_b
+  end
+  if gt get vm_t_rows u_c u_m
+    u_m = get vm_t_rows u_c
+  end
+  if gt get vm_t_rows u_d u_m
+    u_m = get vm_t_rows u_d
+  end
+  if ge u_m 16384
+    ret 4
+  end
+  ret 2
+end
+
+fn vm_row_size u_tid ulong to ulong
+  u_s = vm_str_idx_sz
+  u_g = vm_guid_idx_sz
+  u_b = vm_blob_idx_sz
+  if eq u_tid 0x00
+    ret add add 2 u_s mul u_g 3
+  end
+  if eq u_tid 0x01
+    u_rs = vm_coded4_sz 0x00 0x1a 0x23 0x01
+    ret add u_rs mul u_s 2
+  end
+  if eq u_tid 0x02
+    u_tdr = vm_coded2_sz 0x02 0x01 0x1b
+    ret add add add 4 mul u_s 2 u_tdr add vm_tbl_idx_sz 0x04 vm_tbl_idx_sz 0x06
+  end
+  if eq u_tid 0x04
+    ret add add 2 u_s u_b
+  end
+  if eq u_tid 0x06
+    ret add add add 8 u_s u_b vm_tbl_idx_sz 0x08
+  end
+  if eq u_tid 0x08
+    ret add 4 u_s
+  end
+  if eq u_tid 0x0a
+    u_mrp = vm_coded4_sz 0x02 0x01 0x1a 0x06
+    ret add add u_mrp u_s u_b
+  end
+  if eq u_tid 0x11
+    ret u_b
+  end
+  if eq u_tid 0x1b
+    ret u_b
+  end
+  if eq u_tid 0x20
+    ret add add add 16 u_b mul u_s 2 0
+  end
+  if eq u_tid 0x23
+    ret add add add 12 mul u_b 2 mul u_s 2 0
+  end
+  vm_fail VM_ERR_PE vm_e_pe
+  ret 0
+end
+
+fn vm_val_tilde to void
+  u_to = get vm_st 8
+  u_ts = get vm_st 9
+  vm_chk ge u_ts 24
+  vm_chk and eq vm_rd8 add u_to 4 2 eq vm_rd8 add u_to 5 0
+  u_hs = vm_rd8 add u_to 6
+  vm_chk le u_hs 7
+  put vm_st 14 u_hs
+  vm_chk eq vm_rd8 add u_to 7 1
+  u_valid = vm_rd64 add u_to 8
+  u_p = add u_to 24
+  u_end = add u_to u_ts
+  for u_t ulong 64
+    put vm_t_rows u_t 0
+    put vm_t_off u_t 0
+    put vm_t_rsz u_t 0
+    if ne and shr u_valid u_t 1 0
+      vm_chk le add u_p 4 u_end
+      u_rc = vm_rd32 u_p
+      vm_chk le u_rc 65535
+      put vm_t_rows u_t u_rc
+      u_p = add u_p 4
+    end
+  end
+  for u_t ulong 64
+    u_rc = get vm_t_rows u_t
+    if ne u_rc 0
+      u_rsz = vm_row_size u_t
+      u_tot = mul u_rc u_rsz
+      vm_chk le add u_p u_tot u_end
+      put vm_t_off u_t u_p
+      put vm_t_rsz u_t u_rsz
+      u_p = add u_p u_tot
+    end
+  end
+  vm_chk eq get vm_t_rows 0x00 1
+  vm_chk ge get vm_t_rows 0x02 1
+  u_nm = get vm_t_rows 0x06
+  vm_chk and ge u_nm 1 le u_nm VM_MAX_METHODS
+  u_nls = get vm_t_rows 0x11
+  vm_chk le u_nls VM_MAX_METHODS
+  u_nf = get vm_t_rows 0x04
+  vm_chk le u_nf 1024
+  put vm_st 15 u_nm
+  put vm_st 16 u_nls
+  put vm_st 17 u_nf
+  put vm_st 28 get vm_t_rows 0x02
+  put vm_st 29 get vm_t_rows 0x01
+  put vm_st 30 get vm_t_rows 0x20
+  put vm_st 31 get vm_t_rows 0x23
+end
+
+fn vm_parse_lsig u_m ulong u_row ulong to void
+  vm_chk and ge u_row 1 le u_row get vm_st 16
+  u_bp = get vm_ls_off sub u_row 1
+  u_bl = vm_cuint_val u_bp
+  u_lsz = vm_cuint_sz u_bp
+  u_p = add u_bp u_lsz
+  u_end = add u_p u_bl
+  vm_chk and ge u_bl 2 eq vm_rd8 u_p 0x07
+  u_p = add u_p 1
+  u_cnt = vm_cuint_val u_p
+  u_csz = vm_cuint_sz u_p
+  u_p = add u_p u_csz
+  vm_chk le u_cnt 512
+  put vm_m_nlocs u_m u_cnt
+  for u_i ulong u_cnt bound 512
+    vm_chk lt u_p u_end
+    u_et = vm_rd8 u_p
+    u_p = add u_p 1
+    if eq u_et 0x1d
+      vm_chk lt u_p u_end
+      u_p = add u_p 1
+    else
+      vm_chk or and ge u_et 0x02 le u_et 0x0d eq u_et 0x18
+    end
+    put vm_m_ltypes add mul u_m 512 u_i uchar u_et
+  end
+  vm_chk eq u_p u_end
+end
+
+fn vm_parse_msig u_m ulong u_bp ulong to void
+  u_bl = vm_cuint_val u_bp
+  u_lsz = vm_cuint_sz u_bp
+  u_p = add u_bp u_lsz
+  u_end = add u_p u_bl
+  vm_chk ge u_bl 3
+  u_cc = vm_rd8 u_p
+  vm_chk eq and u_cc 0xdf 0
+  u_p = add u_p 1
+  u_np = vm_cuint_val u_p
+  u_p = add u_p vm_cuint_sz u_p
+  vm_chk le u_np 6
+  put vm_m_nparams u_m u_np
+  vm_chk lt u_p u_end
+  u_rt = vm_rd8 u_p
+  u_p = add u_p 1
+  vm_chk and ge u_rt 0x01 le u_rt 0x0d
+  put vm_m_ret_et u_m u_rt
+  for u_i ulong u_np bound 8
+    vm_chk lt u_p u_end
+    u_pt = vm_rd8 u_p
+    u_p = add u_p 1
+    vm_chk and ge u_pt 0x02 le u_pt 0x0d
+    put vm_m_ptypes add mul u_m 8 u_i uchar u_pt
+  end
+  vm_chk eq u_p u_end
+end
+
+fn vm_op_imm_len u_op ulong to ulong
+  if or eq u_op 0x00 or and ge u_op 0x02 le u_op 0x0d and ge u_op 0x14 le u_op 0x1e
+    ret 0
+  end
+  if or eq u_op 0x25 or eq u_op 0x26 eq u_op 0x2a
+    ret 0
+  end
+  if or and ge u_op 0x46 le u_op 0x57 and ge u_op 0x58 le u_op 0x6e
+    ret 0
+  end
+  if or eq u_op 0x76 or and ge u_op 0x82 le u_op 0x89 eq u_op 0x8e
+    ret 0
+  end
+  if or and ge u_op 0x90 le u_op 0xa1 or and ge u_op 0xb3 le u_op 0xba and ge u_op 0xd1 le u_op 0xe0
+    ret 0
+  end
+  if or and ge u_op 0x0e le u_op 0x13 or eq u_op 0x1f and ge u_op 0x2b le u_op 0x37
+    ret 1
+  end
+  if or eq u_op 0x20 or eq u_op 0x22 or eq u_op 0x28 and ge u_op 0x38 le u_op 0x44
+    ret 4
+  end
+  if or eq u_op 0x7e or eq u_op 0x80 eq u_op 0x8d
+    ret 4
+  end
+  if or eq u_op 0x21 eq u_op 0x23
+    ret 8
+  end
+  ret 255
+end
+
+fn vm_prescan_il u_m ulong to void
+  u_co = get vm_m_code_off u_m
+  u_cs = get vm_m_code_sz u_m
+  u_pc = ulong 0
+  while lt u_pc u_cs bound 200000
+    u_op = vm_rd8 add u_co u_pc
+    u_pc = add u_pc 1
+    if eq u_op 0xfe
+      vm_chk lt u_pc u_cs
+      u_op2 = vm_rd8 add u_co u_pc
+      u_pc = add u_pc 1
+      if and ge u_op2 0x01 le u_op2 0x05
+        continue
+      end
+      if and ge u_op2 0x09 le u_op2 0x0e
+        vm_chk le add u_pc 2 u_cs
+        u_pc = add u_pc 2
+        continue
+      end
+      vm_fail VM_ERR_PE vm_e_pe
+    end
+    u_il = vm_op_imm_len u_op
+    vm_chk ne u_il 255
+    vm_chk le add u_pc u_il u_cs
+    if and ge u_op 0x2b le u_op 0x37
+      u_rel = vm_sext8 vm_rd8 add u_co u_pc
+      u_tgt = add add u_pc 1 u_rel
+      vm_chk lt u_tgt u_cs
+    end
+    if and ge u_op 0x38 le u_op 0x44
+      u_rel = vm_sext32 vm_rd32 add u_co u_pc
+      u_tgt = add add u_pc 4 u_rel
+      vm_chk lt u_tgt u_cs
+    end
+    if eq u_op 0x28
+      u_tok = vm_rd32 add u_co u_pc
+      vm_chk eq shr u_tok 24 0x06
+      u_row = and u_tok 0x00ffffff
+      vm_chk and ge u_row 1 le u_row get vm_st 15
+    end
+    if or eq u_op 0x7e eq u_op 0x80
+      u_tok = vm_rd32 add u_co u_pc
+      vm_chk eq shr u_tok 24 0x04
+      u_row = and u_tok 0x00ffffff
+      vm_chk and ge u_row 1 le u_row get vm_st 17
+    end
+    if eq u_op 0x8d
+      u_tok = vm_rd32 add u_co u_pc
+      u_tid = shr u_tok 24
+      vm_chk or eq u_tid 0x01 eq u_tid 0x02
+    end
+    u_pc = add u_pc u_il
+  end
+  vm_chk eq u_pc u_cs
+end
+
+fn vm_val_methods to void
+  u_b = vm_blob_idx_sz
+  u_s = vm_str_idx_sz
+  u_nls = get vm_st 16
+  u_lso = get vm_t_off 0x11
+  for u_i ulong u_nls bound 256
+    u_bi = vm_rd_idx add u_lso mul u_i u_b u_b
+    put vm_ls_off u_i vm_chk_blob u_bi
+  end
+  put vm_st 18 65535
+  u_nm = get vm_st 15
+  u_mo = get vm_t_off 0x06
+  u_mrsz = get vm_t_rsz 0x06
+  for u_m ulong u_nm bound 256
+    u_r = add u_mo mul u_m u_mrsz
+    u_rva = vm_rd32 u_r
+    u_flags = vm_rd16 add u_r 6
+    u_nidx = vm_rd_idx add u_r 8 u_s
+    u_sidx = vm_rd_idx add add u_r 8 u_s u_b
+    u_np = vm_chk_str u_nidx
+    u_bp = vm_chk_blob u_sidx
+    put vm_m_rva u_m u_rva
+    put vm_m_flags u_m u_flags
+    put vm_m_name u_m u_np
+    put vm_m_sig u_m u_bp
+    put vm_m_nlocs u_m 0
+    put vm_m_lsig_row u_m 0
+    vm_parse_msig u_m u_bp
+    if vm_buf_eq_txt u_np vm_s_cctor
+      vm_chk eq and u_flags 0x1810 0x1810
+      put vm_st 18 u_m
+    end
+    if ne u_rva 0
+      u_ho = vm_rva_to_off u_rva 1
+      u_b0 = vm_rd8 u_ho
+      u_fmt = and u_b0 3
+      if eq u_fmt 2
+        u_csz = shr u_b0 2
+        vm_chk gt u_csz 0
+        u_co = vm_rva_to_off add u_rva 1 u_csz
+        put vm_m_code_off u_m u_co
+        put vm_m_code_sz u_m u_csz
+        put vm_m_maxstk u_m 8
+      else
+        vm_chk eq u_fmt 3
+        u_ho12 = vm_rva_to_off u_rva 12
+        u_fs = vm_rd16 u_ho12
+        vm_chk eq shr u_fs 12 3
+        u_mstk = vm_rd16 add u_ho12 2
+        u_csz = vm_rd32 add u_ho12 4
+        u_ltok = vm_rd32 add u_ho12 8
+        vm_chk and gt u_csz 0 le u_mstk 1024
+        u_co = vm_rva_to_off add u_rva 12 u_csz
+        put vm_m_code_off u_m u_co
+        put vm_m_code_sz u_m u_csz
+        put vm_m_maxstk u_m u_mstk
+        if ne u_ltok 0
+          vm_chk eq shr u_ltok 24 0x11
+          u_lrow = and u_ltok 0x00ffffff
+          put vm_m_lsig_row u_m u_lrow
+          vm_parse_lsig u_m u_lrow
+        end
+      end
+      vm_prescan_il u_m
+    end
+  end
+  u_etok = get vm_st 7
+  if ne u_etok 0
+    vm_chk eq shr u_etok 24 0x06
+    u_erow = and u_etok 0x00ffffff
+    vm_chk and ge u_erow 1 le u_erow u_nm
+    vm_chk ne get vm_m_rva sub u_erow 1 0
+  end
+end
+
+note === Bounds-Checked Stack CIL Interpreter ===
+
+fn vm_trap u_code ulong to void
+  u_k = write 2 vm_e_trap 0 len vm_e_trap
+  exit int u_code
+end
+
+fn vm_push u_v ulong u_k ulong to void
+  u_sp = get vm_st 19
+  if ge u_sp VM_MAX_STK
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  put vm_stk_val u_sp u_v
+  put vm_stk_kind u_sp uchar u_k
+  put vm_st 19 add u_sp 1
+end
+
+fn vm_pop_v to ulong
+  u_sp = get vm_st 19
+  u_fp = get vm_st 20
+  if le u_sp get vm_fr_sb u_fp
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_sp = sub u_sp 1
+  put vm_st 19 u_sp
+  ret get vm_stk_val u_sp
+end
+
+fn vm_pop_k to ulong
+  ret ulong get vm_stk_kind get vm_st 19
+end
+
+fn vm_top_k to ulong
+  u_sp = get vm_st 19
+  if eq u_sp 0
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  ret ulong get vm_stk_kind sub u_sp 1
+end
+
+fn vm_norm_et u_v ulong u_et ulong to ulong
+  if eq u_et 0x02
+    if ne and u_v 4294967295 0
+      ret 1
+    end
+    ret 0
+  end
+  if eq u_et 0x04
+    ret vm_sext8 u_v
+  end
+  if eq u_et 0x05
+    ret and u_v 255
+  end
+  if eq u_et 0x06
+    ret vm_sext16 u_v
+  end
+  if eq u_et 0x07
+    ret and u_v 65535
+  end
+  if eq u_et 0x08
+    ret vm_sext32 u_v
+  end
+  if eq u_et 0x09
+    ret and u_v 4294967295
+  end
+  if eq u_et 0x0c
+    ret and u_v 4294967295
+  end
+  ret u_v
+end
+
+fn vm_enter_method u_m ulong to void
+  u_fp = get vm_st 20
+  if ge u_fp sub VM_MAX_FRAMES 1
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_np = get vm_m_nparams u_m
+  u_nl = get vm_m_nlocs u_m
+  u_st = get vm_st 21
+  if gt add u_st add u_np u_nl VM_MAX_SLOTS
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_ab = u_st
+  u_lb = add u_st u_np
+  u_sp = get vm_st 19
+  if lt u_sp u_np
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_new_sp = sub u_sp u_np
+  for u_i ulong u_np bound 8
+    u_et = ulong get vm_m_ptypes add mul u_m 8 u_i
+    u_av = get vm_stk_val add u_new_sp u_i
+    put vm_slots add u_ab u_i vm_norm_et u_av u_et
+    put vm_slot_kind add u_ab u_i uchar vm_et_kind u_et
+  end
+  for u_j ulong u_nl bound 512
+    u_let = ulong get vm_m_ltypes add mul u_m 512 u_j
+    put vm_slots add u_lb u_j 0
+    put vm_slot_kind add u_lb u_j uchar vm_et_kind u_let
+  end
+  u_nfp = add u_fp 1
+  put vm_fr_m u_nfp u_m
+  put vm_fr_pc u_nfp 0
+  put vm_fr_ab u_nfp u_ab
+  put vm_fr_lb u_nfp u_lb
+  put vm_fr_sb u_nfp u_new_sp
+  put vm_st 19 u_new_sp
+  put vm_st 20 u_nfp
+  put vm_st 21 add u_lb u_nl
+end
+
+fn vm_ovf_add u_a ulong u_b ulong u_is64 bool to ulong
+  if u_is64
+    u_r = add u_a u_b
+    u_sa = shr u_a 63
+    u_sb = shr u_b 63
+    u_sr = shr u_r 63
+    if and eq u_sa u_sb ne u_sr u_sa
+      vm_trap 101
+    end
+    ret u_r
+  end
+  u_a32 = vm_sext32 u_a
+  u_b32 = vm_sext32 u_b
+  u_r64 = add u_a32 u_b32
+  if ne u_r64 vm_sext32 u_r64
+    vm_trap 101
+  end
+  ret u_r64
+end
+
+fn vm_ovf_sub u_a ulong u_b ulong u_is64 bool to ulong
+  if u_is64
+    u_r = sub u_a u_b
+    u_sa = shr u_a 63
+    u_sb = shr u_b 63
+    u_sr = shr u_r 63
+    if and ne u_sa u_sb ne u_sr u_sa
+      vm_trap 101
+    end
+    ret u_r
+  end
+  u_a32 = vm_sext32 u_a
+  u_b32 = vm_sext32 u_b
+  u_r64 = sub u_a32 u_b32
+  if ne u_r64 vm_sext32 u_r64
+    vm_trap 101
+  end
+  ret u_r64
+end
+
+fn vm_ovf_mul u_a ulong u_b ulong u_is64 bool to ulong
+  if not u_is64
+    u_a32 = vm_sext32 u_a
+    u_b32 = vm_sext32 u_b
+    u_r64 = mul u_a32 u_b32
+    if ne u_r64 vm_sext32 u_r64
+      vm_trap 101
+    end
+    ret u_r64
+  end
+  if or eq u_a 0 eq u_b 0
+    ret 0
+  end
+  if or and eq u_a 0x8000000000000000 eq u_b 0xffffffffffffffff and eq u_b 0x8000000000000000 eq u_a 0xffffffffffffffff
+    vm_trap 101
+  end
+  u_r = mul u_a u_b
+  u_q = bitcast ulong div bitcast long u_r bitcast long u_a
+  if ne u_q u_b
+    vm_trap 101
+  end
+  ret u_r
+end
+
+fn vm_sdiv u_a ulong u_b ulong u_is64 bool u_isrem bool to ulong
+  if not u_is64
+    u_a32 = vm_sext32 u_a
+    u_b32 = vm_sext32 u_b
+    if eq u_b32 0
+      u_lo = and u_a 4294967295
+      if and ge u_lo 0x7f000001 le u_lo 0x7f00000e
+        vm_trap add 100 and u_lo 255
+      end
+      vm_trap 102
+    end
+    if and eq u_a32 0xffffffff80000000 eq u_b32 0xffffffffffffffff
+      vm_trap 101
+    end
+    if u_isrem
+      ret vm_sext32 bitcast ulong rem bitcast long u_a32 bitcast long u_b32
+    end
+    ret vm_sext32 bitcast ulong div bitcast long u_a32 bitcast long u_b32
+  end
+  if eq u_b 0
+    vm_trap 102
+  end
+  if and eq u_a 0x8000000000000000 eq u_b 0xffffffffffffffff
+    vm_trap 101
+  end
+  if u_isrem
+    ret bitcast ulong rem bitcast long u_a bitcast long u_b
+  end
+  ret bitcast ulong div bitcast long u_a bitcast long u_b
+end
+
+fn vm_udiv u_a ulong u_b ulong u_is64 bool u_isrem bool to ulong
+  if not u_is64
+    u_a32 = and u_a 4294967295
+    u_b32 = and u_b 4294967295
+    if eq u_b32 0
+      vm_trap 102
+    end
+    if u_isrem
+      ret vm_sext32 rem u_a32 u_b32
+    end
+    ret vm_sext32 div u_a32 u_b32
+  end
+  if eq u_b 0
+    vm_trap 102
+  end
+  if u_isrem
+    ret rem u_a u_b
+  end
+  ret div u_a u_b
+end
+
+fn vm_exec_flt_bin u_op ulong u_a ulong u_b ulong u_k ulong to void
+  if eq u_k VM_K_R4
+    u_fa = bitcast f32 uint and u_a 4294967295
+    u_fb = bitcast f32 uint and u_b 4294967295
+    u_fr = f32 0.0
+    if eq u_op 0x58
+      u_fr = add u_fa u_fb
+    end
+    if eq u_op 0x59
+      u_fr = sub u_fa u_fb
+    end
+    if eq u_op 0x5a
+      u_fr = mul u_fa u_fb
+    end
+    if eq u_op 0x5b
+      u_fr = div u_fa u_fb
+    end
+    vm_push ulong bitcast uint u_fr VM_K_R4
+    ret
+  end
+  u_da = bitcast f64 u_a
+  u_db = bitcast f64 u_b
+  u_dr = f64 0.0
+  if eq u_op 0x58
+    u_dr = add u_da u_db
+  end
+  if eq u_op 0x59
+    u_dr = sub u_da u_db
+  end
+  if eq u_op 0x5a
+    u_dr = mul u_da u_db
+  end
+  if eq u_op 0x5b
+    u_dr = div u_da u_db
+  end
+  vm_push bitcast ulong u_dr VM_K_R8
+end
+
+fn vm_exec_arith u_op ulong to void
+  u_b = vm_pop_v
+  u_kb = vm_pop_k
+  u_a = vm_pop_v
+  u_ka = vm_pop_k
+  if or eq u_ka VM_K_R4 eq u_ka VM_K_R8
+    vm_exec_flt_bin u_op u_a u_b u_ka
+    ret
+  end
+  u_is64 = eq u_ka VM_K_I8
+  u_rk = u_ka
+  if eq u_op 0x58
+    if u_is64
+      vm_push add u_a u_b u_rk
+    else
+      vm_push vm_sext32 add u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x59
+    if u_is64
+      vm_push sub u_a u_b u_rk
+    else
+      vm_push vm_sext32 sub u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x5a
+    if u_is64
+      vm_push mul u_a u_b u_rk
+    else
+      vm_push vm_sext32 mul u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x5b
+    vm_push vm_sdiv u_a u_b u_is64 false u_rk
+    ret
+  end
+  if eq u_op 0x5c
+    vm_push vm_udiv u_a u_b u_is64 false u_rk
+    ret
+  end
+  if eq u_op 0x5d
+    vm_push vm_sdiv u_a u_b u_is64 true u_rk
+    ret
+  end
+  if eq u_op 0x5e
+    vm_push vm_udiv u_a u_b u_is64 true u_rk
+    ret
+  end
+  if eq u_op 0x5f
+    if u_is64
+      vm_push and u_a u_b u_rk
+    else
+      vm_push vm_sext32 and u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x60
+    if u_is64
+      vm_push or u_a u_b u_rk
+    else
+      vm_push vm_sext32 or u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x61
+    if u_is64
+      vm_push xor u_a u_b u_rk
+    else
+      vm_push vm_sext32 xor u_a u_b u_rk
+    end
+    ret
+  end
+  if eq u_op 0x62
+    if u_is64
+      u_sh = and u_b 63
+      vm_push shl u_a u_sh u_rk
+    else
+      u_sh = and u_b 31
+      vm_push vm_sext32 shl and u_a 4294967295 u_sh u_rk
+    end
+    ret
+  end
+  if eq u_op 0x63
+    if u_is64
+      u_sh = and u_b 63
+      vm_push bitcast ulong shr bitcast long u_a u_sh u_rk
+    else
+      u_sh = and u_b 31
+      vm_push vm_sext32 bitcast ulong shr bitcast long vm_sext32 u_a u_sh u_rk
+    end
+    ret
+  end
+  if eq u_op 0x64
+    if u_is64
+      u_sh = and u_b 63
+      vm_push shr u_a u_sh u_rk
+    else
+      u_sh = and u_b 31
+      vm_push vm_sext32 shr and u_a 4294967295 u_sh u_rk
+    end
+    ret
+  end
+  if eq u_op 0xd6
+    vm_push vm_ovf_add u_a u_b u_is64 u_rk
+    ret
+  end
+  if eq u_op 0xd8
+    vm_push vm_ovf_mul u_a u_b u_is64 u_rk
+    ret
+  end
+  if eq u_op 0xda
+    vm_push vm_ovf_sub u_a u_b u_is64 u_rk
+    ret
+  end
+  vm_fail VM_ERR_FAULT vm_e_fault
+end
+
+fn vm_cmp_pair u_mode ulong u_a ulong u_b ulong u_k ulong to bool
+  note mode: 1=eq, 2=gt, 3=gt.un, 4=lt, 5=lt.un, 6=ne.un, 7=ge, 8=ge.un, 9=le, 10=le.un
+  if eq u_k VM_K_R4
+    u_fa = bitcast f32 uint and u_a 4294967295
+    u_fb = bitcast f32 uint and u_b 4294967295
+    u_un = or ne u_fa u_fa ne u_fb u_fb
+    if eq u_mode 1
+      ret eq u_fa u_fb
+    end
+    if eq u_mode 2
+      ret gt u_fa u_fb
+    end
+    if eq u_mode 3
+      ret or u_un gt u_fa u_fb
+    end
+    if eq u_mode 4
+      ret lt u_fa u_fb
+    end
+    if eq u_mode 5
+      ret or u_un lt u_fa u_fb
+    end
+    if eq u_mode 6
+      ret ne u_fa u_fb
+    end
+    if eq u_mode 7
+      ret ge u_fa u_fb
+    end
+    if eq u_mode 8
+      ret or u_un ge u_fa u_fb
+    end
+    if eq u_mode 9
+      ret le u_fa u_fb
+    end
+    ret or u_un le u_fa u_fb
+  end
+  if eq u_k VM_K_R8
+    u_da = bitcast f64 u_a
+    u_db = bitcast f64 u_b
+    u_un = or ne u_da u_da ne u_db u_db
+    if eq u_mode 1
+      ret eq u_da u_db
+    end
+    if eq u_mode 2
+      ret gt u_da u_db
+    end
+    if eq u_mode 3
+      ret or u_un gt u_da u_db
+    end
+    if eq u_mode 4
+      ret lt u_da u_db
+    end
+    if eq u_mode 5
+      ret or u_un lt u_da u_db
+    end
+    if eq u_mode 6
+      ret ne u_da u_db
+    end
+    if eq u_mode 7
+      ret ge u_da u_db
+    end
+    if eq u_mode 8
+      ret or u_un ge u_da u_db
+    end
+    if eq u_mode 9
+      ret le u_da u_db
+    end
+    ret or u_un le u_da u_db
+  end
+  u_sa = u_a
+  u_sb = u_b
+  u_ua = u_a
+  u_ub = u_b
+  if ne u_k VM_K_I8
+    u_sa = vm_sext32 u_a
+    u_sb = vm_sext32 u_b
+    u_ua = and u_a 4294967295
+    u_ub = and u_b 4294967295
+  end
+  if eq u_mode 1
+    ret eq u_ua u_ub
+  end
+  if eq u_mode 2
+    ret gt bitcast long u_sa bitcast long u_sb
+  end
+  if eq u_mode 3
+    ret gt u_ua u_ub
+  end
+  if eq u_mode 4
+    ret lt bitcast long u_sa bitcast long u_sb
+  end
+  if eq u_mode 5
+    ret lt u_ua u_ub
+  end
+  if eq u_mode 6
+    ret ne u_ua u_ub
+  end
+  if eq u_mode 7
+    ret ge bitcast long u_sa bitcast long u_sb
+  end
+  if eq u_mode 8
+    ret ge u_ua u_ub
+  end
+  if eq u_mode 9
+    ret le bitcast long u_sa bitcast long u_sb
+  end
+  ret le u_ua u_ub
+end
+
+fn vm_exec_conv u_op ulong to void
+  u_v = vm_pop_v
+  u_k = vm_pop_k
+  if eq u_op 0x67
+    vm_push vm_sext8 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x68
+    vm_push vm_sext16 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x69
+    if eq u_k VM_K_R4
+      u_f = bitcast f32 uint and u_v 4294967295
+      vm_push vm_sext32 ulong bitcast uint int u_f VM_K_I4
+      ret
+    end
+    if eq u_k VM_K_R8
+      u_d = bitcast f64 u_v
+      vm_push vm_sext32 ulong bitcast uint int u_d VM_K_I4
+      ret
+    end
+    vm_push vm_sext32 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x6a
+    if eq u_k VM_K_R4
+      u_f = bitcast f32 uint and u_v 4294967295
+      vm_push bitcast ulong long u_f VM_K_I8
+      ret
+    end
+    if eq u_k VM_K_R8
+      u_d = bitcast f64 u_v
+      vm_push bitcast ulong long u_d VM_K_I8
+      ret
+    end
+    if eq u_k VM_K_I8
+      vm_push u_v VM_K_I8
+    else
+      vm_push vm_sext32 u_v VM_K_I8
+    end
+    ret
+  end
+  if eq u_op 0x6b
+    if eq u_k VM_K_R4
+      vm_push and u_v 4294967295 VM_K_R4
+      ret
+    end
+    if eq u_k VM_K_R8
+      u_f = f32 bitcast f64 u_v
+      vm_push ulong bitcast uint u_f VM_K_R4
+      ret
+    end
+    u_sv = u_v
+    if ne u_k VM_K_I8
+      u_sv = vm_sext32 u_v
+    end
+    u_fr = f32 bitcast long u_sv
+    vm_push ulong bitcast uint u_fr VM_K_R4
+    ret
+  end
+  if eq u_op 0x6c
+    if eq u_k VM_K_R8
+      vm_push u_v VM_K_R8
+      ret
+    end
+    if eq u_k VM_K_R4
+      u_d = f64 bitcast f32 uint and u_v 4294967295
+      vm_push bitcast ulong u_d VM_K_R8
+      ret
+    end
+    u_sv = u_v
+    if ne u_k VM_K_I8
+      u_sv = vm_sext32 u_v
+    end
+    u_dr = f64 bitcast long u_sv
+    vm_push bitcast ulong u_dr VM_K_R8
+    ret
+  end
+  if eq u_op 0x76
+    u_uv = u_v
+    if ne u_k VM_K_I8
+      u_uv = and u_v 4294967295
+    end
+    u_du = f64 u_uv
+    vm_push bitcast ulong u_du VM_K_R8
+    ret
+  end
+  if eq u_op 0x6d
+    vm_push and u_v 4294967295 VM_K_I4
+    ret
+  end
+  if eq u_op 0x6e
+    if eq u_k VM_K_R4
+      u_f = bitcast f32 uint and u_v 4294967295
+      vm_push ulong u_f VM_K_I8
+      ret
+    end
+    if eq u_k VM_K_R8
+      u_d = bitcast f64 u_v
+      vm_push ulong u_d VM_K_I8
+      ret
+    end
+    if eq u_k VM_K_I8
+      vm_push u_v VM_K_I8
+    else
+      vm_push and u_v 4294967295 VM_K_I8
+    end
+    ret
+  end
+  if eq u_op 0xd1
+    vm_push and u_v 65535 VM_K_I4
+    ret
+  end
+  if eq u_op 0xd2
+    vm_push and u_v 255 VM_K_I4
+    ret
+  end
+  if or eq u_op 0xd3 eq u_op 0xe0
+    vm_push u_v VM_K_I8
+    ret
+  end
+  vm_fail VM_ERR_FAULT vm_e_fault
+end
+
+fn vm_exec_conv_ovf u_op ulong to void
+  u_v = vm_pop_v
+  u_k = vm_pop_k
+  u_un = and ge u_op 0x82 le u_op 0x89
+  if u_un
+    u_uv = u_v
+    if ne u_k VM_K_I8
+      u_uv = and u_v 4294967295
+    end
+    if eq u_op 0x82
+      if gt u_uv 127
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    if eq u_op 0x83
+      if gt u_uv 32767
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    if eq u_op 0x84
+      if gt u_uv 2147483647
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    if eq u_op 0x85
+      if gt u_uv 9223372036854775807
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I8
+      ret
+    end
+    if eq u_op 0x86
+      if gt u_uv 255
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    if eq u_op 0x87
+      if gt u_uv 65535
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    if eq u_op 0x88
+      if gt u_uv 4294967295
+        vm_trap 105
+      end
+      vm_push u_uv VM_K_I4
+      ret
+    end
+    vm_push u_uv VM_K_I8
+    ret
+  end
+  u_sv = u_v
+  if ne u_k VM_K_I8
+    u_sv = vm_sext32 u_v
+  end
+  u_sl = bitcast long u_sv
+  if eq u_op 0xb3
+    if or lt u_sl -128 gt u_sl 127
+      vm_trap 105
+    end
+    vm_push vm_sext8 u_sv VM_K_I4
+    ret
+  end
+  if eq u_op 0xb4
+    if or lt u_sl 0 gt u_sl 255
+      vm_trap 105
+    end
+    vm_push and u_sv 255 VM_K_I4
+    ret
+  end
+  if eq u_op 0xb5
+    if or lt u_sl -32768 gt u_sl 32767
+      vm_trap 105
+    end
+    vm_push vm_sext16 u_sv VM_K_I4
+    ret
+  end
+  if eq u_op 0xb6
+    if or lt u_sl 0 gt u_sl 65535
+      vm_trap 105
+    end
+    vm_push and u_sv 65535 VM_K_I4
+    ret
+  end
+  if eq u_op 0xb7
+    if or lt u_sl -2147483648 gt u_sl 2147483647
+      vm_trap 105
+    end
+    vm_push vm_sext32 u_sv VM_K_I4
+    ret
+  end
+  if eq u_op 0xb8
+    if or lt u_sl 0 gt u_sl 4294967295
+      vm_trap 105
+    end
+    vm_push and u_sv 4294967295 VM_K_I4
+    ret
+  end
+  if eq u_op 0xb9
+    vm_push u_sv VM_K_I8
+    ret
+  end
+  if lt u_sl 0
+    vm_trap 105
+  end
+  vm_push u_sv VM_K_I8
+end
+
+fn vm_exec_ldind u_op ulong to void
+  u_ptr = vm_pop_v
+  u_pk = vm_pop_k
+  if or ne u_pk VM_K_PTR ge u_ptr get vm_st 21
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_v = get vm_slots u_ptr
+  if eq u_op 0x46
+    vm_push vm_sext8 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x47
+    vm_push and u_v 255 VM_K_I4
+    ret
+  end
+  if eq u_op 0x48
+    vm_push vm_sext16 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x49
+    vm_push and u_v 65535 VM_K_I4
+    ret
+  end
+  if eq u_op 0x4a
+    vm_push vm_sext32 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x4b
+    vm_push and u_v 4294967295 VM_K_I4
+    ret
+  end
+  if eq u_op 0x4c
+    vm_push u_v VM_K_I8
+    ret
+  end
+  if eq u_op 0x4e
+    vm_push and u_v 4294967295 VM_K_R4
+    ret
+  end
+  if eq u_op 0x4f
+    vm_push u_v VM_K_R8
+    ret
+  end
+  vm_fail VM_ERR_FAULT vm_e_fault
+end
+
+fn vm_exec_newarr u_tok ulong to void
+  u_cnt = vm_pop_v
+  u_k = vm_pop_k
+  u_sc = bitcast long vm_sext32 u_cnt
+  if lt u_sc 0
+    vm_trap 103
+  end
+  u_len = ulong u_sc
+  u_id = get vm_st 22
+  if ge u_id VM_MAX_ARRS
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_base = get vm_st 23
+  vm_ens_arr add u_base u_len
+  for u_i ulong u_len bound 16777216
+    put vm_arr_data add u_base u_i 0
+  end
+  put vm_arr_base u_id u_base
+  put vm_arr_len u_id u_len
+  put vm_arr_et u_id and u_tok 0x00ffffff
+  put vm_st 22 add u_id 1
+  put vm_st 23 add u_base u_len
+  vm_push add u_id 1 VM_K_REF
+end
+
+fn vm_exec_ldelem u_op ulong to void
+  u_idx = vm_pop_v
+  u_ki = vm_pop_k
+  u_ref = vm_pop_v
+  u_kr = vm_pop_k
+  if or eq u_ref 0 gt u_ref get vm_st 22
+    vm_trap 103
+  end
+  u_id = sub u_ref 1
+  u_ix = and u_idx 4294967295
+  if ge u_ix get vm_arr_len u_id
+    vm_trap 103
+  end
+  u_v = get vm_arr_data add get vm_arr_base u_id u_ix
+  if eq u_op 0x90
+    vm_push vm_sext8 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x91
+    vm_push and u_v 255 VM_K_I4
+    ret
+  end
+  if eq u_op 0x92
+    vm_push vm_sext16 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x93
+    vm_push and u_v 65535 VM_K_I4
+    ret
+  end
+  if eq u_op 0x94
+    vm_push vm_sext32 u_v VM_K_I4
+    ret
+  end
+  if eq u_op 0x95
+    vm_push and u_v 4294967295 VM_K_I4
+    ret
+  end
+  if eq u_op 0x96
+    vm_push u_v VM_K_I8
+    ret
+  end
+  if eq u_op 0x98
+    vm_push and u_v 4294967295 VM_K_R4
+    ret
+  end
+  vm_push u_v VM_K_R8
+end
+
+fn vm_exec_stelem u_op ulong to void
+  u_val = vm_pop_v
+  u_kv = vm_pop_k
+  u_idx = vm_pop_v
+  u_ki = vm_pop_k
+  u_ref = vm_pop_v
+  u_kr = vm_pop_k
+  if or eq u_ref 0 gt u_ref get vm_st 22
+    vm_trap 103
+  end
+  u_id = sub u_ref 1
+  u_ix = and u_idx 4294967295
+  if ge u_ix get vm_arr_len u_id
+    vm_trap 103
+  end
+  put vm_arr_data add get vm_arr_base u_id u_ix u_val
+end
+
+fn vm_exec_branch u_op ulong u_rel ulong u_next_pc ulong to ulong
+  u_b = u_op
+  if and ge u_b 0x2b le u_b 0x37
+    u_b = add u_b 13
+  end
+  if eq u_b 0x38
+    ret add u_next_pc u_rel
+  end
+  if eq u_b 0x39
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    if eq u_k VM_K_I8
+      if eq u_v 0
+        ret add u_next_pc u_rel
+      end
+      ret u_next_pc
+    end
+    if eq and u_v 4294967295 0
+      ret add u_next_pc u_rel
+    end
+    ret u_next_pc
+  end
+  if eq u_b 0x3a
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    if eq u_k VM_K_I8
+      if ne u_v 0
+        ret add u_next_pc u_rel
+      end
+      ret u_next_pc
+    end
+    if ne and u_v 4294967295 0
+      ret add u_next_pc u_rel
+    end
+    ret u_next_pc
+  end
+  u_y = vm_pop_v
+  u_ky = vm_pop_k
+  u_x = vm_pop_v
+  u_kx = vm_pop_k
+  u_mode = ulong 1
+  if eq u_b 0x3c
+    u_mode = 7
+  end
+  if eq u_b 0x3d
+    u_mode = 2
+  end
+  if eq u_b 0x3e
+    u_mode = 9
+  end
+  if eq u_b 0x3f
+    u_mode = 4
+  end
+  if eq u_b 0x40
+    u_mode = 6
+  end
+  if eq u_b 0x41
+    u_mode = 8
+  end
+  if eq u_b 0x42
+    u_mode = 3
+  end
+  if eq u_b 0x43
+    u_mode = 10
+  end
+  if eq u_b 0x44
+    u_mode = 5
+  end
+  if vm_cmp_pair u_mode u_x u_y u_kx
+    ret add u_next_pc u_rel
+  end
+  ret u_next_pc
+end
+
+fn vm_exec_fe u_op2 ulong u_co ulong u_pc ulong u_ab ulong u_lb ulong to ulong
+  if and ge u_op2 0x01 le u_op2 0x05
+    u_b = vm_pop_v
+    u_kb = vm_pop_k
+    u_a = vm_pop_v
+    u_ka = vm_pop_k
+    if vm_cmp_pair u_op2 u_a u_b u_ka
+      vm_push 1 VM_K_I4
+    else
+      vm_push 0 VM_K_I4
+    end
+    ret u_pc
+  end
+  u_idx = vm_rd16 add u_co u_pc
+  u_npc = add u_pc 2
+  if eq u_op2 0x09
+    u_sl = add u_ab u_idx
+    vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    ret u_npc
+  end
+  if eq u_op2 0x0a
+    vm_push add u_ab u_idx VM_K_PTR
+    ret u_npc
+  end
+  if eq u_op2 0x0b
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    put vm_slots add u_ab u_idx u_v
+    ret u_npc
+  end
+  if eq u_op2 0x0c
+    u_sl = add u_lb u_idx
+    vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    ret u_npc
+  end
+  if eq u_op2 0x0d
+    vm_push add u_lb u_idx VM_K_PTR
+    ret u_npc
+  end
+  if eq u_op2 0x0e
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    put vm_slots add u_lb u_idx u_v
+    ret u_npc
+  end
+  vm_fail VM_ERR_FAULT vm_e_fault
+  ret u_npc
+end
+
+fn vm_step to void
+  u_fp = get vm_st 20
+  u_m = get vm_fr_m u_fp
+  u_co = get vm_m_code_off u_m
+  u_cs = get vm_m_code_sz u_m
+  u_pc = get vm_fr_pc u_fp
+  if ge u_pc u_cs
+    vm_fail VM_ERR_FAULT vm_e_fault
+  end
+  u_ab = get vm_fr_ab u_fp
+  u_lb = get vm_fr_lb u_fp
+  u_op = vm_rd8 add u_co u_pc
+  u_pc = add u_pc 1
+  if eq u_op 0x00
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x02 le u_op 0x05
+    u_ix = sub u_op 0x02
+    if ge u_ix get vm_m_nparams u_m
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    u_sl = add u_ab u_ix
+    vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x06 le u_op 0x09
+    u_ix = sub u_op 0x06
+    if ge u_ix get vm_m_nlocs u_m
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    u_sl = add u_lb u_ix
+    vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x0a le u_op 0x0d
+    u_ix = sub u_op 0x0a
+    if ge u_ix get vm_m_nlocs u_m
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    put vm_slots add u_lb u_ix u_v
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x0e le u_op 0x13
+    u_ix = vm_rd8 add u_co u_pc
+    u_pc = add u_pc 1
+    if or or eq u_op 0x0e eq u_op 0x0f eq u_op 0x10
+      if ge u_ix get vm_m_nparams u_m
+        vm_fail VM_ERR_FAULT vm_e_fault
+      end
+    else
+      if ge u_ix get vm_m_nlocs u_m
+        vm_fail VM_ERR_FAULT vm_e_fault
+      end
+    end
+    if eq u_op 0x0e
+      u_sl = add u_ab u_ix
+      vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    end
+    if eq u_op 0x0f
+      vm_push add u_ab u_ix VM_K_PTR
+    end
+    if eq u_op 0x10
+      u_v = vm_pop_v
+      u_k = vm_pop_k
+      put vm_slots add u_ab u_ix u_v
+    end
+    if eq u_op 0x11
+      u_sl = add u_lb u_ix
+      vm_push get vm_slots u_sl ulong get vm_slot_kind u_sl
+    end
+    if eq u_op 0x12
+      vm_push add u_lb u_ix VM_K_PTR
+    end
+    if eq u_op 0x13
+      u_v = vm_pop_v
+      u_k = vm_pop_k
+      put vm_slots add u_lb u_ix u_v
+    end
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x14
+    vm_push 0 VM_K_REF
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x15
+    vm_push 0xffffffffffffffff VM_K_I4
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x16 le u_op 0x1e
+    vm_push sub u_op 0x16 VM_K_I4
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x1f
+    vm_push vm_sext8 vm_rd8 add u_co u_pc VM_K_I4
+    put vm_fr_pc u_fp add u_pc 1
+    ret
+  end
+  if eq u_op 0x20
+    vm_push vm_sext32 vm_rd32 add u_co u_pc VM_K_I4
+    put vm_fr_pc u_fp add u_pc 4
+    ret
+  end
+  if eq u_op 0x21
+    vm_push vm_rd64 add u_co u_pc VM_K_I8
+    put vm_fr_pc u_fp add u_pc 8
+    ret
+  end
+  if eq u_op 0x22
+    vm_push vm_rd32 add u_co u_pc VM_K_R4
+    put vm_fr_pc u_fp add u_pc 4
+    ret
+  end
+  if eq u_op 0x23
+    vm_push vm_rd64 add u_co u_pc VM_K_R8
+    put vm_fr_pc u_fp add u_pc 8
+    ret
+  end
+  if eq u_op 0x25
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    vm_push u_v u_k
+    vm_push u_v u_k
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x26
+    u_v = vm_pop_v
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x28
+    u_tok = vm_rd32 add u_co u_pc
+    put vm_fr_pc u_fp add u_pc 4
+    u_callee = sub and u_tok 0x00ffffff 1
+    if eq get vm_m_rva u_callee 0
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    vm_enter_method u_callee
+    ret
+  end
+  if eq u_op 0x2a
+    u_rt = get vm_m_ret_et u_m
+    u_rv = ulong 0
+    u_rk = ulong VM_K_I4
+    if ne u_rt 0x01
+      u_rv = vm_pop_v
+      u_rk = vm_et_kind u_rt
+      u_rv = vm_norm_et u_rv u_rt
+    end
+    put vm_st 21 get vm_fr_ab u_fp
+    put vm_st 19 get vm_fr_sb u_fp
+    if eq u_fp 1
+      put vm_st 26 u_rv
+      put vm_st 27 u_rk
+      put vm_st 25 1
+      put vm_st 20 0
+      ret
+    end
+    put vm_st 20 sub u_fp 1
+    if ne u_rt 0x01
+      vm_push u_rv u_rk
+    end
+    ret
+  end
+  if and ge u_op 0x2b le u_op 0x37
+    u_rel = vm_sext8 vm_rd8 add u_co u_pc
+    put vm_fr_pc u_fp vm_exec_branch u_op u_rel add u_pc 1
+    ret
+  end
+  if and ge u_op 0x38 le u_op 0x44
+    u_rel = vm_sext32 vm_rd32 add u_co u_pc
+    put vm_fr_pc u_fp vm_exec_branch u_op u_rel add u_pc 4
+    ret
+  end
+  if and ge u_op 0x46 le u_op 0x4f
+    vm_exec_ldind u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if or and ge u_op 0x58 le u_op 0x64 or eq u_op 0xd6 or eq u_op 0xd8 eq u_op 0xda
+    vm_exec_arith u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x65
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    if eq u_k VM_K_R4
+      vm_push xor and u_v 4294967295 0x80000000 VM_K_R4
+    else
+      if eq u_k VM_K_R8
+        vm_push xor u_v 0x8000000000000000 VM_K_R8
+      else
+        if eq u_k VM_K_I8
+          vm_push sub ulong 0 u_v VM_K_I8
+        else
+          vm_push vm_sext32 sub ulong 0 u_v VM_K_I4
+        end
+      end
+    end
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x66
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    if eq u_k VM_K_I8
+      vm_push not u_v VM_K_I8
+    else
+      vm_push vm_sext32 not u_v VM_K_I4
+    end
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if or and ge u_op 0x67 le u_op 0x6e or eq u_op 0x76 or eq u_op 0xd1 or eq u_op 0xd2 or eq u_op 0xd3 eq u_op 0xe0
+    vm_exec_conv u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if or and ge u_op 0x82 le u_op 0x89 and ge u_op 0xb3 le u_op 0xba
+    vm_exec_conv_ovf u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0x7e
+    u_tok = vm_rd32 add u_co u_pc
+    u_row = sub and u_tok 0x00ffffff 1
+    if ge u_row 1024
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    vm_push get vm_sfld u_row VM_K_REF
+    put vm_fr_pc u_fp add u_pc 4
+    ret
+  end
+  if eq u_op 0x80
+    u_tok = vm_rd32 add u_co u_pc
+    u_row = sub and u_tok 0x00ffffff 1
+    if ge u_row 1024
+      vm_fail VM_ERR_FAULT vm_e_fault
+    end
+    u_v = vm_pop_v
+    u_k = vm_pop_k
+    put vm_sfld u_row u_v
+    put vm_fr_pc u_fp add u_pc 4
+    ret
+  end
+  if eq u_op 0x8d
+    u_tok = vm_rd32 add u_co u_pc
+    vm_exec_newarr u_tok
+    put vm_fr_pc u_fp add u_pc 4
+    ret
+  end
+  if eq u_op 0x8e
+    u_ref = vm_pop_v
+    u_kr = vm_pop_k
+    if or eq u_ref 0 gt u_ref get vm_st 22
+      vm_trap 103
+    end
+    vm_push get vm_arr_len sub u_ref 1 VM_K_I4
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x90 le u_op 0x99
+    vm_exec_ldelem u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if and ge u_op 0x9c le u_op 0xa1
+    vm_exec_stelem u_op
+    put vm_fr_pc u_fp u_pc
+    ret
+  end
+  if eq u_op 0xfe
+    u_op2 = vm_rd8 add u_co u_pc
+    put vm_fr_pc u_fp vm_exec_fe u_op2 u_co add u_pc 1 u_ab u_lb
+    ret
+  end
+  vm_fail VM_ERR_FAULT vm_e_fault
+end
+
+fn vm_run_method u_m ulong to void
+  put vm_st 25 0
+  put vm_st 26 0
+  put vm_st 27 0
+  put vm_st 20 0
+  put vm_st 21 0
+  vm_enter_method u_m
+  u_steps = ulong 0
+  while lt u_steps VM_MAX_STEPS bound 50000000
+    vm_step
+    if ne get vm_st 25 0
+      ret
+    end
+    u_steps = add u_steps 1
+  end
+  vm_fail VM_ERR_LIMIT vm_e_limit
+end
+
+note === CLI Parsing, File Loading & Output ===
+
+fn vm_txt_eq_tmp u_n ulong u_t view uchar * to bool
+  if ne u_n len u_t
+    ret false
+  end
+  for u_i ulong u_n bound 256
+    if ne get vm_tmp u_i get u_t u_i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn vm_parse_num u_n ulong to ulong
+  if eq u_n 0
+    vm_fail VM_ERR_IO vm_e_nometh
+  end
+  if and ge u_n 3 and eq get vm_tmp 0 48 or eq get vm_tmp 1 120 eq get vm_tmp 1 88
+    u_v = ulong 0
+    for u_i ulong sub u_n 2 bound 32
+      u_c = ulong get vm_tmp add u_i 2
+      u_d = ulong 0
+      if and ge u_c 48 le u_c 57
+        u_d = sub u_c 48
+      else
+        if and ge u_c 97 le u_c 102
+          u_d = add 10 sub u_c 97
+        else
+          if and ge u_c 65 le u_c 70
+            u_d = add 10 sub u_c 65
+          else
+            vm_fail VM_ERR_IO vm_e_nometh
+          end
+        end
+      end
+      u_v = or shl u_v 4 u_d
+    end
+    ret u_v
+  end
+  u_neg = false
+  u_p = ulong 0
+  if eq get vm_tmp 0 45
+    u_neg = true
+    u_p = 1
+    if eq u_n 1
+      vm_fail VM_ERR_IO vm_e_nometh
+    end
+  end
+  u_acc = ulong 0
+  while lt u_p u_n bound 32
+    u_c = ulong get vm_tmp u_p
+    if or lt u_c 48 gt u_c 57
+      vm_fail VM_ERR_IO vm_e_nometh
+    end
+    u_acc = add mul u_acc 10 sub u_c 48
+    u_p = add u_p 1
+  end
+  if u_neg
+    ret sub ulong 0 u_acc
+  end
+  ret u_acc
+end
+
+fn vm_load_cli to void
+  u_ac = ulong argcnt
+  if lt u_ac 2
+    vm_fail VM_ERR_IO vm_e_use
+  end
+  u_pl = argread 1 vm_arg_path 0 4095
+  if le u_pl 0
+    vm_fail VM_ERR_IO vm_e_io
+  end
+  put vm_arg_path ulong u_pl 0
+  u_fd = fopen vm_arg_path 0 ulong u_pl 0 0
+  if lt u_fd 0
+    vm_fail VM_ERR_IO vm_e_io
+  end
+  u_chunk = new uchar 65536 0
+  u_tot = ulong 0
+  while true bound 200000
+    u_k = read int u_fd u_chunk 0 65536
+    if lt u_k 0
+      u_cl0 = fclose int u_fd
+      vm_fail VM_ERR_IO vm_e_io
+    end
+    if eq u_k 0
+      break
+    end
+    u_n = ulong u_k
+    if gt add u_tot u_n VM_MAX_FILE
+      u_cl1 = fclose int u_fd
+      vm_fail VM_ERR_PE vm_e_pe
+    end
+    vm_ens_buf add u_tot u_n
+    for u_i ulong u_n bound 65536
+      put vm_buf add u_tot u_i get u_chunk u_i
+    end
+    u_tot = add u_tot u_n
+  end
+  u_cl2 = fclose int u_fd
+  put vm_len 0 u_tot
+  put vm_st 0 0
+  if eq u_ac 2
+    ret
+  end
+  u_f1 = argread 2 vm_tmp 0 255
+  if le u_f1 0
+    vm_fail VM_ERR_IO vm_e_use
+  end
+  if vm_txt_eq_tmp ulong u_f1 vm_f_val
+    if ne u_ac 3
+      vm_fail VM_ERR_IO vm_e_use
+    end
+    put vm_st 0 1
+    ret
+  end
+  if vm_txt_eq_tmp ulong u_f1 vm_f_inv
+    if or lt u_ac 4 gt u_ac 10
+      vm_fail VM_ERR_IO vm_e_use
+    end
+    put vm_st 0 2
+    u_fl = argread 3 vm_arg_fn 0 255
+    if le u_fl 0
+      vm_fail VM_ERR_IO vm_e_nometh
+    end
+    put vm_arg_fn_len 0 ulong u_fl
+    u_na = sub u_ac 4
+    put vm_arg_n 0 u_na
+    for u_a ulong u_na bound 8
+      u_al = argread add 4 u_a vm_tmp 0 255
+      if le u_al 0
+        vm_fail VM_ERR_IO vm_e_nometh
+      end
+      put vm_arg_vals u_a vm_parse_num ulong u_al
+    end
+    ret
+  end
+  vm_fail VM_ERR_IO vm_e_use
+end
+
+fn vm_write_u64 u_v ulong to void
+  if eq u_v 0
+    put vm_outbuf 0 48
+    u_w0 = write 1 vm_outbuf 0 1
+    ret
+  end
+  u_n = ulong 0
+  u_x = u_v
+  while gt u_x 0 bound 32
+    put vm_tmp u_n uchar add 48 rem u_x 10
+    u_x = div u_x 10
+    u_n = add u_n 1
+  end
+  for u_i ulong u_n bound 32
+    put vm_outbuf u_i get vm_tmp sub sub u_n 1 u_i
+  end
+  u_w1 = write 1 vm_outbuf 0 u_n
+end
+
+fn vm_write_i64 u_v ulong to void
+  if ge u_v 9223372036854775808
+    put vm_outbuf 0 45
+    u_wm = write 1 vm_outbuf 0 1
+    vm_write_u64 sub ulong 0 u_v
+    ret
+  end
+  vm_write_u64 u_v
+end
+
+fn vm_write_hex u_v ulong u_digits ulong to void
+  put vm_outbuf 0 48
+  put vm_outbuf 1 120
+  for u_i ulong u_digits bound 16
+    u_sh = mul sub sub u_digits 1 u_i 4
+    u_d = and shr u_v u_sh 15
+    if lt u_d 10
+      put vm_outbuf add 2 u_i uchar add 48 u_d
+    else
+      put vm_outbuf add 2 u_i uchar add 87 u_d
+    end
+  end
+  u_w = write 1 vm_outbuf 0 add 2 u_digits
+end
+
+fn vm_find_named_method to ulong
+  u_nm = get vm_st 15
+  u_fl = get vm_arg_fn_len 0
+  for u_m ulong u_nm bound 256
+    u_np = get vm_m_name u_m
+    u_ok = true
+    for u_i ulong u_fl bound 256
+      if ne get vm_buf add u_np u_i get vm_arg_fn u_i
+        u_ok = false
+        break
+      end
+    end
+    if and u_ok eq get vm_buf add u_np u_fl 0
+      ret u_m
+    end
+  end
+  ret 65535
+end
+
+fn main to int
+  vm_load_cli
+  vm_val_pe
+  vm_val_bsjb
+  vm_val_tilde
+  vm_val_methods
+  u_mode = get vm_st 0
+  if eq u_mode 1
+    u_w0 = write 1 vm_s_val_ok 0 len vm_s_val_ok
+    vm_write_u64 get vm_st 15
+    u_w1 = write 1 vm_s_nl 0 len vm_s_nl
+    ret 0
+  end
+  note Run static constructor .cctor first if present
+  u_cc = get vm_st 18
+  if ne u_cc 65535
+    put vm_st 19 0
+    vm_run_method u_cc
+  end
+  if eq u_mode 2
+    u_m = vm_find_named_method
+    if eq u_m 65535
+      vm_fail VM_ERR_IO vm_e_nometh
+    end
+    if ne get vm_arg_n 0 get vm_m_nparams u_m
+      vm_fail VM_ERR_IO vm_e_nometh
+    end
+    put vm_st 19 0
+    for u_i ulong get vm_arg_n 0 bound 8
+      u_pt = ulong get vm_m_ptypes add mul u_m 8 u_i
+      vm_push get vm_arg_vals u_i vm_et_kind u_pt
+    end
+    vm_run_method u_m
+    u_rt = get vm_m_ret_et u_m
+    u_rv = get vm_st 26
+    u_wr = write 1 vm_s_res 0 len vm_s_res
+    if eq u_rt 0x0c
+      vm_write_hex and u_rv 4294967295 8
+    else
+      if eq u_rt 0x0d
+        vm_write_hex u_rv 16
+      else
+        if or eq u_rt 0x04 or eq u_rt 0x06 or eq u_rt 0x08 eq u_rt 0x0a
+          vm_write_i64 u_rv
+        else
+          vm_write_u64 u_rv
+        end
+      end
+    end
+    u_wn = write 1 vm_s_nl 0 len vm_s_nl
+    ret 0
+  end
+  u_etok = get vm_st 7
+  if eq u_etok 0
+    vm_fail VM_ERR_IO vm_e_noentry
+  end
+  u_em = sub and u_etok 0x00ffffff 1
+  if ne get vm_m_nparams u_em 0
+    vm_fail VM_ERR_PE vm_e_pe
+  end
+  put vm_st 19 0
+  vm_run_method u_em
+  if eq get vm_m_ret_et u_em 0x01
+    ret 0
+  end
+  ret int and get vm_st 26 255
+end
