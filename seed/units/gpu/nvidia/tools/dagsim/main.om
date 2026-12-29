@@ -1,0 +1,177 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Compact offline CLI for the same evaluator as tools/dagsim/dagsim_cli.om.
+note Compose tools/dagsim/dagsim.om followed by gpu/nvidia/tools/dagsim/main.om.
+note Exit 0 for a schedule, 1 for a refused model, 2 for bad arguments, I/O or parsing.
+note Use --asof to replay a dated calibration. The default uses the host clock.
+
+text dg_nl "\n"
+text dg_use "usage: dagsim eval FILE [--asof YYYY-MM-DD]\n"
+text dg_keval "eval"
+text dg_kasof "--asof"
+text dg_eopen "dagsim: cannot open file\n"
+text dg_eread "dagsim: file exceeds 1 MiB or read error\n"
+text dg_eparse "dagsim: parse error: "
+text dg_j1 "{\"schema\":\"oev1\",\"tool\":\"dagsim\",\"offline\":true,\"gpu_executed\":false,\"status\":"
+text dg_j2 ",\"n_ops\":"
+text dg_j3 ",\"n_res\":"
+text dg_j4 ",\"n_deps\":"
+text dg_j5 ",\"makespan_ns\":"
+text dg_j6 ",\"bound_ns\":"
+text dg_j7 ",\"synthetic\":"
+text dg_j8 "}\n"
+
+global dg_arg uchar 4096
+
+fn dg_arg_eq ix ulong word view uchar * to bool
+n = argread ix dg_arg 0 4096
+if ne n long len word
+ret false
+end
+for i ulong len word
+if ne get dg_arg i get word i
+ret false
+end
+end
+ret true
+end
+
+note The shared date converter accepts overflow days. Reject them before conversion
+note so an invalid replay date cannot silently select a different calibration.
+fn dg_valid_date date view uchar 10 to bool
+year = ulong 0
+for i ulong 4
+year = add mul year 10 sub ulong get date i 48
+end
+month = add mul sub ulong get date 5 48 10 sub ulong get date 6 48
+day = add mul sub ulong get date 8 48 10 sub ulong get date 9 48
+if or eq month 0 or gt month 12 eq day 0
+ret false
+end
+limit = ulong 31
+if or or eq month 4 eq month 6 or eq month 9 eq month 11
+limit = ulong 30
+end
+if eq month 2
+limit = ulong 28
+if and eq rem year 4 0 or ne rem year 100 0 eq rem year 400 0
+limit = ulong 29
+end
+end
+ret le day limit
+end
+
+fn dg_asof to long
+if eq argcnt 3
+ret 0
+end
+if not dg_arg_eq 3 dg_kasof
+ret -1
+end
+n = argread 4 dg_arg 0 4096
+if ne n 10
+ret -1
+end
+date = new uchar 10 0
+for i ulong 10
+c = get dg_arg i
+if or eq i 4 eq i 7
+if ne c 45
+ret -1
+end
+else
+if or lt c 48 gt c 57
+ret -1
+end
+end
+put date i c
+end
+if not dg_valid_date view date
+ret -1
+end
+day = ds_day_from_slice view date 10
+note Zero requests the current date from the resolver, never an explicit replay.
+if le day 0
+ret -1
+end
+ret day
+end
+
+fn dg_emit_json st ulong to void
+fa = new ulong 16 0
+sn = new uchar 256 0
+put fa 0 st
+snl = dag_fmt 0 edit fa edit sn
+ds_out_reset
+ds_out_text dg_j1
+ds_out_jstr_buf view sn snl
+note ds_pack_side fills these counts even when the resolver refuses the model.
+ds_out_text dg_j2
+ds_out_u64 get ds_drm 0
+ds_out_text dg_j3
+ds_out_u64 get ds_drm 1
+ds_out_text dg_j4
+ds_out_u64 get ds_drm 2
+if eq st 0
+ds_out_text dg_j5
+ds_out_jnum bitcast f64 get ds_sc 3
+ds_out_text dg_j6
+ds_out_jnum bitcast f64 get ds_sc 19
+ds_out_text dg_j7
+ds_out_u64 get ds_sc 26
+end
+ds_out_text dg_j8
+ds_out_flush 1
+end
+
+fn dg_run_eval pn ulong asof long to int
+fd = fopen dg_arg 0 pn 0 0
+if lt fd 0
+r = write 2 dg_eopen 0 len dg_eopen
+ret 2
+end
+total = ds_read_fd_side int fd 0
+fc = fclose int fd
+if lt total 0
+r = write 2 dg_eread 0 len dg_eread
+ret 2
+end
+put ds_txt_len 0 ulong total
+if ne ds_parse_side 0 0
+r = write 2 dg_eparse 0 len dg_eparse
+el = ulong 0
+while lt el 256 bound 256
+if eq get ds_err el 0
+break
+end
+el = add el 1
+end
+r = write 2 ds_err 0 el
+r = write 2 dg_nl 0 1
+ret 2
+end
+st = ds_eval_current 0 asof 0 bitcast ulong 0.9f64
+dg_emit_json st
+if ne st 0
+ret 1
+end
+ret 0
+end
+
+fn main to int
+if and ne argcnt 3 ne argcnt 5
+r = write 2 dg_use 0 len dg_use
+ret 2
+end
+if not dg_arg_eq 1 dg_keval
+r = write 2 dg_use 0 len dg_use
+ret 2
+end
+asof = dg_asof
+pn = argread 2 dg_arg 0 4096
+if or lt asof 0 or le pn 0 ge pn 4096
+r = write 2 dg_use 0 len dg_use
+ret 2
+end
+ret dg_run_eval ulong pn asof
+end
