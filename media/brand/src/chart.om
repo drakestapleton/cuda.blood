@@ -1,0 +1,148 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Atlas at the direction of Drake Stapleton
+note DGX Spark scoreboard chart, Qwen 3.6 35B FP8, median of 3 trials. 1200x1080, raw RGB24.
+note Numbers: omega-mv docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md
+
+text c_head "DGX SPARK SCOREBOARD"
+text c_sub "Qwen 3.6 35B  ·  shorter bar wins"
+text c_p0 "COLD START TO FIRST ANSWER"
+text c_p1 "WALL ENERGY PER ANSWER"
+text c_p2 "10-PROMPT BATCH"
+text c_p3 "GPU ENERGY PER ANSWER"
+text c_omega "Omega"
+text c_vllm "vLLM"
+text c_sglang "SGLang"
+text c_sec " s"
+text c_joule " J"
+text c_best "BEST"
+text c_foot "All three gave 10 of 10 exact answers  ·  measured 2026-12-22"
+
+note A rounded bar, 40 tall, from x=230.
+fn pill y long w long to void
+  fill_rect 230 y sub w 20 40
+  draw_aa_disc f64 add 210 w f64 add y 20 20.0
+end
+
+note One row. who: 0 Omega, 1 vLLM, 2 SGLang. val is in tenths when sec is set.
+fn row y long val ulong top ulong who long sec bool best bool to void
+  w = long div mul val ulong 700 top
+  if lt w 40
+    w = long 40
+  end
+  sb_clear
+  if eq who 0
+    sb_str view c_omega
+    set_pen 46 155 255 255
+  end
+  if eq who 1
+    sb_str view c_vllm
+    set_pen 244 248 251 255
+  end
+  if eq who 2
+    sb_str view c_sglang
+    set_pen 244 248 251 255
+  end
+  draw_sbuf F_MONO_HDR 40 add y 32 0
+  if eq who 0
+    set_pen 46 155 255 255
+  end
+  if eq who 1
+    set_pen 232 8 28 255
+  end
+  if eq who 2
+    set_pen 255 112 52 255
+  end
+  pill y w
+  set_pen 255 255 255 70
+  fill_rect 236 add y 6 sub w 30 5
+  sb_clear
+  if sec
+    sb_u64 ulong div val 10
+    sb_byte uchar 46
+    sb_u64 ulong rem val 10
+    sb_str view c_sec
+  else
+    sb_u64 val
+    sb_str view c_joule
+  end
+  if eq who 0
+    set_pen 46 155 255 255
+  else
+    set_pen 244 248 251 255
+  end
+  tx = add 252 w
+  draw_sbuf F_MONO_HDR tx add y 32 0
+  if best
+    bx = add tx add long measure_sbuf F_MONO_HDR 24
+    set_pen 168 255 0 255
+    fill_rect bx add y 3 86 34
+    set_pen 6 8 11 255
+    draw_text F_MONO_TERMB view c_best add bx 43 add y 28 1
+  end
+end
+
+note A panel title with a thin blood rule after it.
+fn title i long y long to void
+  sb_clear
+  if eq i 0
+    sb_str view c_p0
+  end
+  if eq i 1
+    sb_str view c_p1
+  end
+  if eq i 2
+    sb_str view c_p2
+  end
+  if eq i 3
+    sb_str view c_p3
+  end
+  set_pen 168 255 0 255
+  draw_sbuf F_MONO_HDR 40 y 0
+  a = add 64 long measure_sbuf F_MONO_HDR
+  set_pen 122 4 16 255
+  fill_rect a sub y 12 sub 1160 a 3
+end
+
+fn main to int
+  init_all_fonts
+  reset_clip
+  set_shear 0 0
+  clear_fb BG_R BG_G BG_B
+  set_pen 232 8 28 255
+  add_radial_glow 1040 20 300 40
+  set_pen 46 155 255 255
+  add_radial_glow 120 260 320 22
+
+  set_pen 232 8 28 255
+  draw_text F_NUM_MD view c_head 44 94 0
+  set_pen 244 248 251 255
+  draw_text F_NUM_MD view c_head 40 90 0
+  set_pen 142 156 170 255
+  draw_text F_MONO_UI view c_sub 42 132 0
+
+  title 0 190
+  row 208 309 3851 0 true true
+  row 256 3851 3851 1 true false
+  row 304 2872 3851 2 true false
+
+  title 1 406
+  row 424 305 425 0 false true
+  row 472 425 425 1 false false
+  row 520 337 425 2 false false
+
+  title 2 622
+  row 640 179 207 0 true false
+  row 688 207 207 1 true false
+  row 736 169 207 2 true false
+
+  title 3 838
+  row 856 111 124 0 false false
+  row 904 124 124 1 false false
+  row 952 100 124 2 false false
+
+  set_pen 142 156 170 255
+  draw_text F_MONO_UI view c_foot 600 1040 1
+  emit 1200 1080
+  ret 0
+end

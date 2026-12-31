@@ -1,0 +1,106 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Atlas at the direction of Drake Stapleton
+note Cold start race to the first verified answer, DGX Spark, Qwen 3.6 35B FP8, median of 3 runs.
+note 385.1 seconds play in 5 seconds at 11 frames a second, then hold. 1920x600, raw RGB24.
+note Numbers: omega-mv docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md
+
+text r_title "COLD START TO FIRST VERIFIED ANSWER"
+text r_omega "Omega"
+text r_sglang "SGLang"
+text r_vllm "vLLM"
+text r_secs " s"
+text r_done "  SERVING"
+text r_load "  loading"
+text r_foot "DGX Spark GB10 · Qwen 3.6 35B FP8 · median of 3 runs · measured 2026-12-22 · played 77x faster"
+
+note Draw seconds held in tenths as 30.9 s.
+fn put_time tenths long fin bool to void
+  sb_clear
+  sb_u64 ulong div tenths 10
+  sb_byte uchar 46
+  sb_u64 ulong rem tenths 10
+  sb_str view r_secs
+  if fin
+    sb_str view r_done
+  else
+    sb_str view r_load
+  end
+end
+
+note One lane: bar from x=330, full width 1150 is 385.1 seconds. omega picks the colour.
+fn racer y long tot long tnow long isus bool to void
+  t = tnow
+  fin = ge tnow tot
+  if fin
+    t = tot
+  end
+  w = div mul t 1150 3851
+  if lt w 6
+    w = long 6
+  end
+  set_pen 24 28 34 255
+  fill_rect 330 y 1150 74
+  if isus
+    set_pen 46 155 255 255
+    fill_rect 330 y w 74
+    set_pen 196 230 255 200
+    fill_rect 330 add y 8 w 6
+  else
+    set_pen 222 6 26 255
+    fill_rect 330 y w 74
+    set_pen 255 140 140 160
+    fill_rect 330 add y 8 w 6
+    set_pen 222 6 26 255
+    draw_aa_disc f64 add 330 w f64 add y 37 37.0
+  end
+  put_time t fin
+  if isus
+    set_pen 46 155 255 255
+  else
+    set_pen 244 248 251 255
+  end
+  tx = add 330 add w 56
+  if gt tx 1500
+    tx = long 1540
+  end
+  draw_sbuf F_MONO_HDR tx add y 49 0
+end
+
+fn main to int
+  init_all_fonts
+  for f long 80
+    reset_clip
+    set_shear 0 0
+    clear_fb BG_R BG_G BG_B
+    k = f
+    if gt k 55
+      k = long 55
+    end
+    now = div mul k 3851 55
+
+    set_pen 232 8 28 255
+    draw_text F_MONO_HDR view r_title 963 63 1
+    set_pen 168 255 0 255
+    draw_text F_MONO_HDR view r_title 960 60 1
+
+    set_pen 46 155 255 255
+    draw_text F_NUM_MD view r_omega 40 168 0
+    set_pen 244 248 251 255
+    draw_text F_NUM_MD view r_sglang 40 298 0
+    draw_text F_NUM_MD view r_vllm 40 428 0
+    racer 100 309 now true
+    racer 230 2872 now false
+    racer 360 3851 now false
+    if ge now 309
+      put blue_arc 0 uchar 1
+      arc 344 186 560 186 f 8
+      put blue_arc 0 uchar 0
+    end
+
+    set_pen 142 156 170 255
+    draw_text F_MONO_UI view r_foot 960 540 1
+    emit 1920 600
+  end
+  ret 0
+end

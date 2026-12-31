@@ -1,90 +1,155 @@
-# omega.blood: Unmodified `blood.cpp` Compiled by Omega 2.1 on Apple Silicon
+<p align="center">
+  <img src="media/brand/banner.webp" alt="CUDA.blood: an electrified blood drop with a blue Omega core. LLMs served on NVIDIA GPUs, compiled by Omega." width="100%">
+</p>
 
-![omega.blood vs blood.cpp Apple Silicon M2 highlight montage](media/omega-blood-hero.gif)
+<p align="center">
+  <a href="LICENSE"><img src="media/brand/badge-license.png" alt="License: MIT" height="28"></a>
+  <a href="https://github.com/drakestapleton/omega-mv"><img src="media/brand/badge-compiler.png" alt="Compiler: Omega 2.1.7" height="28"></a>
+  <a href="#what-it-serves"><img src="media/brand/badge-gpu.png" alt="NVIDIA: GB10 and H200" height="28"></a>
+  <a href="#serve-it"><img src="media/brand/badge-api.png" alt="API: OpenAI style" height="28"></a>
+  <a href="#the-scoreboard"><img src="media/brand/badge-coldstart.png" alt="Cold start: 30.9 s on DGX Spark" height="28"></a>
+  <a href="#the-scoreboard"><img src="media/brand/badge-decode.png" alt="H200 decode: 102.7 tok/s" height="28"></a>
+</p>
 
-Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`, **0 lines changed**) directly into a self-signed 330,432 B Apple Silicon ARM64 Mach-O binary (`omega_blood`) using **Omega 2.1** (`omc --mode blood`): a standalone seeded compiler binary with an embedded pure-Omega Metal bridge linked directly to `/usr/lib/libSystem.B.dylib` (`1` dylib, `0` undefined symbols).
+# CUDA.blood:&nbsp;LLM serving&nbsp;on NVIDIA&nbsp;GPUs, compiled&nbsp;by&nbsp;Omega
 
-- **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](render/)):** [media/omega_vs_blood.mp4](media/omega_vs_blood.mp4) (`6.5 MiB`)
-- **Full verified receipts (physical Apple M2, 8 GB RAM, macOS 26.6.2):** [receipts/run.txt](receipts/run.txt), [receipts/results.json](receipts/results.json), [receipts/metrics.tsv](receipts/metrics.tsv), [receipts/baseline.json](receipts/baseline.json), [receipts/demo_capture.txt](receipts/demo_capture.txt)
-- **Agent runbook:** [AGENTS.md](AGENTS.md)
+One compiler, `omc`, builds the server from Omega source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
 
----
+<p align="center">
+  <img src="media/brand/race.webp" alt="Cold start to first verified answer on DGX Spark: Omega 30.9 seconds, SGLang 287.2 seconds, vLLM 385.1 seconds." width="100%">
+</p>
 
-## Reproduce on Your Own Machine (One POSIX Shell Command)
+<img src="media/brand/header-serve.png" alt="" width="100%">
 
-Runs directly under macOS default `zsh` or `/bin/sh` (and Linux `aarch64` for cross-compile verification) using the standalone Omega 2.1 compiler binary (`omc`) and standard OS tools.
+## Serve it
 
-```sh
-git clone https://github.com/drakestapleton/omega.blood && cd omega.blood
-
-# 1. Verify all 22 unmodified blood.cpp source hashes, compile omega_blood natively,
-#    verify exact 330,432 B Mach-O SHA-256 + 0 network symbols, and run Metal selfcheck (~5 seconds):
-./repro.sh
-
-# 2. Run the full Apple Silicon Llama-3.2-3B Q4_0 benchmark (8 & 16 concurrent agents + bit-exact parity):
-./repro.sh --bench --download-model
-```
-
-*Already have `Llama-3.2-3B-Instruct-Q4_0.gguf` locally? Pass `--model /path/to/l32-3b-q4_0.gguf`. If `blood` (`0.0.22`) is also installed on your Mac, `./repro.sh --bench` automatically builds `blood_cpp` and verifies bit-exact token-for-token parity side by side.*
-
-### Cold Bootstrap From the 408-Byte Seed (Optional)
-
-Every line of the Omega 2.1 compiler, including the Blood `0.0.22` frontend ([seed/omc/uni/uni_blood.om](seed/omc/uni/uni_blood.om)) and pure-Omega macOS Metal bridge ([seed/uncol/blood_metal_macos.om](seed/uncol/blood_metal_macos.om)), is included as plain text under [seed/](seed/). On Linux `aarch64` or `x86_64` (or a Linux container on Mac), you can ignore the GitHub Release binary and cold-bootstrap `omc-macos` from the 408-byte / 328-byte hex seed yourself:
+Qwen 4 35B-A3B on a DGX Spark. You need the Hugging Face `hf` tool, about 83 GB of disk (the model plus its packed copy) and about 32 GB of free memory.
 
 ```sh
-sh seed/omega-from-seed.sh --cross-macos
-# Produces bit-exact seed/out/omc-macos (SHA-256: 45650adbf0f81c2b1c3b28a7130e57d1db5382ba46a2acaf2d15e698e6bdf364)
+git clone https://github.com/drakestapleton/omega-mv && cd omega-mv
+git checkout ded69d01   # Omega 2.1.7, the newest compiler on 2026-12-31
+hf download Qwen/Qwen4-35B-A3B-FP8 --revision 96ea0a8503cae69ab63ba4710bce595e50d2998e \
+  --local-dir ~/models/qwen4-35b-a3b-fp8
+sh om/gpu/engine/build_qwen4_nvrm.sh build/q4
+build/q4/qwen4-35b-nvrm serve ~/models/qwen4-35b-a3b-fp8 --nvfp4 --port 18091
 ```
 
----
+Then ask it something:
 
-## Physical Apple M2 Head-to-Head Results (`Verified on 2026-12-27` UTC)
+```sh
+curl http://127.0.0.1:18091/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":64}'
+```
 
-Measured on a fanless **MacBook Air M2** (`Mac14,2`, 8-core CPU, 10-core GPU, 8 GB unified RAM, macOS 26.6.2) running `Llama-3.2-3B-Instruct-Q4_0.gguf` (`1.92 GB`, SHA-256 `4d491003...`) in alternating A/B rounds with thermal cooldowns.
+`--nvfp4` packs the weights to NVFP4. The first start saves the packed copy, so later starts load it directly. Up to 8 requests share the GPU.
 
-| Metric | `omega_blood` (Omega 2.1) | `blood_cpp` (`blood 0.0.22 + clang`) | Ratio / Parity |
-| --- | ---: | ---: | --- |
-| **Binary size (`arm64` Mach-O)** | **330,432 B (`330 KB`)** | 667,030 B (`667 KB`) | **2.02x smaller** (`1` dylib, `0` `nm -u` symbols) |
-| **Cold compile (same M2 CPU, 22 `.blood` files)** | **68.1 ms** (3x med) | 2,701.9 ms (warm: 156.0 ms) | **39.7x faster** (`2.29x` faster than blood warm) |
-| **Shared-prefix attention (`8 agents x 3,072 KV x 28L`)** | **4.790 ms** (`73.5 GB/s`) | 9.490 ms (`37.1 GB/s`) | **1.98x faster** (`max_abs_err = 5.22e-8`) |
-| **Shared-prefix attention (`16 agents x 3,072 KV x 28L`)** | **8.647 ms** (`40.7 GB/s`) | 14.806 ms (`23.8 GB/s`) | **1.71x faster** |
-| **8 concurrent agents (`3,072` shared KV, `-n 64`)** | **227.71 tok/s** (`35.13 ms/step`) | 186.60 tok/s (`42.87 ms/step`) | **1.22x faster**, `512/512` tokens EXACT |
-| **16 concurrent agents (`3,072` shared KV, `-n 64`)** | **287.99 tok/s** (peak `291.6`) | 235.46 tok/s (peak `243.4`) | **1.22x faster**, `1,024/1,024` tokens EXACT |
-| **Live 8-agent `--demo` (`suffixes.json`, `-n 64`)** | **218.92 tok/s** (`36.54 ms/step`) | 182.58 tok/s (`43.82 ms/step`) | **1.20x faster**, `512/512` EXACT (`94` PTY frames) |
-| **`selfcheck` (`Gpu.open` + Metal shader compile)** | **26.82 ms** (`5.28 MB`) | 30.59 ms (`5.62 MB`) | **1.14x faster**, PASS |
-| **Parity & mutation controls** | **9/9 PASS** (`43/43` kernels, `192/192` greedy) | Reference | 1-token flip mutant **CAUGHT** |
+> [!CAUTION]
+> Run it on a trusted network: anyone who can reach port 18091 can use it.
 
-### Honest Trade-Off Note (Short-Prompt Warm TTFT)
+<img src="media/brand/header-scoreboard.png" alt="" width="100%">
 
-On a 2-token prompt (`generate -n 1 --ignore-eos` on `"Hello there"`, 5 alternating pairs):
-- `omega_blood` beats `blood_cpp` on **GPU prefill** (`211.0` vs `216.3 ms`) and **GPU decode** (`25.4` vs `28.9 ms`).
-- `blood_cpp`'s AOT CPU binary leads by `~105 ms` on one-time **CPU GGUF/tokenizer init** (`141.0` vs `246.3 ms`), giving total short-prompt warm TTFT of `380.9 ms` (`blood_cpp`) vs `479.4 ms` (`omega_blood`).
-- Host-only CPU subcommands: `info` `66.1` vs `33.6 ms`, `tokenize_3072` `153.8` vs `46.3 ms` (both byte-exact).
+## The scoreboard
 
----
+### DGX Spark GB10: Qwen 3.6 35B-A3B FP8
 
-## Frozen Digests and Binary Linkage Receipts
+<p align="center">
+  <img src="media/brand/scoreboard.png" alt="DGX Spark scoreboard, Omega, vLLM, SGLang. Cold start: 30.9, 385.1, 287.2 seconds. Wall energy per answer: 305, 425, 337 joules. 10-prompt batch: 17.9, 20.7, 16.9 seconds. GPU energy per answer: 111, 124, 100 joules. All gave 10 of 10 exact answers." width="100%">
+</p>
 
-- **Upstream `Heman10x-NGU/blood.cpp`:** commit `b725c792a00561ce2406c39f865bef27572a77e1` (`0` edits; all 22 file hashes locked in [UPSTREAM_SHA256.txt](UPSTREAM_SHA256.txt))
-- **Emitted `omega_blood` (`a64macos` Mach-O, self-signed, cross-OS identical Spark == M2):**
-  - Size: `330,432` bytes
-  - SHA-256: `62267f746e3a47a4a5b4a85faae059cc26faa99472dcc36723748225a68aeb93`
-  - `otool -L omega_blood`: `/usr/lib/libSystem.B.dylib` only (`1` dylib vs `4` on `blood_cpp`)
-  - `nm -u omega_blood`: `0` undefined symbols (`0` network symbols, vs `75` on `blood_cpp`)
+<details>
+<summary>The numbers as a table</summary>
 
-## High-Resolution Stills (`1920x1080`)
+| Median of 3 trials | Omega | vLLM | SGLang |
+| --- | ---: | ---: | ---: |
+| Cold start to first verified answer | **30.9 s** | 385.1 s | 287.2 s |
+| Wall energy per answer | **305 J** | 425 J | 337 J |
+| 10-prompt batch | 17.9 s | 20.7 s | 16.9 s |
+| GPU board energy per answer | 111 J | 124 J | 100 J |
+| Exact answers | 10/10 | 10/10 | 10/10 |
 
-[01 Hero](media/photos/01-hero-slam.jpg) | [02 Binary Size](media/photos/02-binary-size.jpg) | [03 Shared-Prefix Attn](media/photos/03-shared-prefix-attn.jpg) | [04 Cold Compile](media/photos/04-cold-compile-dials.jpg) | [05 16-Agent Race](media/photos/05-agents-16-race.jpg) | [06 Offline Seal](media/photos/06-zero-network.jpg) | [07 Live 8-Pane Demo](media/photos/07-live-8pane-demo.jpg) | [08 Finale](media/photos/08-finale-omega-blood.jpg)
+</details>
 
-## Repository Layout
+Measured 2026-12-22 with the Omega 1.4.0 server, exact FP8 weights, prompts of about 9,500 tokens, prefix caching off. Wall energy comes from UPS readings in 10 W steps, and the Omega and SGLang energy ranges overlap. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md)
 
-- [repro.sh](repro.sh): Strictly POSIX `/bin/sh` one-command reproducer & benchmark runner (works under `zsh` and `/bin/sh`)
-- [UPSTREAM_SHA256.txt](UPSTREAM_SHA256.txt) & [upstream_gguf/](upstream_gguf/): Frozen 22-file upstream checksums and `pkg/gguf` `v0.0.22` sources
-- [kernels/](kernels/): 6 optimized Apple Silicon Metal shaders embedded by Omega 2.1's pure-Omega Metal bridge
-- [seed/](seed/): Full plain-text Omega 2.1 compiler source chain (408 B ARM64 / 328 B x86-64 seed through `uni_blood.om` and `blood_metal_macos.om`)
-- [receipts/](receipts/): Complete physical Apple M2 raw JSON runs, TSV metrics, and `run.txt`
-- [render/](render/) & [media/](media/): Pure-Omega 1080p60 video renderer, 38s MP4, hero GIF, and 8 photographs
+### DGX Spark GB10: Qwen 4 35B-A3B
+
+| Omega, NVFP4 weights | Measured |
+| --- | ---: |
+| Decode, one request | **64.4 tok/s** |
+| Decode, 4 requests together | **65.3 tok/s** in total |
+| First token | 389 ms |
+| First token, cached prompt | **17 ms** |
+
+Measured 2026-12-22. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/tensorfold-omega-3way-v4-20261222/RECEIPT.md)
+
+### NVIDIA H200: Qwen 3.8 27B FP8
+
+| Same machine | Omega | vLLM | SGLang |
+| --- | ---: | ---: | ---: |
+| Decode, 256 tokens | **102.7 tok/s** | 102.1 tok/s | 101.8 tok/s |
+| Cold start | **12.8 s** | 258.9 s | 284.0 s |
+| What you ship | **25.4 MB** program | 10.0 GB container | 16.2 GB container |
+| First token, 30-token prompt | 298 ms | 33 ms | 57 ms |
+
+Measured 2026-12-16, with Omega as its native runner and vLLM and SGLang as servers. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md)
+
+### Live server on DGX Spark: Qwen 3.6, 4-bit mode
+
+| Request | Decode | Prompt time |
+| --- | ---: | ---: |
+| Short prose | 70.4 tok/s | 92 ms |
+| Short code | 70.2 tok/s | 92 ms |
+| 256 tokens in, 256 out | 69.1 tok/s | 189 ms |
+| 2K-token context | 65.7 tok/s | 1.29 s |
+
+Measured 2026-12-18. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/omc-h3fix-q36-tile-20261218/RECEIPT.md)
+
+<img src="media/brand/header-models.png" alt="" width="100%">
+
+## What it serves
+
+| Model | GPU | Program | Proven by |
+| --- | --- | --- | --- |
+| Qwen 3.6 35B-A3B | DGX Spark GB10 | `q36-serve` | [Live speed run](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/omc-h3fix-q36-tile-20261218/RECEIPT.md), [energy run](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md) |
+| Qwen 4 35B-A3B | DGX Spark GB10 | `qwen4-35b-nvrm` | [Speed run](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/tensorfold-omega-3way-v4-20261222/RECEIPT.md), [streaming HTTP run](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/qwen4-sse-20261218/RECEIPT.md) |
+| Qwen 3.8 27B | H200 | Hopper runner and server | [Head to head](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/do-h2h-h200-tile-sm90-20261216/RECEIPT.md), [resident serving](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/do-m9-h200-resident-128k/SUMMARY.md) |
+| Qwen 3.8 27B | H100 | Hopper runner | [51.3 tok/s decode, 2026-12-13](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/do-h2h-h100-vllm-sglang/SUMMARY.md) |
+
+<img src="media/brand/header-how.png" alt="" width="100%">
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Your app"] -->|"OpenAI API"| B["HTTP server<br/>and tokenizer"]
+  B --> C["GPU kernels<br/>written in Omega"]
+  C --> D["NVIDIA GPU"]
+  O(["omc<br/>Omega compiler"]) -.builds.-> B
+  O -.builds.-> C
+  classDef blood fill:#7a0410,stroke:#ff2a3d,stroke-width:3px,color:#ffffff
+  classDef dew fill:#a8ff00,stroke:#4f7d00,stroke-width:3px,color:#06080b
+  classDef omega fill:#2e9bff,stroke:#0b4f9c,stroke-width:3px,color:#06080b
+  class A blood
+  class D dew
+  class B,C,O omega
+  linkStyle default stroke:#e8081c,stroke-width:3px
+```
+
+- **One binary:** server, tokenizer and kernels compile together from [om/gpu/engine](https://github.com/drakestapleton/omega-mv/tree/main/om/gpu/engine).
+- **Many users:** the Qwen 4 server batches up to 8 requests on one GPU.
+- **Long prompts:** chunked tensor-core prefill, with a 128K context window.
+- **Expert prefetch:** the Arboris prefetcher learns which experts fire together while it serves.
+
+<img src="media/brand/header-more.png" alt="" width="100%">
+
+## More
+
+- [Apple Silicon study](docs/apple-silicon.md): unmodified `blood.cpp` compiled by Omega, with its video, stills and receipts.
+- [media/brand/](media/brand/): this page's art, drawn in Omega ([build.sh](media/brand/src/build.sh)).
+- [omega-mv](https://github.com/drakestapleton/omega-mv): the compiler, GPU runtimes and serving source.
+
+<img src="media/brand/header-license.png" alt="" width="100%">
 
 ## License and Attribution
 
-MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Upstream `blood.cpp` architecture and `.blood` sources by Hemant Kumar (`Heman10x-NGU/blood.cpp`), reproduced unmodified at `b725c792` strictly as the benchmark input.
+MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Model weights keep their own licenses (the Qwen 4 checkpoint above is Apache-2.0). Upstream `blood.cpp` architecture and `.blood` sources by Hemant Kumar (`Heman10x-NGU/blood.cpp`), reproduced unmodified at `b725c792` strictly as the benchmark input. CUDA and NVIDIA are trademarks of NVIDIA Corporation. CUDA.blood is an independent project by Drake Stapleton.
