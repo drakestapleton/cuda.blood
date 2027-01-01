@@ -2,7 +2,7 @@ note SPDX-License-Identifier: MIT
 note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 note Atlas at the direction of Drake Stapleton
 note Shared brand drawing: the charged night, blood drips, neon arcs and RGB output.
-note Palette: blood red #E8081C, neon green #A8FF00, Omega blue #2E9BFF, night #06080B.
+note Palette: drawn in red and green, written out as NVIDIA green #76B900. .blood stays red, Omega stays blue #2E9BFF.
 
 global kbits uchar 65536
 text kbits_path "seed/omc/uni/uni_blood.om"
@@ -208,6 +208,69 @@ end
 
 global outrow uchar 5760
 
+note Give the blood and the arcs NVIDIA green. Blue (Omega), white and grey pass through.
+fn recolor n ulong to void
+  i = ulong 0
+  while lt i n bound 1920
+    r = long get outrow i
+    g = long get outrow add i 1
+    b = long get outrow add i 2
+    if and gt r g gt r b
+      w = imin g b
+      k = sub r w
+      put outrow add i 0 uchar imin 255 add w div mul k 118 232
+      put outrow add i 1 uchar imin 255 add w div mul k 185 232
+      put outrow add i 2 uchar imin 255 add w div mul k 0 232
+    else
+      if and ge g r gt g b
+        w = imin r b
+        k = sub g w
+      put outrow add i 0 uchar imin 255 add w div mul k 118 255
+      put outrow add i 1 uchar imin 255 add w div mul k 185 255
+      put outrow add i 2 uchar imin 255 add w div mul k 0 255
+      end
+    end
+    i = add i 3
+  end
+end
+
+note Recolor the whole frame in place, so the ".blood" drawn afterwards stays red.
+fn tint wd long ht long to void
+  y = long 0
+  while lt y ht bound 1081
+    base = ulong mul y 5760
+    for i ulong 5760
+      put outrow i get fb add base i
+    end
+    recolor ulong 5760
+    for i ulong 5760
+      put fb add base i get outrow i
+    end
+    y = add y 1
+  end
+end
+
+note Write the frame as it stands.
+fn emit_plain wd long ht long to void
+  y = long 0
+  while lt y ht bound 1081
+    base = ulong mul y 5760
+    n = ulong mul wd 3
+    for i ulong n
+      put outrow i get fb add base i
+    end
+    off = ulong 0
+    while lt off n bound 100000
+      k = write 1 outrow off sub n off
+      if le k 0
+        ret
+      end
+      off = add off ulong k
+    end
+    y = add y 1
+  end
+end
+
 fn emit wd long ht long to void
   y = long 0
   while lt y ht bound 1081
@@ -216,6 +279,7 @@ fn emit wd long ht long to void
     for i ulong n
       put outrow i get fb add base i
     end
+    recolor n
     off = ulong 0
     while lt off n bound 100000
       k = write 1 outrow off sub n off

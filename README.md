@@ -126,13 +126,13 @@ flowchart LR
   C --> D["NVIDIA GPU"]
   O(["omc<br/>Omega compiler"]) -.builds.-> B
   O -.builds.-> C
-  classDef blood fill:#7a0410,stroke:#ff2a3d,stroke-width:3px,color:#ffffff
-  classDef dew fill:#a8ff00,stroke:#4f7d00,stroke-width:3px,color:#06080b
+  classDef blood fill:#3a5c00,stroke:#76b900,stroke-width:3px,color:#ffffff
+  classDef dew fill:#76b900,stroke:#4a7500,stroke-width:3px,color:#06080b
   classDef omega fill:#2e9bff,stroke:#0b4f9c,stroke-width:3px,color:#06080b
   class A blood
   class D dew
   class B,C,O omega
-  linkStyle default stroke:#e8081c,stroke-width:3px
+  linkStyle default stroke:#76b900,stroke-width:3px
 ```
 
 - **One binary:** server, tokenizer and kernels compile together from [om/gpu/engine](https://github.com/drakestapleton/omega-mv/tree/main/om/gpu/engine).

@@ -48,10 +48,10 @@ fn row y long val ulong top ulong who long sec bool best bool to void
     set_pen 46 155 255 255
   end
   if eq who 1
-    set_pen 232 8 28 255
+    set_pen 142 156 170 255
   end
   if eq who 2
-    set_pen 255 112 52 255
+    set_pen 102 114 128 255
   end
   pill y w
   set_pen 255 255 255 70
