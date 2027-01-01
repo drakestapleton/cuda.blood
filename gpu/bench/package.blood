@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT
+Package {
+    name: "grid"
+    entry: "grid.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    ffi: Ffi {}
+}

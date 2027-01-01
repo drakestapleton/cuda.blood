@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT
+// Timing driver. The build places it next to a copy of ../grid/kernels.blood.
+// To add a kernel, write one row function and one arm in `row`.
+namespace grid
+
+priv const BLOCK: u32 = 256
+
+priv fn number(at: u64) -> u64 needs { std.sys.Env } fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(std.os.args()[at])?
+}
+
+priv fn field(raw: [u8], start: u64, count: u64) -> Vec<f64> {
+    let values: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        values.push(std.f64.from_bits(std.bytes.load_u64_le(raw, 8 * (start + i))))
+    }
+    values
+}
+
+// Each row appends one nanosecond count per batch to `times`. When `keep` is set
+// it also downloads the result of the last step into `result`.
+priv fn heat_row(d: std.gpu.Device, x: [f64], n: u32, steps: u64, batches: u64,
+                 keep: bool, mut times: Vec<str>, mut result: Vec<u8>)
+    needs { std.sys.Clock } fails { std.gpu.Error } {
+    let src = d.upload<f64>(x)?
+    let dst = d.upload<f64>(x)?
+    let shape = std.gpu.Launch {
+        grid: (n - 1) / 16 + 1, grid_y: (n - 1) / 4 + 1, grid_z: (n - 1) / 2 + 1,
+        block: 16, block_y: 4, block_z: 2,
+    }
+    for _batch in 0..batches {
+        d.sync()?
+        let start = std.sys.Clock.now()
+        for _s in 0..steps {
+            heat_step.launch(src, dst, n, n, n, 0.1, shape)?
+            let t = src
+            src = dst
+            dst = t
+        }
+        d.sync()?
+        let ns = std.sys.Clock.now() - start
+        times.push("$ns")
+    }
+    if keep {
+        let values = d.download<f64>(src)?
+        for v in values { result.push_u64_le(v.to_bits()) }
+    }
+    d.free(src)?
+    d.free(dst)?
+}
+
+priv fn tree_launch(blocks: u32) -> std.gpu.Launch {
+    std.gpu.Launch { grid: blocks, block: BLOCK, smem: BLOCK * 8 }
+}
+
+// One step is a whole reduction: every pass down to a single device scalar.
+// kind 0 is reduce_sum, 1 reduce_max, 2 dot_product.
+priv fn reduce_row(d: std.gpu.Device, x: [f64], y: [f64], kind: u32, steps: u64,
+                   batches: u64, keep: bool, mut times: Vec<str>, mut result: Vec<u8>)
+    needs { std.sys.Clock } fails { std.gpu.Error } {
+    let xs = d.upload<f64>(x)?
+    let ys = d.upload<f64>(y)?
+    let n = x.len().to_u32()
+    let levels: Vec<std.gpu.Buf<f64>> = Vec.new()
+    let count = n
+    loop {
+        count = (count - 1) / BLOCK + 1
+        levels.push(d.alloc<f64>(count.to_u64())?)
+        if count == 1 { break }
+    }
+    let first = levels[0]
+    let last = levels[levels.len() - 1]
+    for _batch in 0..batches {
+        d.sync()?
+        let start = std.sys.Clock.now()
+        for _s in 0..steps {
+            let cfg = tree_launch(first.len.to_u32())
+            if kind == 0 {
+                reduce_sum.launch(xs, first, n, cfg)?
+            } else if kind == 1 {
+                reduce_max.launch(xs, first, n, cfg)?
+            } else {
+                dot_product.launch(xs, ys, first, n, cfg)?
+            }
+            for i in 1..levels.len() {
+                let from = levels[i - 1]
+                let into = levels[i]
+                let pass = tree_launch(into.len.to_u32())
+                if kind == 1 {
+                    reduce_max.launch(from, into, from.len.to_u32(), pass)?
+                } else {
+                    reduce_sum.launch(from, into, from.len.to_u32(), pass)?
+                }
+            }
+        }
+        d.sync()?
+        let ns = std.sys.Clock.now() - start
+        times.push("$ns")
+    }
+    if keep {
+        let values = d.download<f64>(last)?
+        for v in values { result.push_u64_le(v.to_bits()) }
+    }
+    for b in levels { d.free(b)? }
+    d.free(ys)?
+    d.free(xs)?
+}
+
+priv fn row(name: str, x: [f64], y: [f64], n: u32, steps: u64, batches: u64,
+            keep: bool, mut times: Vec<str>, mut result: Vec<u8>)
+    needs { std.sys.Clock } fails { std.gpu.Error } {
+    let d = std.gpu.open()?
+    defer { d.close() }
+    if name == "heat_step" {
+        heat_row(d, x, n, steps, batches, keep, mut times, mut result)?
+    } else if name == "reduce_sum" {
+        reduce_row(d, x, y, 0, steps, batches, keep, mut times, mut result)?
+    } else if name == "reduce_max" {
+        reduce_row(d, x, y, 1, steps, batches, keep, mut times, mut result)?
+    } else if name == "dot_product" {
+        reduce_row(d, x, y, 2, steps, batches, keep, mut times, mut result)?
+    } else {
+        fail std.gpu.Error.InvalidArg { reason: "unknown row" }
+    }
+}
+
+// bench ROW FIELD N STEPS BATCHES OUT|-
+// FIELD holds X then Y, N^3 little-endian doubles each. Prints "batch steps nanoseconds".
+pub fn main() fails { std.gpu.Error, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 6 {
+            fail std.gpu.Error.InvalidArg { reason: "usage: bench ROW FIELD N STEPS BATCHES OUT|-" }
+        }
+        let n = number(2)?
+        let steps = number(3)?
+        let batches = number(4)?
+        let count = n * n * n
+        let raw = std.sys.Fs.read(args[1])?
+        if n < 3 || raw.len() != 16 * count {
+            fail std.gpu.Error.InvalidArg { reason: "field length does not match N" }
+        }
+        let x = field(raw.view_of(), 0, count)
+        let y = field(raw.view_of(), count, count)
+        let times: Vec<str> = Vec.new()
+        let result: Vec<u8> = Vec.new()
+        let keep = args[5] != "-"
+        row(args[0], x.view_of(), y.view_of(), n.to_u32(), steps, batches, keep, mut times, mut result) catch { e => {
+            std.sys.Stdio.eprintln(e.message())
+            fail e
+        } }
+        for batch in 0..times.len() {
+            let ns = times[batch]
+            std.sys.Stdio.write_out("$batch $steps $ns\n")?
+        }
+        if keep { std.sys.Fs.write(args[5], result)? }
+    }
+}
