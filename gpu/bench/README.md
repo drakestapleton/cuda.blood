@@ -116,24 +116,39 @@ Run on the GB10 on 2027-01-01 (UTC), `XID_DELTA=0`. Each output file was compare
 
 As a control, the fused and the separate heat results do differ. On the Sod shock tube with 256 cells all seven Euler builds have the same density error to the printed digits, 2.29255e-3.
 
-### Time, one pass on a busy device
+### Time
 
-Started 2027-01-01T05:36 UTC at 256 cubed, 50 steps per batch for heat and 3 for Euler, 3 counted batches. `nvidia-smi` showed 84 percent utilization at the start, so these are not the speeds of an idle GB10. Three rounds of two passes were planned. The run stopped in the second pass, when other jobs starved one process past its time limit, and single steps took up to 13 seconds. Only the complete first pass is listed. **Treat it as provisional.**
+Started 2027-01-01T06:08 UTC at 256 cubed: 3 rounds of 2 passes of 3 counted batches, 50 steps per batch for heat and 3 for Euler. Each pass began only after five readings in a row below 15 percent GPU utilization. `XID_DELTA=0`. Seven process starts were repeated: the Blood programs of that repository report a failed start without naming the cause, and device memory was short at times.
 
-| Build | Heat, ms per step | Euler, smooth flow | Euler, pressure ball |
+Median ms per step of 18 samples, with the range in parentheses:
+
+| Build | Heat | Euler, smooth flow | Euler, pressure ball |
 |---|---:|---:|---:|
-| Blood, separate | 2.031 | 571.6 | 416.1 |
-| CUDA, separate | 2.063 | 326.8 | 431.4 |
-| Blood, fused | 1.926 | 564.3 | 367.7 |
-| CUDA, fused | 2.072 | 296.7 | 368.3 |
-| Blood, limiter branch forced | | 345.4 | 379.4 |
-| Blood, limiter guarded | | 560.6 | 368.5 |
-| Blood, contract flag only | | 506.8 | 313.1 |
+| Blood, separate | 1.223 (1.172 to 1.288) | 363.2 (354.4 to 369.1) | 367.6 (267.5 to 414.9) |
+| CUDA, separate | 1.258 (1.166 to 1.475) | 221.4 (215.9 to 222.9) | 423.4 (281.6 to 463.2) |
+| Blood, fused | 1.218 (1.164 to 1.406) | 335.2 (328.5 to 343.0) | 341.3 (238.6 to 400.6) |
+| CUDA, fused | 1.224 (1.183 to 1.346) | 191.4 (187.9 to 197.7) | 259.8 (253.4 to 394.9) |
+| Blood, limiter branch forced | | 222.7 (217.5 to 230.1) | 288.2 (278.5 to 447.9) |
+| Blood, limiter guarded | | 372.7 (364.5 to 527.8) | 281.8 (275.5 to 430.4) |
+| Blood, contract flag only | | 327.7 (327.4 to 501.1) | 240.9 (234.6 to 386.6) |
 
-* Heat and the pressure ball: no difference shown between Blood and CUDA with the same arithmetic.
-* Smooth flow: Blood took 1.75 times as long as CUDA. With the limiter branch forced the ratio is 1.06, which is inside the spread. That points to the lost branch described below. jjjrmy saw a gap in the same direction on the H100.
+| Blood / CUDA, same arithmetic | Ratio of medians | Median of paired ratios (range) | Pairs with Blood faster | Verdict |
+|---|---:|---:|---:|---|
+| Heat, separate | 0.971 | 0.996 (0.863 to 1.029) | 4 of 6 | **No difference shown** |
+| Heat, fused | 0.995 | 0.991 (0.920 to 1.003) | 4 of 6 | **No difference shown** |
+| Smooth flow, separate | 1.640 | 1.654 (1.637 to 1.659) | 0 of 6 | **Blood slower** |
+| Smooth flow, fused | 1.751 | 1.746 (1.729 to 1.768) | 0 of 6 | **Blood slower** |
+| Smooth flow, Blood with the branch forced, separate | 1.005 | 1.007 (1.001 to 1.029) | 0 of 6 | **No difference shown** |
+| Pressure ball, separate | 0.868 | 0.949 (0.793 to 0.997) | 6 of 6 | **Inconclusive** |
+| Pressure ball, fused | 1.313 | 0.959 (0.935 to 1.541) | 4 of 6 | **Inconclusive** |
 
-SHA-256 of the samples of that pass: `d27be0426950dabeeaf2f1898580bd934c18452870e915e027219361cb5ff905`.
+* **Smooth flow is a real gap, and the lost limiter branch accounts for it.** With the branch forced, the same Blood program takes the same time as CUDA.
+* The pressure ball times of every build changed by up to about 1.7 times between passes, so its medians do not compare. Within each pass the separate Blood build was the faster one.
+* These ratios are for the GB10. On an H100, jjjrmy measured Blood slower in both flows, and a gap that remained with the branch forced.
+
+An earlier run at 05:36 UTC the same day, with the device 84 percent busy, was stopped in its second pass. Its one complete pass gave the same picture: 1.75 for smooth flow and 1.06 with the branch forced.
+
+SHA-256 of `samples.txt`: `348e7ce86eac36ac51013d9468915b66f96ae055d349b224ad24f28c3e095b4b`. Of the complete pass of the earlier run: `d27be0426950dabeeaf2f1898580bd934c18452870e915e027219361cb5ff905`.
 
 ### Compiled code of these programs
 
