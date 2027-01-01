@@ -1,0 +1,281 @@
+note SPDX-License-Identifier: MIT
+note Inputs and CPU answers for the benchmark rows, independent of both GPU sides.
+note   gen field N           X then Y, N cubed little-endian doubles each
+note   gen heat N STEPS      the heat_step result after STEPS steps from X
+note   gen reduce N          sum, maximum and dot product in the GPU tree order
+note   gen near A B          status 0 when every double agrees within 1e-12, relative
+om2
+global cur uchar *
+global nxt uchar *
+global other uchar *
+global partial f64 *
+global arg uchar 4096
+global sink uchar 8
+
+fn sample i ulong to f64
+  v = rem add mul i i mul 19 i 257
+  ret div sub f64 v 128.0f64 37.0f64
+end
+
+fn second i ulong to f64
+  ret div sub f64 rem mul i 23 101 50.0f64 13.0f64
+end
+
+fn number index ulong to ulong
+  n = argread index arg 0 20
+  if or lt n 1 gt n 18
+    exit 64
+  end
+  v = ulong 0
+  for i ulong ulong n bound 1000000000
+    c = ulong get arg i
+    if or lt c 48 gt c 57
+      exit 64
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+note Every write is checked and repeated until the whole range is out.
+fn emit total ulong to int
+  done = ulong 0
+  while lt done total bound 1000000
+    left = sub total done
+    n = write 1 cur done left
+    if le n 0
+      ret 6
+    end
+    done = add done ulong n
+  end
+  ret 0
+end
+
+fn makeField count ulong to int
+  bytes = mul count 8
+  rc = enlarge cur mul bytes 2
+  if lt rc 0
+    ret 2
+  end
+  for i ulong count bound 1000000000
+    off = mul i 8
+    put ulong cur off bitcast ulong sample i
+    put ulong cur add bytes off bitcast ulong second i
+  end
+  ret emit mul bytes 2
+end
+
+note One step from cur into nxt. Only interior cells change.
+fn step n ulong to void
+  plane = mul n n
+  hi = sub n 1
+  for z ulong hi bound 1000000000
+    if gt z 0
+      for y ulong hi bound 1000000000
+        if gt y 0
+          for x ulong hi bound 1000000000
+            if gt x 0
+              i = add mul add mul z n y n x
+              o = mul i 8
+              across = add bitcast f64 get ulong cur sub o 8 bitcast f64 get ulong cur add o 8
+              back = mul sub i n 8
+              front = mul add i n 8
+              down = add bitcast f64 get ulong cur back bitcast f64 get ulong cur front
+              back = mul sub i plane 8
+              front = mul add i plane 8
+              deep = add bitcast f64 get ulong cur back bitcast f64 get ulong cur front
+              center = bitcast f64 get ulong cur o
+              sum = add add across down deep
+              value = add center mul 0.1f64 sub sum mul 6.0f64 center
+              put ulong nxt o bitcast ulong value
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+fn copyBack count ulong to void
+  for i ulong count bound 1000000000
+    o = mul i 8
+    put ulong cur o get ulong nxt o
+  end
+end
+
+fn makeHeat n ulong steps ulong to int
+  count = mul mul n n n
+  bytes = mul count 8
+  rc = enlarge cur bytes
+  if lt rc 0
+    ret 2
+  end
+  rc = enlarge nxt bytes
+  if lt rc 0
+    ret 2
+  end
+  for i ulong count bound 1000000000
+    o = mul i 8
+    put ulong cur o bitcast ulong sample i
+    put ulong nxt o bitcast ulong sample i
+  end
+  for s ulong steps bound 1000000000
+    step n
+    copyBack count
+  end
+  ret emit bytes
+end
+
+note Collapse one block of 256 in place, halving the stride each time.
+fn foldBlock base ulong count ulong maximum bool to f64
+  stride = ulong 128
+  for stage ulong 8 bound 1000000000
+    for lane ulong stride bound 1000000000
+      left = add base lane
+      right = add left stride
+      if lt right count
+        a = get partial left
+        b = get partial right
+        if maximum
+          if or gt b a ne b b
+            put partial left b
+          end
+        else
+          put partial left add a b
+        end
+      end
+    end
+    stride = div stride 2
+  end
+  ret get partial base
+end
+
+fn reduceField count ulong maximum bool dot bool to f64
+  for i ulong count bound 1000000000
+    v = sample i
+    if dot
+      v = mul v second i
+    end
+    put partial i v
+  end
+  active = count
+  while gt active 1 bound 8
+    blocks = div add active 255 256
+    for j ulong blocks bound 1000000000
+      value = foldBlock mul j 256 active maximum
+      put partial j value
+    end
+    active = blocks
+  end
+  ret get partial 0
+end
+
+fn makeReduce n ulong to int
+  count = mul mul n n n
+  rc = enlarge partial count
+  if lt rc 0
+    ret 2
+  end
+  rc = enlarge cur 24
+  if lt rc 0
+    ret 2
+  end
+  put ulong cur 0 bitcast ulong reduceField count false false
+  put ulong cur 8 bitcast ulong reduceField count true false
+  put ulong cur 16 bitcast ulong reduceField count false true
+  ret emit 24
+end
+
+note Read a whole file into cur or other and give its length.
+fn load index ulong second_file bool to ulong
+  n = argread index arg 0 4096
+  if le n 0
+    exit 64
+  end
+  fd = int fopen arg 0 ulong n 0 0
+  if lt fd 0
+    exit 7
+  end
+  size = fseek fd 0 2
+  if le size 0
+    exit 7
+  end
+  z = fseek fd 0 0
+  total = ulong size
+  if second_file
+    rc = enlarge other total
+    if lt rc 0
+      exit 2
+    end
+  else
+    rc = enlarge cur total
+    if lt rc 0
+      exit 2
+    end
+  end
+  done = ulong 0
+  while lt done total bound 1000000
+    left = sub total done
+    got = long 0
+    if second_file
+      got = read fd other done left
+    else
+      got = read fd cur done left
+    end
+    if le got 0
+      exit 7
+    end
+    done = add done ulong got
+  end
+  z = long fclose fd
+  ret total
+end
+
+fn near to int
+  la = load 2 false
+  lb = load 3 true
+  if or ne la lb ne rem la 8 0
+    ret 1
+  end
+  for i ulong div la 8 bound 1000000000
+    o = mul i 8
+    a = bitcast f64 get ulong cur o
+    b = bitcast f64 get ulong other o
+    size = fmax 1.0f64 fabs a
+    if not le fabs sub a b mul 1.0e-12f64 size
+      ret 1
+    end
+  end
+  ret 0
+end
+
+fn main to int
+  if lt argcnt 3
+    ret 64
+  end
+  m = argread 1 arg 0 8
+  if le m 0
+    ret 64
+  end
+  mode = get arg 0
+  if eq mode 102
+    ret makeField cube number 2
+  end
+  if eq mode 104
+    ret makeHeat number 2 number 3
+  end
+  if eq mode 114
+    ret makeReduce number 2
+  end
+  if eq mode 110
+    ret near
+  end
+  ret 64
+end
+
+fn cube n ulong to ulong
+  if or lt n 3 gt n 512
+    exit 64
+  end
+  ret mul mul n n n
+end

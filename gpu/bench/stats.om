@@ -1,0 +1,544 @@
+note SPDX-License-Identifier: MIT
+note Statistics of raw benchmark samples. Reads the sample file on stdin.
+note   plan ROW SIDE ROUNDS PASSES BATCHES
+note   ratio ROW SIDEA SIDEB
+note   s ROW SIDE ROUND PASS BATCH LAUNCHES NANOSECONDS
+note   # comment
+note Batch 0 of every process is warm-up and is not counted. Every planned batch
+note from 1 to BATCHES must be present exactly once, with positive values.
+note Status: 2 malformed line, 3 missing sample, 4 nonpositive, 5 unknown or repeated.
+om2
+global raw uchar *
+global pos ulong 1
+global size ulong 1
+global tokAt ulong 1
+global tokLen ulong 1
+global plans ulong 1
+global rowAt ulong 64
+global rowLen ulong 64
+global sideAt ulong 64
+global sideLen ulong 64
+global rounds ulong 64
+global passes ulong 64
+global batches ulong 64
+global base ulong 64
+global ratios ulong 1
+global ratA ulong 64
+global ratB ulong 64
+global slots ulong 1
+global vals ulong *
+global tmp ulong *
+global msg uchar 128
+global fill ulong 1
+
+text tPlan "plan"
+text tRatio "ratio"
+text tSample "s"
+text head "row side samples median_ms min_ms max_ms round_medians_ms\n"
+text sep " "
+text nl "\n"
+text sRatio "ratio "
+text sSlash " / "
+text sMed " medians="
+text sPaired " paired_median="
+text sRange " paired_min="
+text sHigh " paired_max="
+text sLess " pairs_first_lower="
+text sOf " of "
+text sDiff " difference_ms="
+text sSpread " spread_ms="
+text sInc " verdict=inconclusive\n"
+text sFast " verdict=first_faster\n"
+text sSlow " verdict=first_slower\n"
+text eBad "stats: malformed line\n"
+text eMissing "stats: missing sample\n"
+text eValue "stats: nonpositive sample\n"
+text eExtra "stats: unknown or repeated sample\n"
+
+fn die code int to void
+  if eq code 2
+    k = write 2 eBad 0 len eBad
+  end
+  if eq code 3
+    k = write 2 eMissing 0 len eMissing
+  end
+  if eq code 4
+    k = write 2 eValue 0 len eValue
+  end
+  if eq code 5
+    k = write 2 eExtra 0 len eExtra
+  end
+  exit code
+end
+
+note Next blank-separated word on the current line. False at the end of the line.
+fn token to bool
+  p = get pos 0
+  n = get size 0
+  while and lt p n eq ulong get raw rem p len raw 32 bound 1000000
+    p = add p 1
+  end
+  put tokAt 0 p
+  going = lt p n
+  while going bound 1000000
+    c = ulong get raw p
+    if or eq c 32 eq c 10
+      going = false
+    else
+      p = add p 1
+      going = lt p n
+    end
+  end
+  put pos 0 p
+  put tokLen 0 sub p get tokAt 0
+  ret gt get tokLen 0 0
+end
+
+fn word to void
+  if not token
+    die 2
+  end
+end
+
+fn lineEnd to void
+  if token
+    die 2
+  end
+  put pos 0 add get pos 0 1
+end
+
+fn skipLine to void
+  p = get pos 0
+  n = get size 0
+  going = lt p n
+  while going bound 1000000
+    if eq ulong get raw p 10
+      going = false
+    else
+      p = add p 1
+      going = lt p n
+    end
+  end
+  put pos 0 add p 1
+end
+
+note A minus sign is read as a nonpositive value, not as a broken line.
+fn number to ulong
+  word
+  a = get tokAt 0
+  n = get tokLen 0
+  if eq ulong get raw a 45
+    die 4
+  end
+  if gt n 18
+    die 2
+  end
+  v = ulong 0
+  for i ulong n bound 1000000000
+    c = ulong get raw add a i
+    if or lt c 48 gt c 57
+      die 2
+    end
+    v = add mul v 10 sub c 48
+  end
+  ret v
+end
+
+fn same a ulong an ulong b ulong bn ulong to bool
+  eqv = eq an bn
+  if eqv
+    for i ulong an bound 1000000000
+      if ne get raw add a i get raw add b i
+        eqv = false
+      end
+    end
+  end
+  ret eqv
+end
+
+fn isPlan to bool
+  a = get tokAt 0
+  ok = eq get tokLen 0 len tPlan
+  if ok
+    for i ulong len tPlan bound 1000000000
+      if ne get raw add a i get tPlan i
+        ok = false
+      end
+    end
+  end
+  ret ok
+end
+
+fn isRatio to bool
+  a = get tokAt 0
+  ok = eq get tokLen 0 len tRatio
+  if ok
+    for i ulong len tRatio bound 1000000000
+      if ne get raw add a i get tRatio i
+        ok = false
+      end
+    end
+  end
+  ret ok
+end
+
+fn isSample to bool
+  ok = eq get tokLen 0 1
+  if ok
+    ok = eq get raw get tokAt 0 get tSample 0
+  end
+  ret ok
+end
+
+fn findPlan a ulong an ulong b ulong bn ulong to ulong
+  found = ulong 64
+  for i ulong get plans 0 bound 1000000000
+    if same a an get rowAt i get rowLen i
+      if same b bn get sideAt i get sideLen i
+        found = i
+      end
+    end
+  end
+  if eq found 64
+    die 5
+  end
+  ret found
+end
+
+fn readPlan to void
+  i = get plans 0
+  if ge i 64
+    die 2
+  end
+  word
+  put rowAt i get tokAt 0
+  put rowLen i get tokLen 0
+  word
+  put sideAt i get tokAt 0
+  put sideLen i get tokLen 0
+  put rounds i number
+  put passes i number
+  put batches i number
+  lineEnd
+  if or eq get rounds i 0 or eq get passes i 0 eq get batches i 0
+    die 4
+  end
+  if or gt get rounds i 64 or gt get passes i 64 gt get batches i 1000
+    die 2
+  end
+  put base i get slots 0
+  total = add get slots 0 mul mul get rounds i get passes i get batches i
+  put slots 0 total
+  rc = enlarge vals total
+  if lt rc 0
+    die 2
+  end
+  put plans 0 add i 1
+end
+
+fn readRatio to void
+  i = get ratios 0
+  if ge i 64
+    die 2
+  end
+  word
+  ra = get tokAt 0
+  rn = get tokLen 0
+  word
+  put ratA i findPlan ra rn get tokAt 0 get tokLen 0
+  word
+  put ratB i findPlan ra rn get tokAt 0 get tokLen 0
+  lineEnd
+  put ratios 0 add i 1
+end
+
+fn readSample to void
+  word
+  a = get tokAt 0
+  an = get tokLen 0
+  word
+  i = findPlan a an get tokAt 0 get tokLen 0
+  r = number
+  p = number
+  b = number
+  steps = number
+  ns = number
+  lineEnd
+  if or eq steps 0 eq ns 0
+    die 4
+  end
+  if or eq r 0 or gt r get rounds i or eq p 0 or gt p get passes i gt b get batches i
+    die 5
+  end
+  if gt b 0
+    v = div ns steps
+    if eq v 0
+      die 4
+    end
+    at_ = add get base i add mul add mul sub r 1 get passes i sub p 1 get batches i sub b 1
+    if ne get vals at_ 0
+      die 5
+    end
+    put vals at_ v
+  end
+end
+
+fn readAll to void
+  total = ulong 0
+  going = true
+  while going bound 1000000
+    rc = enlarge raw add total 65536
+    if lt rc 0
+      die 2
+    end
+    k = read 0 raw total 65536
+    if lt k 0
+      die 2
+    end
+    total = add total ulong k
+    going = gt k 0
+  end
+  put size 0 total
+  while lt get pos 0 get size 0 bound 1000000
+    if token
+      if eq ulong get raw get tokAt 0 35
+        skipLine
+      else
+        if isPlan
+          readPlan
+        else
+          if isRatio
+            readRatio
+          else
+            if isSample
+              readSample
+            else
+              die 2
+            end
+          end
+        end
+      end
+    else
+      put pos 0 add get pos 0 1
+    end
+  end
+  if eq get plans 0 0
+    die 3
+  end
+  for j ulong get slots 0 bound 1000000000
+    if eq get vals j 0
+      die 3
+    end
+  end
+end
+
+note Sort the first n entries of tmp and give their median.
+fn median n ulong to ulong
+  for i ulong n bound 1000000000
+    v = get tmp i
+    j = i
+    going = gt j 0
+    while going bound 1000000
+      prev = get tmp sub j 1
+      if gt prev v
+        put tmp j prev
+        j = sub j 1
+        going = gt j 0
+      else
+        going = false
+      end
+    end
+    put tmp j v
+  end
+  hi = get tmp div n 2
+  lo = hi
+  if eq rem n 2 0
+    lo = get tmp sub div n 2 1
+  end
+  ret div add lo hi 2
+end
+
+fn copyRange from ulong n ulong to void
+  rc = enlarge tmp n
+  if lt rc 0
+    die 2
+  end
+  for i ulong n bound 1000000000
+    put tmp i get vals add from i
+  end
+end
+
+fn countOf i ulong to ulong
+  ret mul mul get rounds i get passes i get batches i
+end
+
+note Median of one process: plan i, zero-based round r and pass p.
+fn processMedian i ulong r ulong p ulong to ulong
+  n = get batches i
+  copyRange add get base i mul add mul r get passes i p n n
+  ret median n
+end
+
+fn digits v ulong width ulong to void
+  n = ulong 0
+  x = v
+  going = true
+  while going bound 30
+    put msg sub 127 n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+    going = or gt x 0 lt n width
+  end
+  k = write 1 msg sub 128 n n
+end
+
+note Nanoseconds printed as milliseconds with three decimals.
+fn millis ns ulong to void
+  digits div ns 1000000 1
+  put msg 0 46
+  k = write 1 msg 0 1
+  digits rem div ns 1000 1000 3
+end
+
+fn thousandths v ulong to void
+  digits div v 1000 1
+  put msg 0 46
+  k = write 1 msg 0 1
+  digits rem v 1000 3
+end
+
+fn echo a ulong n ulong to void
+  for i ulong n bound 1000000000
+    put msg 0 get raw add a i
+    k = write 1 msg 0 1
+  end
+end
+
+fn space to void
+  k = write 1 sep 0 len sep
+end
+
+fn allMedian i ulong to ulong
+  n = countOf i
+  copyRange get base i n
+  ret median n
+end
+
+fn printPlan i ulong to void
+  echo get rowAt i get rowLen i
+  space
+  echo get sideAt i get sideLen i
+  space
+  n = countOf i
+  digits n 1
+  space
+  m = allMedian i
+  millis m
+  space
+  millis get tmp 0
+  space
+  millis get tmp sub n 1
+  space
+  per = mul get passes i get batches i
+  for r ulong get rounds i bound 1000000000
+    if gt r 0
+      k = write 1 sSlash 1 1
+    end
+    copyRange add get base i mul r per per
+    millis median per
+  end
+  k = write 1 nl 0 len nl
+end
+
+fn spreadOf i ulong to ulong
+  n = countOf i
+  copyRange get base i n
+  z = median n
+  ret sub get tmp sub n 1 get tmp 0
+end
+
+note Ratios of process medians that ran next to each other in one pass.
+fn printRatio j ulong to void
+  a = get ratA j
+  b = get ratB j
+  if or ne get rounds a get rounds b ne get passes a get passes b
+    die 3
+  end
+  pairs = mul get rounds a get passes a
+  global_ = new ulong 4096 0
+  lower = ulong 0
+  for r ulong get rounds a bound 1000000000
+    for p ulong get passes a bound 1000000000
+      x = processMedian a r p
+      y = processMedian b r p
+      put global_ add mul r get passes a p div mul x 1000 y
+      if lt x y
+        lower = add lower 1
+      end
+    end
+  end
+  rc = enlarge tmp pairs
+  if lt rc 0
+    die 2
+  end
+  for i ulong pairs bound 1000000000
+    put tmp i get global_ i
+  end
+  pm = median pairs
+  pmin = get tmp 0
+  pmax = get tmp sub pairs 1
+  k = write 1 sRatio 0 len sRatio
+  echo get rowAt a get rowLen a
+  space
+  echo get sideAt a get sideLen a
+  k = write 1 sSlash 0 len sSlash
+  echo get sideAt b get sideLen b
+  ma = allMedian a
+  mb = allMedian b
+  k = write 1 sMed 0 len sMed
+  thousandths div mul ma 1000 mb
+  k = write 1 sPaired 0 len sPaired
+  thousandths pm
+  k = write 1 sRange 0 len sRange
+  thousandths pmin
+  k = write 1 sHigh 0 len sHigh
+  thousandths pmax
+  k = write 1 sLess 0 len sLess
+  digits lower 1
+  k = write 1 sOf 0 len sOf
+  digits pairs 1
+  diff = sub ma mb
+  if lt ma mb
+    diff = sub mb ma
+  end
+  spread = spreadOf a
+  sb = spreadOf b
+  if gt sb spread
+    spread = sb
+  end
+  k = write 1 sDiff 0 len sDiff
+  millis diff
+  k = write 1 sSpread 0 len sSpread
+  millis spread
+  if gt spread diff
+    k = write 1 sInc 0 len sInc
+  else
+    if lt ma mb
+      k = write 1 sFast 0 len sFast
+    else
+      k = write 1 sSlow 0 len sSlow
+    end
+  end
+end
+
+fn main to int
+  readAll
+  k = write 1 head 0 len head
+  for i ulong get plans 0 bound 1000000000
+    printPlan i
+  end
+  for j ulong get ratios 0 bound 1000000000
+    printRatio j
+  end
+  ret 0
+end
