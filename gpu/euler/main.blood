@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MIT
+// Command line, initial states, time loop and output file. See README.md.
+namespace euler
+
+priv const USAGE: str = "usage: euler SCENARIO NX NY NZ DT STEPS OUTPUT, SCENARIO one of sod-x sod-y sod-z smooth ball uniform"
+priv const BLOCK: u32 = 256
+
+priv struct Config {
+    scenario: u32,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    cells: u32,
+    dt: f64,
+    lambda: f64,
+    steps: u64,
+    output: str,
+}
+
+priv fn refuse(reason: str) fails { std.gpu.Error } {
+    fail std.gpu.Error.InvalidArg { reason: reason.clone() }
+}
+
+priv fn scenario_id(name: str) -> u32 {
+    if name == "sod-x" { return 0 }
+    if name == "sod-y" { return 1 }
+    if name == "sod-z" { return 2 }
+    if name == "smooth" { return 3 }
+    if name == "ball" { return 4 }
+    if name == "uniform" { return 5 }
+    6
+}
+
+// A grid dimension: a positive u32. Zero reports anything else.
+priv fn dimension(text: str) -> u32 {
+    std.num.parse_u32(text) ?? 0
+}
+
+priv fn parse(args: [str]) -> Config fails { std.gpu.Error } {
+    if args.len() != 7 { refuse(USAGE)? }
+    let scenario = scenario_id(args[0])
+    if scenario > 5 { refuse("unknown scenario '${args[0]}'; $USAGE")? }
+    let nx = dimension(args[1])
+    let ny = dimension(args[2])
+    let nz = dimension(args[3])
+    if nx == 0 || ny == 0 || nz == 0 {
+        refuse("NX, NY and NZ must be whole numbers from 1 to 4294967295")?
+    }
+    // Cells are numbered by the 32-bit thread index of a one-dimensional
+    // launch in blocks of 256, so the last block must still fit in u32.
+    let most: u64 = 4294967040
+    let plane = nx.to_u64() * ny.to_u64()
+    if plane > most || nz.to_u64() > most / plane {
+        refuse("grid has more than 4294967040 cells, the limit of the 32-bit thread index")?
+    }
+    let cells = (plane * nz.to_u64()).to_u32()
+    let dt = std.num.parse_f64(args[4]) ?? 0.0
+    if !(dt > 0.0 && std.f64.is_finite(dt)) { refuse("DT must be a finite number above zero")? }
+    let widest = if nx > ny { nx } else { ny }
+    let longest = if widest > nz { widest } else { nz }
+    // The cell width is 1 / longest, so lambda = dt / width.
+    let lambda = dt * longest.to_f64()
+    if !std.f64.is_finite(lambda) { refuse("DT is too large for this grid")? }
+    let steps = std.num.parse_u64(args[5]) ?? std.u64.MAX
+    if steps >= std.u64.MAX / 2 { refuse("STEPS must be a whole number, zero or more")? }
+    if args[6].len() == 0 { refuse("OUTPUT must name a file")? }
+    Config { scenario, nx, ny, nz, cells, dt, lambda, steps, output: args[6].clone() }
+}
+
+// The same sum as sum3 in kernels.blood.
+priv fn host_sum3(a: f64, b: f64, c: f64) -> f64 {
+    let low = if a < b { a } else { b }
+    let high = if a < b { b } else { a }
+    let first = if c < low { c } else { low }
+    let last = if c < high { high } else { c }
+    let middle = if c < low { low } else if c < high { c } else { high }
+    0.5 * (((first + middle) + last) + ((last + middle) + first))
+}
+
+// Cell centre measured from the middle of the grid, in units of the domain
+// length along the longest axis.
+priv fn offset(i: u64, count: u64, longest: f64) -> f64 {
+    ((2 * i + 1).to_f64() - count.to_f64()) / (2.0 * longest)
+}
+
+// Conserved fields in structure-of-arrays order, x fastest.
+priv fn initial(cfg: Config) -> Vec<f64> {
+    let nx = cfg.nx.to_u64()
+    let ny = cfg.ny.to_u64()
+    let nz = cfg.nz.to_u64()
+    let n = cfg.cells.to_u64()
+    let widest = if cfg.nx > cfg.ny { cfg.nx } else { cfg.ny }
+    let longest = (if widest > cfg.nz { widest } else { cfg.nz }).to_f64()
+    let fields: Vec<f64> = Vec.filled(5 * n, 0.0)
+    for i in 0..n {
+        let x = i % nx
+        let y = (i / nx) % ny
+        let z = i / (nx * ny)
+        let dx = offset(x, nx, longest)
+        let dy = offset(y, ny, longest)
+        let dz = offset(z, nz, longest)
+        let radius2 = host_sum3(dx * dx, dy * dy, dz * dz)
+        let r: f64 = 1.0
+        let u: f64 = 0.0
+        let v: f64 = 0.0
+        let w: f64 = 0.0
+        let p: f64 = 1.0
+        if cfg.scenario <= 2 {
+            let left = if cfg.scenario == 0 { 2 * x + 1 < nx }
+                else if cfg.scenario == 1 { 2 * y + 1 < ny }
+                else { 2 * z + 1 < nz }
+            if !left {
+                r = 0.125
+                p = 0.1
+            }
+        } else if cfg.scenario == 3 {
+            // A density bump (1 - s)^3 of radius 0.3 carried by a uniform flow.
+            let s = radius2 / 0.09
+            if s < 1.0 {
+                let t = 1.0 - s
+                r = 1.0 + 0.5 * (t * t * t)
+            }
+            u = 0.5
+            v = 0.25
+            w = -0.125
+        } else if cfg.scenario == 4 {
+            if !(radius2 < 0.04) {
+                r = 0.125
+                p = 0.1
+            }
+        } else {
+            u = 0.5
+            v = -0.25
+            w = 0.125
+        }
+        fields[i] = r
+        fields[n + i] = r * u
+        fields[2 * n + i] = r * v
+        fields[3 * n + i] = r * w
+        fields[4 * n + i] = p / 0.4 + 0.5 * (r * host_sum3(u * u, v * v, w * w))
+    }
+    fields
+}
+
+// Name the first cell whose density or pressure is not finite and positive.
+priv fn report(cfg: Config, fields: [f64], when: str)
+    fails { std.gpu.Error } {
+    let n = cfg.cells.to_u64()
+    let nx = cfg.nx.to_u64()
+    let ny = cfg.ny.to_u64()
+    for i in 0..n {
+        let r = fields[i]
+        let mx = fields[n + i]
+        let my = fields[2 * n + i]
+        let mz = fields[3 * n + i]
+        let e = fields[4 * n + i]
+        let p = 0.4 * (e - 0.5 * host_sum3(mx * (mx / r), my * (my / r), mz * (mz / r)))
+        if !(r > 0.0 && std.f64.is_finite(r) && p > 0.0 && std.f64.is_finite(p)) {
+            refuse("nonphysical state $when at cell x=${i % nx} y=${(i / nx) % ny} z=${i / (nx * ny)} index $i: density $r pressure $p")?
+        }
+    }
+    refuse("nonphysical state $when: the GPU flagged a cell that the host scan cannot find")?
+}
+
+// A launch tag names the state it checked: 2 * s + 1 is the state after s steps
+// and 2 * s + 2 is the first-stage state of step s + 1.
+priv fn check(d: std.gpu.Device, cfg: Config, u: std.gpu.Buf<f64>,
+              u1: std.gpu.Buf<f64>, bad: std.gpu.Buf<u64>)
+    fails { std.gpu.Error } {
+    d.sync()?
+    let flag = d.download<u64>(bad)?
+    let tag = flag[0]
+    if tag == 0 { return }
+    let done = (tag - 1) / 2
+    if tag % 2 == 1 {
+        let fields = d.download<f64>(u)?
+        report(cfg, fields.view_of(), "after $done steps")?
+    } else {
+        let fields = d.download<f64>(u1)?
+        report(cfg, fields.view_of(), "in stage 1 of step ${done + 1}")?
+    }
+}
+
+// All three state buffers stay on the device and are reused by every step.
+priv fn solve(d: std.gpu.Device, cfg: Config) -> Vec<f64>
+    needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let count = 5 * cfg.cells.to_u64()
+    let u = {
+        let start = initial(cfg)
+        d.upload<f64>(start.view_of())?
+    }
+    let u1 = d.alloc<f64>(count)?
+    let w = d.alloc<f64>(count)?
+    let clear: Vec<u64> = Vec.filled(1, 0u64)
+    let bad = d.upload<u64>(clear.view_of())?
+    std.sys.Stdio.eprintln("device=${d.name()} arch=${d.arch()} grid=${cfg.nx}x${cfg.ny}x${cfg.nz} steps=${cfg.steps} device_bytes=${3 * 8 * count + 8}")
+
+    let line = std.gpu.Launch { grid: (cfg.cells - 1) / BLOCK + 1, block: BLOCK }
+    for step in 0..cfg.steps {
+        primitives.launch(u, w, bad, cfg.cells, 2 * step + 1, line)?
+        stage_first.launch(u, w, u1, bad, cfg.nx, cfg.ny, cfg.nz, cfg.lambda, line)?
+        primitives.launch(u1, w, bad, cfg.cells, 2 * step + 2, line)?
+        stage_second.launch(u1, w, u, bad, cfg.nx, cfg.ny, cfg.nz, cfg.lambda, line)?
+    }
+    primitives.launch(u, w, bad, cfg.cells, 2 * cfg.steps + 1, line)?
+    check(d, cfg, u, u1, bad)?
+    let result = d.download<f64>(u)?
+    d.free(bad)?
+    d.free(w)?
+    d.free(u1)?
+    d.free(u)?
+    result
+}
+
+// 40-byte header, then the five fields as little-endian f64.
+priv fn encode(cfg: Config, fields: [f64]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(40 + 8 * fields.len())
+    // "BEUL0001"
+    bytes.push_u64_le(0x313030304c554542)
+    bytes.push_u64_le(cfg.nx.to_u64() | (cfg.ny.to_u64() << 32))
+    bytes.push_u64_le(cfg.nz.to_u64() | (cfg.scenario.to_u64() << 32))
+    bytes.push_u64_le(cfg.steps)
+    bytes.push_u64_le(cfg.dt.to_bits())
+    for i in 0..fields.len() { bytes.push_u64_le(fields[i].to_bits()) }
+    bytes
+}
+
+priv fn run(args: [str]) -> (str, Vec<u8>) needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let cfg = parse(args)?
+    let d = std.gpu.open()?
+    defer { d.close() }
+    let fields = solve(d, cfg)?
+    (cfg.output.clone(), encode(cfg, fields.view_of()))
+}
+
+pub fn main() fails { std.gpu.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let (path, bytes) = run(args.view_of()) catch { e => {
+            let text = match e {
+                .InvalidArg { reason } => reason.clone(),
+                _ => e.message(),
+            }
+            std.sys.Stdio.eprintln("euler: $text")
+            fail e
+        } }
+        std.sys.Fs.write(path, bytes)?
+    }
+}
