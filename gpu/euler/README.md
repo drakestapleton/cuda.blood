@@ -147,6 +147,8 @@ Sod shock tube along x to time 0.2 with `DT * n = 0.2`. The error is the mean ov
 
 The solution has a shock and a contact discontinuity, so an observed order near 1 or below is expected from a limited second-order scheme. The deliberately first-order variant gives `2.734e-2, 1.780e-2, 1.126e-2, 7.187e-3` (orders 0.619, 0.660, 0.647).
 
+On the same date `euler-large` ran the pressure ball on 256 x 256 x 256 cells for 3 steps on that GB10 and matched the CPU reference byte for byte.
+
 ## Sources
 
 * E. F. Toro, *Riemann Solvers and Numerical Methods for Fluid Dynamics*, 3rd edition, Springer, 2009: the exact Riemann solution (chapter 4), HLLC and wave speed estimates (chapter 10), limiters and MUSCL schemes (chapters 13 and 14).
