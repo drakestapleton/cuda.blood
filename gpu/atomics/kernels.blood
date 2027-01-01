@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT
+namespace atomics
+
+// Hold every block until all of them are running, so that the operations below really
+// collide across blocks. The wait is bounded: a device that cannot hold all the blocks at
+// once still finishes, and the checker then reports that the blocks did not contend.
+@device
+priv fn gate(word: u64, blocks: u32) {
+    if std.gpu.tid_x() == 0 { let _ = std.gpu.atomic_add_g_u32(word, 1) }
+    std.gpu.sync()
+    let spins: u32 = 0
+    while spins < 100000 && std.gpu.atomic_add_g_u32(word, 0) < blocks { spins += 1 }
+}
+
+// u32. op: 0 add, 1 min, 2 max, 3 exchange, 4 compare-and-swap, 5 add through a
+// compare-and-swap loop.
+@device
+priv fn atomic_u32(op: u32, a: u64, v: u32, arg: u32) -> u32 {
+    if op == 0 { return std.gpu.atomic_add_g_u32(a, v) }
+    if op == 1 { return std.gpu.atomic_min_g_u32(a, v) }
+    if op == 2 { return std.gpu.atomic_max_g_u32(a, v) }
+    if op == 3 { return std.gpu.atomic_xchg_g_u32(a, v) }
+    if op == 4 { return std.gpu.atomic_cas_g_u32(a, arg, v) }
+    let old = std.gpu.ld_g_u32(a)
+    let stored = false
+    while !stored {
+        let seen = std.gpu.atomic_cas_g_u32(a, old, old + v)
+        if seen == old { stored = true } else { old = seen }
+    }
+    old
+}
+
+// Control: the same updates as a plain load and a plain store. Racing threads lose
+// updates, and the checker must reject the result.
+@device
+priv fn plain_u32(op: u32, a: u64, v: u32, arg: u32) -> u32 {
+    let old = std.gpu.ld_g_u32(a)
+    let next = old
+    if op == 0 || op == 5 { next = old + v }
+    if op == 1 && v < old { next = v }
+    if op == 2 && v > old { next = v }
+    if op == 3 { next = v }
+    if op == 4 && old == arg { next = v }
+    std.gpu.st_g_u32(a, next)
+    old
+}
+
+// Control: a real atomic that performs the wrong operation.
+@device
+priv fn wrong_u32(op: u32, a: u64, v: u32) -> u32 {
+    if op == 0 || op == 5 { return std.gpu.atomic_max_g_u32(a, v) }
+    if op == 1 { return std.gpu.atomic_max_g_u32(a, v) }
+    if op == 2 { return std.gpu.atomic_min_g_u32(a, v) }
+    if op == 3 { return std.gpu.atomic_add_g_u32(a, v) }
+    std.gpu.atomic_xchg_g_u32(a, v)
+}
+
+// Every result is ignored here, so only the memory effect can show that the instruction
+// survived compilation. `kind` is the slot: add, min, max, exchange, compare-and-swap.
+@device
+priv fn unused_u32(kind: u64, a: u64, v: u32, arg: u32) {
+    if kind == 0 { let _ = std.gpu.atomic_add_g_u32(a, v) }
+    if kind == 1 { let _ = std.gpu.atomic_min_g_u32(a, v) }
+    if kind == 2 { let _ = std.gpu.atomic_max_g_u32(a, v) }
+    if kind == 3 { let _ = std.gpu.atomic_xchg_g_u32(a, v) }
+    if kind == 4 { let _ = std.gpu.atomic_cas_g_u32(a, arg, v) }
+}
+
+// 256 threads per block, `rounds` operations per thread, operation i on slot i % slots.
+@kernel("amo_u32")
+pub fn amo_u32(cells: std.gpu.Ptr<u32>, operand: std.gpu.Ptr<u32>, prev: std.gpu.Ptr<u32>,
+               ready: std.gpu.Ptr<u32>, op: u32, mode: u32, arg: u32,
+               blocks: u32, slots: u32, rounds: u32) {
+    let thread = std.gpu.global_id_x()
+    gate(ready.addr, blocks)
+    let r: u32 = 0
+    while r < rounds {
+        let i = (thread * rounds + r).to_u64()
+        let slot = i % slots.to_u64()
+        let a = cells.addr + 4 * slot
+        let v = operand[i]
+        if op == 6 {
+            if mode == 0 { unused_u32(slot, a, v, arg) }
+            if mode == 1 { let _ = plain_u32(slot.to_u32(), a, v, arg) }
+            if mode == 2 { let _ = wrong_u32(slot.to_u32(), a, v) }
+        } else if mode == 0 {
+            prev[i] = atomic_u32(op, a, v, arg)
+        } else if mode == 1 {
+            prev[i] = plain_u32(op, a, v, arg)
+        } else {
+            prev[i] = wrong_u32(op, a, v)
+        }
+        r += 1
+    }
+}
+
+// u64. op: 0 add, 1 min, 2 max, 3 exchange, 4 compare-and-swap, 5 add through a
+// compare-and-swap loop.
+@device
+priv fn atomic_u64(op: u32, a: u64, v: u64, arg: u64) -> u64 {
+    if op == 0 { return std.gpu.atomic_add_g_u64(a, v) }
+    if op == 1 { return std.gpu.atomic_min_g_u64(a, v) }
+    if op == 2 { return std.gpu.atomic_max_g_u64(a, v) }
+    if op == 3 { return std.gpu.atomic_xchg_g_u64(a, v) }
+    if op == 4 { return std.gpu.atomic_cas_g_u64(a, arg, v) }
+    let old = std.gpu.ld_g_u64(a)
+    let stored = false
+    while !stored {
+        let seen = std.gpu.atomic_cas_g_u64(a, old, old + v)
+        if seen == old { stored = true } else { old = seen }
+    }
+    old
+}
+
+// Control: the same updates as a plain load and a plain store. Racing threads lose
+// updates, and the checker must reject the result.
+@device
+priv fn plain_u64(op: u32, a: u64, v: u64, arg: u64) -> u64 {
+    let old = std.gpu.ld_g_u64(a)
+    let next = old
+    if op == 0 || op == 5 { next = old + v }
+    if op == 1 && v < old { next = v }
+    if op == 2 && v > old { next = v }
+    if op == 3 { next = v }
+    if op == 4 && old == arg { next = v }
+    std.gpu.st_g_u64(a, next)
+    old
+}
+
+// Control: a real atomic that performs the wrong operation.
+@device
+priv fn wrong_u64(op: u32, a: u64, v: u64) -> u64 {
+    if op == 0 || op == 5 { return std.gpu.atomic_max_g_u64(a, v) }
+    if op == 1 { return std.gpu.atomic_max_g_u64(a, v) }
+    if op == 2 { return std.gpu.atomic_min_g_u64(a, v) }
+    if op == 3 { return std.gpu.atomic_add_g_u64(a, v) }
+    std.gpu.atomic_xchg_g_u64(a, v)
+}
+
+// Every result is ignored here, so only the memory effect can show that the instruction
+// survived compilation. `kind` is the slot: add, min, max, exchange, compare-and-swap.
+@device
+priv fn unused_u64(kind: u64, a: u64, v: u64, arg: u64) {
+    if kind == 0 { let _ = std.gpu.atomic_add_g_u64(a, v) }
+    if kind == 1 { let _ = std.gpu.atomic_min_g_u64(a, v) }
+    if kind == 2 { let _ = std.gpu.atomic_max_g_u64(a, v) }
+    if kind == 3 { let _ = std.gpu.atomic_xchg_g_u64(a, v) }
+    if kind == 4 { let _ = std.gpu.atomic_cas_g_u64(a, arg, v) }
+}
+
+// 256 threads per block, `rounds` operations per thread, operation i on slot i % slots.
+@kernel("amo_u64")
+pub fn amo_u64(cells: std.gpu.Ptr<u64>, operand: std.gpu.Ptr<u64>, prev: std.gpu.Ptr<u64>,
+               ready: std.gpu.Ptr<u32>, op: u32, mode: u32, arg: u64,
+               blocks: u32, slots: u32, rounds: u32) {
+    let thread = std.gpu.global_id_x()
+    gate(ready.addr, blocks)
+    let r: u32 = 0
+    while r < rounds {
+        let i = (thread * rounds + r).to_u64()
+        let slot = i % slots.to_u64()
+        let a = cells.addr + 8 * slot
+        let v = operand[i]
+        if op == 6 {
+            if mode == 0 { unused_u64(slot, a, v, arg) }
+            if mode == 1 { let _ = plain_u64(slot.to_u32(), a, v, arg) }
+            if mode == 2 { let _ = wrong_u64(slot.to_u32(), a, v) }
+        } else if mode == 0 {
+            prev[i] = atomic_u64(op, a, v, arg)
+        } else if mode == 1 {
+            prev[i] = plain_u64(op, a, v, arg)
+        } else {
+            prev[i] = wrong_u64(op, a, v)
+        }
+        r += 1
+    }
+}
+
+// f64. op: 0 add, 1 min, 2 max, 3 exchange, 4 compare-and-swap, 5 add through a
+// compare-and-swap loop.
+@device
+priv fn atomic_f64(op: u32, a: u64, v: f64, arg: f64) -> f64 {
+    if op == 0 { return std.gpu.atomic_add_g_f64(a, v) }
+    if op == 1 { return std.gpu.atomic_min_g_f64(a, v) }
+    if op == 2 { return std.gpu.atomic_max_g_f64(a, v) }
+    if op == 3 { return std.gpu.atomic_xchg_g_f64(a, v) }
+    if op == 4 { return std.gpu.atomic_cas_g_f64(a, arg, v) }
+    let old = std.gpu.ld_g_f64(a)
+    let stored = false
+    while !stored {
+        let seen = std.gpu.atomic_cas_g_f64(a, old, old + v)
+        if seen.to_bits() == old.to_bits() { stored = true } else { old = seen }
+    }
+    old
+}
+
+// Control: the same updates as a plain load and a plain store. Racing threads lose
+// updates, and the checker must reject the result.
+@device
+priv fn plain_f64(op: u32, a: u64, v: f64, arg: f64) -> f64 {
+    let old = std.gpu.ld_g_f64(a)
+    let next = old
+    if op == 0 || op == 5 { next = old + v }
+    if op == 1 && v < old { next = v }
+    if op == 2 && v > old { next = v }
+    if op == 3 { next = v }
+    if op == 4 && old.to_bits() == arg.to_bits() { next = v }
+    std.gpu.st_g_f64(a, next)
+    old
+}
+
+// Control: a real atomic that performs the wrong operation.
+@device
+priv fn wrong_f64(op: u32, a: u64, v: f64) -> f64 {
+    if op == 0 || op == 5 { return std.gpu.atomic_max_g_f64(a, v) }
+    if op == 1 { return std.gpu.atomic_max_g_f64(a, v) }
+    if op == 2 { return std.gpu.atomic_min_g_f64(a, v) }
+    if op == 3 { return std.gpu.atomic_add_g_f64(a, v) }
+    std.gpu.atomic_xchg_g_f64(a, v)
+}
+
+// Every result is ignored here, so only the memory effect can show that the instruction
+// survived compilation. `kind` is the slot: add, min, max, exchange, compare-and-swap.
+@device
+priv fn unused_f64(kind: u64, a: u64, v: f64, arg: f64) {
+    if kind == 0 { let _ = std.gpu.atomic_add_g_f64(a, v) }
+    if kind == 1 { let _ = std.gpu.atomic_min_g_f64(a, v) }
+    if kind == 2 { let _ = std.gpu.atomic_max_g_f64(a, v) }
+    if kind == 3 { let _ = std.gpu.atomic_xchg_g_f64(a, v) }
+    if kind == 4 { let _ = std.gpu.atomic_cas_g_f64(a, arg, v) }
+}
+
+// 256 threads per block, `rounds` operations per thread, operation i on slot i % slots.
+@kernel("amo_f64")
+pub fn amo_f64(cells: std.gpu.Ptr<f64>, operand: std.gpu.Ptr<f64>, prev: std.gpu.Ptr<f64>,
+               ready: std.gpu.Ptr<u32>, op: u32, mode: u32, arg: f64,
+               blocks: u32, slots: u32, rounds: u32) {
+    let thread = std.gpu.global_id_x()
+    gate(ready.addr, blocks)
+    let r: u32 = 0
+    while r < rounds {
+        let i = (thread * rounds + r).to_u64()
+        let slot = i % slots.to_u64()
+        let a = cells.addr + 8 * slot
+        let v = operand[i]
+        if op == 6 {
+            if mode == 0 { unused_f64(slot, a, v, arg) }
+            if mode == 1 { let _ = plain_f64(slot.to_u32(), a, v, arg) }
+            if mode == 2 { let _ = wrong_f64(slot.to_u32(), a, v) }
+        } else if mode == 0 {
+            prev[i] = atomic_f64(op, a, v, arg)
+        } else if mode == 1 {
+            prev[i] = plain_f64(op, a, v, arg)
+        } else {
+            prev[i] = wrong_f64(op, a, v)
+        }
+        r += 1
+    }
+}

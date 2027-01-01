@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+namespace atomics
+
+// Host side: load the words written by oracle.om, run one kernel, store what came back.
+// Nothing is computed here. The checker judges the output.
+
+@derive(Copy)
+priv struct Job {
+    op: u32,
+    mode: u32,
+    blocks: u32,
+    rounds: u32,
+    slots: u32,
+    expected: u64,
+}
+
+priv fn words(raw: [u8], first: u64, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(count)
+    for i in 0..count { out.push(std.bytes.load_u64_le(raw, 8 * (first + i))) }
+    out
+}
+
+priv fn guard() -> u64 { 0x5a5a5a5a }
+
+priv fn from_word_u32(x: u64) -> u32 { x.to_u32() }
+priv fn to_word_u32(x: u32) -> u64 { x.to_u64() }
+
+// One guard element follows each buffer that the kernel may write.
+priv fn run_u32(d: std.gpu.Device, job: Job, start: [u64], operands: [u64],
+               mut results: Vec<u8>) fails { std.gpu.Error } {
+    let slots = start.len()
+    let count = operands.len()
+    let cells: Vec<u32> = Vec.with_capacity(slots + 1)
+    for x in start { cells.push(from_word_u32(x)) }
+    cells.push(from_word_u32(guard()))
+    let values: Vec<u32> = Vec.with_capacity(count)
+    for x in operands { values.push(from_word_u32(x)) }
+    let blank: Vec<u32> = Vec.with_capacity(count + 1)
+    for _ in 0..count { blank.push(from_word_u32(0)) }
+    blank.push(from_word_u32(guard()))
+
+    let cell_buf = d.upload<u32>(cells.view_of())?
+    let value_buf = d.upload<u32>(values.view_of())?
+    let prev_buf = d.upload<u32>(blank.view_of())?
+    let ready = d.alloc<u32>(1)?
+    d.zero(ready)?
+    amo_u32.launch(cell_buf, value_buf, prev_buf, ready, job.op, job.mode,
+        from_word_u32(job.expected), job.blocks, job.slots, job.rounds,
+        std.gpu.Launch { grid: job.blocks, block: 256 })?
+    d.sync()?
+
+    let finals = d.download<u32>(cell_buf)?
+    let prev = d.download<u32>(prev_buf)?
+    if to_word_u32(finals[slots]) != to_word_u32(from_word_u32(guard()))
+        || to_word_u32(prev[count]) != to_word_u32(from_word_u32(guard())) {
+        fail std.gpu.Error.InvalidArg { reason: "kernel overwrote a guard element" }
+    }
+    for i in 0..slots { results.push_u64_le(to_word_u32(finals[i])) }
+    for i in 0..count { results.push_u64_le(to_word_u32(prev[i])) }
+    d.free(ready)?
+    d.free(prev_buf)?
+    d.free(value_buf)?
+    d.free(cell_buf)?
+}
+
+priv fn from_word_u64(x: u64) -> u64 { x }
+priv fn to_word_u64(x: u64) -> u64 { x }
+
+// One guard element follows each buffer that the kernel may write.
+priv fn run_u64(d: std.gpu.Device, job: Job, start: [u64], operands: [u64],
+               mut results: Vec<u8>) fails { std.gpu.Error } {
+    let slots = start.len()
+    let count = operands.len()
+    let cells: Vec<u64> = Vec.with_capacity(slots + 1)
+    for x in start { cells.push(from_word_u64(x)) }
+    cells.push(from_word_u64(guard()))
+    let values: Vec<u64> = Vec.with_capacity(count)
+    for x in operands { values.push(from_word_u64(x)) }
+    let blank: Vec<u64> = Vec.with_capacity(count + 1)
+    for _ in 0..count { blank.push(from_word_u64(0)) }
+    blank.push(from_word_u64(guard()))
+
+    let cell_buf = d.upload<u64>(cells.view_of())?
+    let value_buf = d.upload<u64>(values.view_of())?
+    let prev_buf = d.upload<u64>(blank.view_of())?
+    let ready = d.alloc<u32>(1)?
+    d.zero(ready)?
+    amo_u64.launch(cell_buf, value_buf, prev_buf, ready, job.op, job.mode,
+        from_word_u64(job.expected), job.blocks, job.slots, job.rounds,
+        std.gpu.Launch { grid: job.blocks, block: 256 })?
+    d.sync()?
+
+    let finals = d.download<u64>(cell_buf)?
+    let prev = d.download<u64>(prev_buf)?
+    if to_word_u64(finals[slots]) != to_word_u64(from_word_u64(guard()))
+        || to_word_u64(prev[count]) != to_word_u64(from_word_u64(guard())) {
+        fail std.gpu.Error.InvalidArg { reason: "kernel overwrote a guard element" }
+    }
+    for i in 0..slots { results.push_u64_le(to_word_u64(finals[i])) }
+    for i in 0..count { results.push_u64_le(to_word_u64(prev[i])) }
+    d.free(ready)?
+    d.free(prev_buf)?
+    d.free(value_buf)?
+    d.free(cell_buf)?
+}
+
+priv fn from_word_f64(x: u64) -> f64 { std.f64.from_bits(x) }
+priv fn to_word_f64(x: f64) -> u64 { x.to_bits() }
+
+// One guard element follows each buffer that the kernel may write.
+priv fn run_f64(d: std.gpu.Device, job: Job, start: [u64], operands: [u64],
+               mut results: Vec<u8>) fails { std.gpu.Error } {
+    let slots = start.len()
+    let count = operands.len()
+    let cells: Vec<f64> = Vec.with_capacity(slots + 1)
+    for x in start { cells.push(from_word_f64(x)) }
+    cells.push(from_word_f64(guard()))
+    let values: Vec<f64> = Vec.with_capacity(count)
+    for x in operands { values.push(from_word_f64(x)) }
+    let blank: Vec<f64> = Vec.with_capacity(count + 1)
+    for _ in 0..count { blank.push(from_word_f64(0)) }
+    blank.push(from_word_f64(guard()))
+
+    let cell_buf = d.upload<f64>(cells.view_of())?
+    let value_buf = d.upload<f64>(values.view_of())?
+    let prev_buf = d.upload<f64>(blank.view_of())?
+    let ready = d.alloc<u32>(1)?
+    d.zero(ready)?
+    amo_f64.launch(cell_buf, value_buf, prev_buf, ready, job.op, job.mode,
+        from_word_f64(job.expected), job.blocks, job.slots, job.rounds,
+        std.gpu.Launch { grid: job.blocks, block: 256 })?
+    d.sync()?
+
+    let finals = d.download<f64>(cell_buf)?
+    let prev = d.download<f64>(prev_buf)?
+    if to_word_f64(finals[slots]) != to_word_f64(from_word_f64(guard()))
+        || to_word_f64(prev[count]) != to_word_f64(from_word_f64(guard())) {
+        fail std.gpu.Error.InvalidArg { reason: "kernel overwrote a guard element" }
+    }
+    for i in 0..slots { results.push_u64_le(to_word_f64(finals[i])) }
+    for i in 0..count { results.push_u64_le(to_word_f64(prev[i])) }
+    d.free(ready)?
+    d.free(prev_buf)?
+    d.free(value_buf)?
+    d.free(cell_buf)?
+}
+
+priv fn run(d: std.gpu.Device, mode: u32, raw: [u8]) -> Vec<u8> fails { std.gpu.Error } {
+    if raw.len() < 64 || raw.len() % 8 != 0 || std.bytes.load_u64_le(raw, 0) != 0x414d4f {
+        fail std.gpu.Error.InvalidArg { reason: "not an atomics input" }
+    }
+    let head = words(raw, 0, 8)
+    let kind = head[1]
+    let op = head[2]
+    let blocks = head[3]
+    let rounds = head[4]
+    let slots = head[5]
+    // Bound the shape before multiplying it.
+    if kind > 2 || op > 6 || blocks == 0 || blocks > 1024 || rounds == 0 || rounds > 1024
+        || slots == 0 || slots > 64 || raw.len() != 8 * (8 + slots + blocks * 256 * rounds) {
+        fail std.gpu.Error.InvalidArg { reason: "invalid atomics input shape" }
+    }
+    let count = blocks * 256 * rounds
+    let job = Job {
+        op: op.to_u32(), mode, blocks: blocks.to_u32(), rounds: rounds.to_u32(),
+        slots: slots.to_u32(), expected: head[6],
+    }
+    let start = words(raw, 8, slots)
+    let operands = words(raw, 8 + slots, count)
+    let results: Vec<u8> = Vec.with_capacity(8 * (slots + count))
+    if kind == 0 { run_u32(d, job, start.view_of(), operands.view_of(), mut results)? }
+    if kind == 1 { run_u64(d, job, start.view_of(), operands.view_of(), mut results)? }
+    if kind == 2 { run_f64(d, job, start.view_of(), operands.view_of(), mut results)? }
+    results
+}
+
+priv fn mode_of(name: str) -> Option<u32> {
+    if name == "atomic" { return .Some(0) }
+    if name == "plain" { return .Some(1) }
+    if name == "wrong" { return .Some(2) }
+    .None
+}
+
+// Every argument triple runs on one device context.
+pub fn main() fails { std.gpu.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 || args.len() % 3 != 0 {
+            std.sys.Stdio.eprintln("usage: atomics MODE INPUT OUTPUT [MODE INPUT OUTPUT ...] with MODE atomic, plain or wrong")
+            fail std.gpu.Error.InvalidArg { reason: "expected mode, input and output triples" }
+        }
+        let d = std.gpu.open() catch { e => {
+            std.sys.Stdio.eprintln(e.message())
+            fail e
+        } }
+        defer { d.close() }
+        std.sys.Stdio.eprintln("device=${d.name()} arch=${d.arch()}")
+        for item in 0..(args.len() / 3) {
+            let mode = mode_of(args[3 * item]) ?? fail std.gpu.Error.InvalidArg { reason: "unknown mode" }
+            let raw = std.sys.Fs.read(args[3 * item + 1])?
+            let results = run(d, mode, raw.view_of()) catch { e => {
+                std.sys.Stdio.eprintln(e.message())
+                fail e
+            } }
+            std.sys.Fs.write(args[3 * item + 2], results)?
+        }
+    }
+}

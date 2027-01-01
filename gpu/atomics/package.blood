@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT
+Package {
+    name: "atomics"
+    entry: "atomics.main"
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {}
+}

@@ -1,0 +1,893 @@
+note SPDX-License-Identifier: MIT
+note Usage: oracle g NN > input.bin        build the inputs of case NN
+note        oracle c NN < output.bin       judge what the GPU returned
+note All words are little-endian ulong. Input: magic, type (0 u32, 1 u64, 2 f64), op,
+note blocks, rounds, slots, expected value, 0, then one initial value per slot and one
+note operand per operation. Output: one final value per slot, then the value that each
+note operation returned. Operation i works on slot i mod slots.
+note The order in which threads reach a word is not fixed, so no output is compared with a
+note stored answer. The checks below accept exactly the results that some serial order of the
+note same operations could have produced.
+om2
+global io uchar 4194304
+global conf ulong 8
+global opnd ulong 262144
+global got ulong 262144
+global finals ulong 8
+global order uint 262144
+global spare uint 262144
+global succ uint 262144
+global which uchar 4
+
+text msgOk "ok"
+text msgSwitch " block-switches="
+text msgNl "\n"
+text badRead "output has the wrong size\n"
+text badFirst "chain does not start at the initial value\n"
+text badLink "a returned value does not follow the previous operation (lost or repeated update)\n"
+text badFinal "final value is wrong\n"
+text badSeen "a returned value never was in memory\n"
+text badWinner "compare-and-swap did not have exactly one winner\n"
+text badLoser "compare-and-swap loser saw the wrong value\n"
+text badSerial "blocks did not contend: operations ran one block after another\n"
+text badUnused "an unused result was written back\n"
+
+fn caseType to ulong
+  ret get conf 0
+end
+
+fn caseOp to ulong
+  ret get conf 1
+end
+
+fn total to ulong
+  ret mul mul get conf 2 256 get conf 3
+end
+
+fn scramble i ulong to ulong
+  z = mul add i 1 11400714819323198485
+  z = mul xor z shr z 30 13787848793156543929
+  z = mul xor z shr z 27 10723151780598845931
+  ret xor z shr z 31
+end
+
+fn asBits v f64 to ulong
+  ret bitcast ulong v
+end
+
+fn signSet v ulong to bool
+  ret ne shr v 63 0
+end
+
+fn isNan v ulong to bool
+  f = bitcast f64 v
+  ret ne f f
+end
+
+note A value whose low 18 bits name the operation that wrote it.
+fn tagged i ulong to ulong
+  if eq caseType 0
+    ret add 1515192320 i
+  end
+  if eq caseType 1
+    ret add 12379650293304918016 i
+  end
+  form = rem i 4
+  if eq form 0
+    ret add 9219994337134247936 i
+  end
+  if eq form 1
+    ret add 18444492273895866368 i
+  end
+  if eq form 2
+    ret add 4609434218613702656 i
+  end
+  ret add 9223372036854775808 i
+end
+
+note Finite doubles of both signs, in sixteenths.
+fn smallNumber i ulong to ulong
+  r = long rem scramble i 1048576
+  ret asBits div f64 sub r 524288 16.0f64
+end
+
+note f64 min and max operands, one mixture per slot.
+fn hardValue i ulong slot ulong to ulong
+  pick = rem shr scramble i 24 64
+  if eq slot 1
+    if eq pick 0
+      ret 9218868437227405312
+    end
+    if eq pick 1
+      ret 18442240474082181120
+    end
+    ret smallNumber i
+  end
+  if eq slot 2
+    if eq and pick 1 0
+      ret 0
+    end
+    ret 9223372036854775808
+  end
+  if eq slot 3
+    if eq pick 0
+      ret add 9218868437227405313 rem i 1000
+    end
+    if eq pick 1
+      ret add 9221120237041090560 rem i 1000
+    end
+    if eq pick 2
+      ret add 18442240474082181121 rem i 1000
+    end
+    if eq pick 3
+      ret add 18444492273895866368 rem i 1000
+    end
+    ret smallNumber i
+  end
+  if eq slot 4
+    if eq pick 0
+      ret 9218868437227405312
+    end
+    if eq pick 1
+      ret 18442240474082181120
+    end
+    ret smallNumber i
+  end
+  if eq slot 5
+    if eq i 100001
+      ret 9221120237041123329
+    end
+    ret smallNumber i
+  end
+  ret smallNumber i
+end
+
+fn shape op ulong to ulong
+  if and eq caseType 2 or eq op 1 eq op 2
+    ret 6
+  end
+  if eq op 6
+    ret 5
+  end
+  ret 4
+end
+
+note The value passed to compare-and-swap as the expected value.
+fn expected variant ulong to ulong
+  if eq caseType 0
+    ret 4294967295
+  end
+  if eq caseType 1
+    ret 1311768467463790320
+  end
+  if eq variant 1
+    ret 9223372036854775808
+  end
+  ret 9221365170098913007
+end
+
+fn startValue s ulong to ulong
+  op = caseOp
+  t = caseType
+  if eq op 0
+    if eq t 0
+      ret 0
+    end
+    if eq t 1
+      ret 1099511627783
+    end
+    ret asBits 1024.0f64
+  end
+  if eq op 5
+    if eq t 0
+      ret 0
+    end
+    if eq t 1
+      ret 1099511627783
+    end
+    ret asBits 1099511627776.0f64
+  end
+  if or eq op 1 eq op 2
+    if eq t 0
+      if eq op 1
+        ret 4294967295
+      end
+      ret 0
+    end
+    if eq t 1
+      if eq op 1
+        ret 18446744073709551615
+      end
+      ret 0
+    end
+    if eq s 2
+      if eq op 1
+        ret 0
+      end
+      ret 9223372036854775808
+    end
+    if eq s 4
+      ret 9221120237041090851
+    end
+    if eq op 1
+      ret 9218868437227405312
+    end
+    ret 18442240474082181120
+  end
+  if eq op 3
+    if eq t 0
+      ret 7
+    end
+    if eq t 1
+      ret 1125899906842631
+    end
+    ret 9221120237041090851
+  end
+  note Compare-and-swap slots: some match the expected value, some differ by little.
+  e = get conf 6
+  if eq op 4
+    if eq t 0
+      if eq s 1
+        ret sub e 1
+      end
+      ret e
+    end
+    if eq t 1
+      if eq s 1
+        ret xor e 1099511627776
+      end
+      if eq s 3
+        ret xor e 1
+      end
+      ret e
+    end
+    if eq e 9223372036854775808
+      if eq rem s 2 1
+        ret 0
+      end
+      ret e
+    end
+    if eq s 1
+      ret xor e 1
+    end
+    if eq s 3
+      ret xor e 9223372036854775808
+    end
+    ret e
+  end
+  note Discard case: slot 0 add, 1 min, 2 max, 3 exchange, 4 compare-and-swap.
+  if eq s 4
+    ret get conf 6
+  end
+  if eq s 1
+    if eq t 0
+      ret 4294967295
+    end
+    if eq t 1
+      ret 18446744073709551615
+    end
+    ret 9218868437227405312
+  end
+  if eq s 2
+    if eq t 2
+      ret 18442240474082181120
+    end
+    ret 0
+  end
+  if eq s 0
+    if eq t 2
+      ret asBits 1024.0f64
+    end
+    if eq t 1
+      ret 1099511627783
+    end
+  end
+  ret 0
+end
+
+fn randomValue i ulong to ulong
+  if eq caseType 0
+    ret shr scramble i 32
+  end
+  if eq caseType 1
+    ret scramble i
+  end
+  ret smallNumber i
+end
+
+fn addValue i ulong to ulong
+  if eq caseType 0
+    ret 1
+  end
+  if eq caseType 1
+    ret add 4294967297 rem i 5
+  end
+  ret asBits mul 0.25f64 f64 add 1 rem i 7
+end
+
+fn baseValue i ulong to ulong
+  op = caseOp
+  slots = get conf 5
+  if eq op 0
+    ret addValue i
+  end
+  if eq op 5
+    if eq caseType 0
+      ret 1
+    end
+    if eq caseType 1
+      ret 4294967297
+    end
+    ret asBits 1.0f64
+  end
+  if or eq op 1 eq op 2
+    if eq caseType 2
+      ret hardValue i rem i slots
+    end
+    ret randomValue i
+  end
+  if eq op 3
+    ret tagged i
+  end
+  if eq op 4
+    if eq get conf 6 9223372036854775808
+      ret add 4609434218613702656 i
+    end
+    ret tagged i
+  end
+  kind = rem i slots
+  if eq kind 0
+    ret addValue i
+  end
+  if or eq kind 1 eq kind 2
+    ret randomValue i
+  end
+  ret tagged i
+end
+
+note Cases 28 and 29 deal the same values to other threads, slot by slot.
+fn operandAt i ulong variant ulong to ulong
+  if ne variant 2
+    ret baseValue i
+  end
+  slots = get conf 5
+  per = div total slots
+  q = rem add mul div i slots 40503 12345 per
+  ret baseValue add mul q slots rem i slots
+end
+
+fn setup number ulong to ulong
+  t = div number 10
+  op = rem number 10
+  variant = ulong 0
+  if eq number 27
+    op = 4
+    variant = 1
+  end
+  if eq number 28
+    op = 1
+    variant = 2
+  end
+  if eq number 29
+    op = 2
+    variant = 2
+  end
+  put conf 0 t
+  put conf 1 op
+  put conf 2 64
+  put conf 3 12
+  put conf 5 shape op
+  put conf 6 expected variant
+  ret variant
+end
+
+fn generate variant ulong to int
+  put ulong io 0 4279631
+  put ulong io 8 get conf 0
+  put ulong io 16 get conf 1
+  put ulong io 24 get conf 2
+  put ulong io 32 get conf 3
+  put ulong io 40 get conf 5
+  put ulong io 48 get conf 6
+  put ulong io 56 0
+  slots = get conf 5
+  for s ulong slots
+    put ulong io add 64 mul s 8 startValue s
+  end
+  first = add 64 mul slots 8
+  count = total
+  for i ulong count
+    put ulong io add first mul i 8 operandAt i variant
+  end
+  size = add first mul count 8
+  if ne write 1 io 0 size long size
+    ret 2
+  end
+  ret 0
+end
+
+note Does v replace p under the case's order? Written with floating-point compares and
+note sign tests, independently of the integer key that the kernel code uses.
+fn beats v ulong p ulong to bool
+  op = caseOp
+  lower = eq op 1
+  if eq caseType 2
+    vn = isNan v
+    pn = isNan p
+    if or vn pn
+      ret and vn or not pn gt v p
+    end
+    a = bitcast f64 v
+    b = bitcast f64 p
+    if lower
+      ret or lt a b and eq a b and signSet v not signSet p
+    end
+    ret or gt a b and eq a b and not signSet v signSet p
+  end
+  if lower
+    ret lt v p
+  end
+  ret gt v p
+end
+
+note Sort mode 0: rising returned value. Mode 1: from the first value in memory to the last.
+fn before a uint b uint mode ulong to bool
+  if eq mode 0
+    ret lt get got a get got b
+  end
+  ret beats get got b get got a
+end
+
+fn sortOrder count ulong mode ulong to void
+  width = ulong 1
+  while lt width count bound 40
+    start = ulong 0
+    while lt start count
+      mid = add start width
+      if gt mid count
+        mid = count
+      end
+      stop = add mid width
+      if gt stop count
+        stop = count
+      end
+      l = start
+      r = mid
+      k = start
+      while lt k stop
+        left = false
+        if lt l mid
+          left = true
+          if lt r stop
+            if before get order r get order l mode
+              left = false
+            end
+          end
+        end
+        if left
+          put spare k get order l
+          l = add l 1
+        else
+          put spare k get order r
+          r = add r 1
+        end
+        k = add k 1
+      end
+      start = stop
+    end
+    for i ulong count
+      put order i get spare i
+    end
+    width = mul width 2
+  end
+end
+
+note How often the owning block changes along the serial order. Blocks that ran one after
+note another would give fewer than 64 changes.
+fn switches count ulong to ulong
+  per = mul get conf 3 256
+  changes = ulong 0
+  for k ulong count
+    if gt k 0
+      if ne div ulong get order k per div ulong get order sub k 1 per
+        changes = add changes 1
+      end
+    end
+  end
+  ret changes
+end
+
+fn addBits a ulong b ulong to ulong
+  if eq caseType 2
+    ret asBits add bitcast f64 a bitcast f64 b
+  end
+  if eq caseType 0
+    ret and add a b 4294967295
+  end
+  ret add a b
+end
+
+fn gather slot ulong to ulong
+  slots = get conf 5
+  count = total
+  m = ulong 0
+  i = slot
+  while lt i count
+    put order m uint i
+    m = add m 1
+    i = add i slots
+  end
+  ret m
+end
+
+note Returns the block-switch count, or 0 after printing why the slot is wrong.
+fn checkSum slot ulong to ulong
+  m = gather slot
+  sortOrder m 0
+  cur = startValue slot
+  for k ulong m
+    j = get order k
+    if ne get got j cur
+      if eq k 0
+        w = write 2 badFirst 0 len badFirst
+      else
+        w = write 2 badLink 0 len badLink
+      end
+      ret 0
+    end
+    cur = addBits cur get opnd j
+  end
+  if ne get finals slot cur
+    w = write 2 badFinal 0 len badFinal
+    ret 0
+  end
+  ret switches m
+end
+
+note Exchange: every value goes in once and comes out once, along one path.
+fn checkSwap slot ulong to ulong
+  m = gather slot
+  start = startValue slot
+  slots = get conf 5
+  count = total
+  for k ulong m
+    put succ get order k 4294967295
+  end
+  head = count
+  for k ulong m
+    j = ulong get order k
+    p = get got j
+    if eq p start
+      if ne head count
+        w = write 2 badLink 0 len badLink
+        ret 0
+      end
+      head = j
+    else
+      from = and p 262143
+      if ge from count
+        w = write 2 badSeen 0 len badSeen
+        ret 0
+      end
+      if or ne get opnd from p ne rem from slots slot
+        w = write 2 badSeen 0 len badSeen
+        ret 0
+      end
+      if ne get succ from 4294967295
+        w = write 2 badLink 0 len badLink
+        ret 0
+      end
+      put succ from uint j
+    end
+  end
+  if eq head count
+    w = write 2 badFirst 0 len badFirst
+    ret 0
+  end
+  cur = head
+  last = head
+  steps = ulong 0
+  while lt cur count
+    put order steps uint cur
+    steps = add steps 1
+    last = cur
+    if ge steps m
+      break
+    end
+    cur = ulong get succ cur
+    if eq cur 4294967295
+      break
+    end
+  end
+  if ne steps m
+    w = write 2 badLink 0 len badLink
+    ret 0
+  end
+  if ne get finals slot get opnd last
+    w = write 2 badFinal 0 len badFinal
+    ret 0
+  end
+  ret switches m
+end
+
+note Compare-and-swap from one expected value: one winner if the slot held it, none if not.
+fn checkClaim slot ulong to ulong
+  m = gather slot
+  start = startValue slot
+  want = get conf 6
+  count = total
+  winner = count
+  if eq start want
+    for k ulong m
+      j = ulong get order k
+      if eq get got j want
+        if ne winner count
+          w = write 2 badWinner 0 len badWinner
+          ret 0
+        end
+        winner = j
+      end
+    end
+    if eq winner count
+      w = write 2 badWinner 0 len badWinner
+      ret 0
+    end
+  end
+  held = start
+  if lt winner count
+    held = get opnd winner
+  end
+  for k ulong m
+    j = ulong get order k
+    if ne j winner
+      if ne get got j held
+        w = write 2 badLoser 0 len badLoser
+        ret 0
+      end
+    end
+  end
+  if ne get finals slot held
+    w = write 2 badFinal 0 len badFinal
+    ret 0
+  end
+  ret 1
+end
+
+note Min and max: the operations that changed the word form one strictly improving chain from
+note the initial value to the final value, every other operation saw a value of that chain that
+note its own operand does not beat, and the final value is the best of all inputs.
+fn checkExtreme slot ulong to ulong
+  m = gather slot
+  start = startValue slot
+  best = start
+  n = ulong 0
+  for k ulong m
+    j = get order k
+    v = get opnd j
+    if beats v best
+      best = v
+    end
+    if beats v get got j
+      put order n j
+      n = add n 1
+    end
+  end
+  if ne get finals slot best
+    w = write 2 badFinal 0 len badFinal
+    ret 0
+  end
+  sortOrder n 1
+  cur = start
+  for k ulong n
+    j = get order k
+    if ne get got j cur
+      if eq k 0
+        w = write 2 badFirst 0 len badFirst
+      else
+        w = write 2 badLink 0 len badLink
+      end
+      ret 0
+    end
+    cur = get opnd j
+  end
+  if ne get finals slot cur
+    w = write 2 badFinal 0 len badFinal
+    ret 0
+  end
+  slots = get conf 5
+  count = total
+  i = slot
+  while lt i count
+    p = get got i
+    if not beats get opnd i p
+      if ne p cur
+        lo = ulong 0
+        hi = n
+        while lt lo hi bound 40
+          mid = div add lo hi 2
+          probe = get got get order mid
+          if beats p probe
+            lo = add mid 1
+          else
+            hi = mid
+          end
+        end
+        if ge lo n
+          w = write 2 badSeen 0 len badSeen
+          ret 0
+        end
+        if ne get got get order lo p
+          w = write 2 badSeen 0 len badSeen
+          ret 0
+        end
+      end
+    end
+    i = add i slots
+  end
+  ret 1
+end
+
+note Results were never used, so only memory can speak: returned-value words stay zero.
+fn checkUnused to bool
+  count = total
+  slots = get conf 5
+  for i ulong count
+    if ne get got i 0
+      w = write 2 badUnused 0 len badUnused
+      ret false
+    end
+  end
+  sum = startValue 0
+  low = startValue 1
+  high = startValue 2
+  put conf 1 1
+  i = ulong 1
+  while lt i count
+    v = get opnd i
+    if beats v low
+      low = v
+    end
+    i = add i slots
+  end
+  put conf 1 2
+  i = ulong 2
+  while lt i count
+    v = get opnd i
+    if beats v high
+      high = v
+    end
+    i = add i slots
+  end
+  put conf 1 6
+  i = ulong 0
+  while lt i count
+    sum = addBits sum get opnd i
+    i = add i slots
+  end
+  ok = and and eq get finals 0 sum eq get finals 1 low eq get finals 2 high
+  s = ulong 3
+  while lt s 5 bound 2
+    f = get finals s
+    from = and f 262143
+    if ge from count
+      ok = false
+    else
+      if or ne get opnd from f ne rem from slots s
+        ok = false
+      end
+    end
+    s = add s 1
+  end
+  if not ok
+    w = write 2 badFinal 0 len badFinal
+  end
+  ret ok
+end
+
+fn printNumber v ulong to void
+  digits = new uchar 20 0
+  spot = ulong 20
+  rest = v
+  while ge spot 1 bound 20
+    spot = sub spot 1
+    put digits spot uchar add 48 rem rest 10
+    rest = div rest 10
+    if eq rest 0
+      break
+    end
+  end
+  w = write 1 digits spot sub 20 spot
+end
+
+fn judge variant ulong to int
+  slots = get conf 5
+  count = total
+  first = mul slots 8
+  size = add first mul count 8
+  have = ulong 0
+  while lt have 4194304 bound 100000
+    n = read 0 io have sub 4194304 have
+    if le n 0
+      break
+    end
+    have = add have ulong n
+  end
+  if ne have size
+    w = write 2 badRead 0 len badRead
+    ret 3
+  end
+  for s ulong slots
+    put finals s get ulong io mul s 8
+  end
+  for i ulong count
+    put got i get ulong io add first mul i 8
+    put opnd i operandAt i variant
+  end
+  op = caseOp
+  least = count
+  if eq op 6
+    if not checkUnused
+      ret 1
+    end
+    w = write 1 msgOk 0 len msgOk
+    w = write 1 msgNl 0 len msgNl
+    ret 0
+  end
+  for s ulong slots
+    r = ulong 0
+    if or eq op 0 eq op 5
+      r = checkSum s
+    end
+    if or eq op 1 eq op 2
+      r = checkExtreme s
+    end
+    if eq op 3
+      r = checkSwap s
+    end
+    if eq op 4
+      r = checkClaim s
+    end
+    if eq r 0
+      ret 1
+    end
+    if lt r least
+      least = r
+    end
+  end
+  w = write 1 msgOk 0 len msgOk
+  if or or eq op 0 eq op 3 eq op 5
+    w = write 1 msgSwitch 0 len msgSwitch
+    printNumber least
+    if lt least 512
+      w = write 1 msgNl 0 len msgNl
+      w = write 2 badSerial 0 len badSerial
+      ret 1
+    end
+  end
+  w = write 1 msgNl 0 len msgNl
+  ret 0
+end
+
+fn main to int
+  if ne argcnt 3
+    ret 64
+  end
+  if ne argread 1 which 0 1 1
+    ret 64
+  end
+  if ne argread 2 which 1 2 2
+    ret 64
+  end
+  number = add mul 10 ulong sub get which 1 48 ulong sub get which 2 48
+  if gt number 29
+    ret 64
+  end
+  variant = setup number
+  if eq get which 0 103
+    ret generate variant
+  end
+  if eq get which 0 99
+    ret judge variant
+  end
+  ret 64
+end
