@@ -1,6 +1,6 @@
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-cuda-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-cuda.webp"><img src="media/hub/head-cuda.webp" width="100%" alt="cuda.blood: LLM serving on NVIDIA GPUs, compiled by Omega. Its drop hops on a chip."></picture></p>
-
-<p align="center"><b>CUDA</b> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/SPIR.blood">SPIR</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/WebGPU.blood">WebGPU</a><br><a href="https://github.com/drakestapleton">All my projects</a></p>
+<p align="center">
+  <img src="media/brand/banner.webp" alt="CUDA.blood: an electrified blood drop with a blue Omega core. LLMs served on NVIDIA GPUs, compiled by Omega." width="100%">
+</p>
 
 <p align="center">
   <a href="LICENSE"><img src="media/brand/badge-license.png" alt="License: MIT" height="28"></a>
@@ -155,3 +155,7 @@ flowchart LR
 ## License and Attribution
 
 MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Model weights keep their own licenses (the Qwen 4 checkpoint above is Apache-2.0). Upstream `blood.cpp` architecture and `.blood` sources by Hemant Kumar (`Heman10x-NGU/blood.cpp`), reproduced unmodified at `b725c792` strictly as the benchmark input. CUDA and NVIDIA are trademarks of NVIDIA Corporation. CUDA.blood is an independent project by Drake Stapleton.
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-cuda-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-cuda.webp"><img src="media/hub/head-cuda.webp" width="100%" alt="cuda.blood: LLM serving on NVIDIA GPUs, compiled by Omega. Its drop hops on a chip."></picture></p>
+
+<p align="center"><b>CUDA</b> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/SPIR.blood">SPIR</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/WebGPU.blood">WebGPU</a><br><a href="https://github.com/drakestapleton">All my projects</a></p>
