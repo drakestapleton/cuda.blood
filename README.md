@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="media/brand/banner.webp" alt="CUDA.blood: an electrified blood drop with a blue Omega core. LLMs served on NVIDIA GPUs, compiled by Omega." width="100%">
-</p>
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-cuda-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-cuda.webp"><img src="media/hub/head-cuda.webp" width="100%" alt="cuda.blood: LLM serving on NVIDIA GPUs, compiled by Omega. Its drop hops on a chip."></picture></p>
+
+<p align="center"><b>CUDA</b> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/SPIR.blood">SPIR</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/WebGPU.blood">WebGPU</a><br><a href="https://github.com/drakestapleton">All my projects</a></p>
 
 <p align="center">
   <a href="LICENSE"><img src="media/brand/badge-license.png" alt="License: MIT" height="28"></a>
@@ -13,7 +13,7 @@
 
 # CUDA.blood:&nbsp;LLM serving&nbsp;on NVIDIA&nbsp;GPUs, compiled&nbsp;by&nbsp;Omega
 
-One compiler, `omc`, builds the server from Omega source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
+One compiler, `omc`, builds the server from Omegese source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
 
 **Writing GPU kernels in Blood?** The separate [Blood GPU guide](gpu/README.md) uses `@kernel`, `@device` and `std.gpu` for double-precision work on NVIDIA GPUs: a small array library, atomics and a 3D gas flow solver. Start with [kernels.blood](gpu/grid/kernels.blood). It needs no model or server.
 
@@ -124,7 +124,7 @@ Measured 2026-12-18. [Receipt](https://github.com/drakestapleton/omega-mv/blob/m
 ```mermaid
 flowchart LR
   A["Your app"] -->|"OpenAI API"| B["HTTP server<br/>and tokenizer"]
-  B --> C["GPU kernels<br/>written in Omega"]
+  B --> C["GPU kernels<br/>written in Omegese"]
   C --> D["NVIDIA GPU"]
   O(["omc<br/>Omega compiler"]) -.builds.-> B
   O -.builds.-> C
@@ -147,7 +147,7 @@ flowchart LR
 ## More
 
 - [Apple Silicon study](docs/apple-silicon.md): unmodified `blood.cpp` compiled by Omega, with its video, stills and receipts.
-- [media/brand/](media/brand/): this page's art, drawn in Omega ([build.sh](media/brand/src/build.sh)).
+- [media/brand/](media/brand/): this page's art, drawn in Omegese ([build.sh](media/brand/src/build.sh)).
 - [omega-mv](https://github.com/drakestapleton/omega-mv): the compiler, GPU runtimes and serving source.
 
 <img src="media/brand/header-license.png" alt="" width="100%">
