@@ -17,7 +17,11 @@ These programs use the Blood compiler from [PR 11844](https://github.com/anomaly
 
 ## Try it
 
-Use Linux, GNU Make, Clang with the NVPTX backend, CUDA Toolkit tools (`ptxas`, `cuobjdump`) and a native Omega compiler for the CPU checks. The run targets also need a matching NVIDIA device and the CUDA driver. Only `bench` compiles CUDA C++. No model weights or network service is involved.
+**To run a finished program** you need Linux, a matching NVIDIA GPU and its normal driver. Nothing else.
+
+**To build or check these programs from source** you need more today: GNU Make, Clang with the NVPTX backend, NVIDIA's `ptxas` and `cuobjdump`, and a native Omega compiler for the CPU checks. Only `bench` compiles CUDA C++. No model weights or network service is involved.
+
+Omega is taking over that build step. Its Blood kernel compiler (`gpu/blood` in `https://omegese.com/git/omega-mv.git`) already compiles the three kernels in [kernels.blood](grid/kernels.blood) for the GB10 without Clang or NVIDIA's build tools, and the results match the CPU reference bit for bit. The Makefile here does not use it yet. The other kernels, and the H100, still need the tools above.
 
 From the repository root, with the patched compiler and its matching `std-store` already built, run the following for an H100 target. Use absolute tool paths. The first command works without a GPU.
 
