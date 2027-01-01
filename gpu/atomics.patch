@@ -1,0 +1,282 @@
+--- a/compiler/bir/ptx.blood
++++ b/compiler/bir/ptx.blood
+@@ -386,6 +386,14 @@ priv fn gpu_store_spec(name: str, constraints: str) -> PtxSpec {
+     gpu_builtin_spec(name, constraints, true, false, false, false, true)
+ }
+ 
++// Atomics are relaxed, device-scope read-modify-writes on global memory. The side-effect
++// flag keeps a call whose result is unused and stops LLVM from removing or merging calls.
++// The memory clobber stops it from moving other accesses across them. They are not
++// convergent: no thread waits for another.
++priv fn gpu_atomic_spec(name: str, constraints: str) -> PtxSpec {
++    gpu_builtin_spec(name, constraints, true, false, false, false, true)
++}
++
+ pub fn gpu_builtin_ptx_spec(name: str) -> Option<PtxSpec> {
+     match name {
+         "gpu_tid_x" | "gpu_tid_y" | "gpu_tid_z"
+@@ -418,6 +426,15 @@ pub fn gpu_builtin_ptx_spec(name: str) -> Option<PtxSpec> {
+         "gpu_st_g_f64" => .Some(gpu_store_spec(name, "l,d,~{memory}")),
+         "gpu_st_g_v4_u32" => .Some(gpu_store_spec(name, "l,r,r,r,r,~{memory}")),
+         "gpu_st_g_v4_f32" => .Some(gpu_store_spec(name, "l,f,f,f,f,~{memory}")),
++        "gpu_atom_add_g_u32" | "gpu_atom_min_g_u32" | "gpu_atom_max_g_u32"
++            | "gpu_atom_xchg_g_u32" => .Some(gpu_atomic_spec(name, "=r,l,r,~{memory}")),
++        "gpu_atom_add_g_u64" | "gpu_atom_min_g_u64" | "gpu_atom_max_g_u64"
++            | "gpu_atom_xchg_g_u64" => .Some(gpu_atomic_spec(name, "=l,l,l,~{memory}")),
++        "gpu_atom_add_g_f64" | "gpu_atom_min_g_f64" | "gpu_atom_max_g_f64"
++            | "gpu_atom_xchg_g_f64" => .Some(gpu_atomic_spec(name, "=d,l,d,~{memory}")),
++        "gpu_atom_cas_g_u32" => .Some(gpu_atomic_spec(name, "=r,l,r,r,~{memory}")),
++        "gpu_atom_cas_g_u64" => .Some(gpu_atomic_spec(name, "=l,l,l,l,~{memory}")),
++        "gpu_atom_cas_g_f64" => .Some(gpu_atomic_spec(name, "=d,l,d,d,~{memory}")),
+         "gpu_ld_s_u8" | "gpu_ld_s_i8" => .Some(gpu_load_spec(name, "=b,r")),
+         "gpu_ld_s_u16" | "gpu_ld_s_i16" | "gpu_ld_s_f16" => .Some(gpu_load_spec(name, "=h,r")),
+         "gpu_ld_s_u32" | "gpu_ld_s_i32" => .Some(gpu_load_spec(name, "=r,r")),
+@@ -461,4 +478,4 @@ pub fn ptx_reg_matches_scalar(reg: PtxReg, sc: BirScalar) -> bool {
+         .B => sc is .U8 || sc is .I8
+         .Imm => is_int(sc)
+     }
+-}
+\ No newline at end of file
++}
+--- a/compiler/llvm/nvptx/ptx.blood
++++ b/compiler/llvm/nvptx/ptx.blood
+@@ -384,6 +384,75 @@ priv fn ptx_emit_gpu_direct(
+     false
+ }
+ 
++// f64 min and max have no atom instruction (PTX ISA 9.4, Table 41, PDF page 463), so they
++// run a compare-and-swap loop on the bit pattern. `beats` is the signed comparison under
++// which a number replaces the one in memory. The order is fixed whatever the arrival order:
++//   * numbers follow IEEE 754 totalOrder, so -0.0 is below +0.0;
++//   * any NaN replaces any number, and among NaNs the larger unsigned bit pattern wins.
++// Payloads are stored unchanged. No floating-point instruction reads either value, and the
++// loop tests the returned bits, so a NaN in memory cannot keep it spinning. Each failed
++// swap means that another write reached the word first. `uid` keeps labels distinct when
++// LLVM emits several copies of the block.
++priv fn ptx_atomic_f64_loop(beats: str) -> str {
++    let out: str = "{\n"
++    out.push(".reg .b64 amo_val, amo_old, amo_seen, amo_kv, amo_ko, amo_t;\n")
++    out.push(".reg .pred amo_p, amo_q, amo_vnan, amo_onan, amo_any;\n")
++    out.push("mov.b64 amo_val, $2;\n")
++    out.push("ld.relaxed.gpu.global.b64 amo_old, [$1];\n")
++    out.push("and.b64 amo_t, amo_val, 0x7fffffffffffffff;\n")
++    out.push("setp.gt.u64 amo_vnan, amo_t, 0x7ff0000000000000;\n")
++    out.push("shr.s64 amo_t, amo_val, 63;\n")
++    out.push("shr.u64 amo_t, amo_t, 1;\n")
++    out.push("xor.b64 amo_kv, amo_val, amo_t;\n")
++    out.push("BLOOD_AMO_RETRY_$${:uid}:\n")
++    out.push("and.b64 amo_t, amo_old, 0x7fffffffffffffff;\n")
++    out.push("setp.gt.u64 amo_onan, amo_t, 0x7ff0000000000000;\n")
++    out.push("shr.s64 amo_t, amo_old, 63;\n")
++    out.push("shr.u64 amo_t, amo_t, 1;\n")
++    out.push("xor.b64 amo_ko, amo_old, amo_t;\n")
++    out.push("setp.$beats.s64 amo_p, amo_kv, amo_ko;\n")
++    out.push("setp.gt.u64 amo_q, amo_val, amo_old;\n")
++    out.push("not.pred amo_any, amo_onan;\n")
++    out.push("or.pred amo_q, amo_q, amo_any;\n")
++    out.push("and.pred amo_q, amo_q, amo_vnan;\n")
++    out.push("or.pred amo_any, amo_vnan, amo_onan;\n")
++    out.push("@amo_any mov.pred amo_p, amo_q;\n")
++    out.push("@!amo_p bra BLOOD_AMO_DONE_$${:uid};\n")
++    out.push("atom.relaxed.gpu.global.cas.b64 amo_seen, [$1], amo_old, amo_val;\n")
++    out.push("setp.eq.b64 amo_p, amo_seen, amo_old;\n")
++    out.push("mov.b64 amo_old, amo_seen;\n")
++    out.push("@!amo_p bra BLOOD_AMO_RETRY_$${:uid};\n")
++    out.push("BLOOD_AMO_DONE_$${:uid}:\n")
++    out.push("mov.b64 $0, amo_old;\n")
++    out.push("}")
++    out
++}
++
++// Every form names its ordering and scope: `.relaxed.gpu` is atomic against all threads on
++// the device and orders no other access (PTX ISA 9.4, atom, PDF pages 461 to 463; scopes,
++// page 119). Supported types are Table 41 on page 463: add takes u32, u64 and f64, min and
++// max take u32 and u64, exch and cas take bit types. atom.add.f64 needs sm_60 and the
++// ordering qualifier needs sm_70 (page 466).
++priv fn ptx_atomic_asm(name: str) -> Option<str> {
++    let op: str = match name {
++        "atom_add_g_u32" => "add.u32",
++        "atom_add_g_u64" => "add.u64",
++        "atom_add_g_f64" => "add.f64",
++        "atom_min_g_u32" => "min.u32",
++        "atom_min_g_u64" => "min.u64",
++        "atom_max_g_u32" => "max.u32",
++        "atom_max_g_u64" => "max.u64",
++        "atom_xchg_g_u32" => "exch.b32",
++        "atom_xchg_g_u64" | "atom_xchg_g_f64" => "exch.b64",
++        "atom_cas_g_u32" => return .Some("atom.relaxed.gpu.global.cas.b32 $0, [$1], $2, $3;"),
++        "atom_cas_g_u64" | "atom_cas_g_f64" => return .Some("atom.relaxed.gpu.global.cas.b64 $0, [$1], $2, $3;"),
++        "atom_min_g_f64" => return .Some(ptx_atomic_f64_loop("lt")),
++        "atom_max_g_f64" => return .Some(ptx_atomic_f64_loop("gt")),
++        _ => return .None,
++    }
++    .Some("atom.relaxed.gpu.global.$op $$0, [$$1], $$2;")
++}
++
+ pub fn emit_ptx_op(
+     mut e: Emit,
+     mut fe: FnEmitter,
+@@ -460,7 +529,7 @@ pub fn emit_ptx_op(
+             }
+             "ld_g_nc_u32" => sp.asm_text = "ld.global.nc.b32 $0, [$1];",
+             "ld_g_nc_f32" => sp.asm_text = "ld.global.nc.f32 $0, [$1];",
+-            _ => fail BodyGap { reason: "unknown GPU builtin: $name" },
++            _ => sp.asm_text = ptx_atomic_asm(name) ?? fail BodyGap { reason: "unknown GPU builtin: $name" },
+         }
+     }
+ 
+@@ -526,4 +595,4 @@ pub fn emit_ptx_op(
+             push_ir_store(mut e.out, fe, item_ty, value, ptr, align)
+         }
+     }
+-}
+\ No newline at end of file
++}
+--- a/compiler/llvm/nvptx_tests.blood
++++ b/compiler/llvm/nvptx_tests.blood
+@@ -464,3 +464,112 @@ test "NVPTX rejects modules without kernels and mismatched ownership frames" {
+     }
+     assert gap == "NVPTX ownership frame count does not match the module"
+ }
++
++// Type 1 is u32, 2 is u64 and 3 is f64. The destination is never read.
++priv fn nvptx_atomic_scalar(ty: u32) -> BirScalar {
++    match ty {
++        1u32 => .U32,
++        2u32 => .U64,
++        _ => .F64,
++    }
++}
++
++priv fn nvptx_atomic_module(name: str, dst_ty: u32, addr_ty: u32, val_ty: u32, operands: u64) -> BirModule {
++    let args: Vec<u32> = [1u32, 2u32]
++    if operands == 3u64 { args.push(2u32) }
++    let f = nvptx_body_kernel(0, "atomic", [dst_ty, addr_ty, val_ty, 0], [
++        ir_probe_const(1, .Scalar { scalar: nvptx_atomic_scalar(addr_ty), bits: 4096 }),
++        ir_probe_const(2, .Scalar { scalar: nvptx_atomic_scalar(val_ty), bits: 7 }),
++        ir_probe_inst(.Ptx { dst: .Some(0), args, spec: name.clone(), imm_mask: 0, imms: [] }),
++        ir_probe_const(3, .Unit),
++    ], 3)
++    nvptx_module([.Unit, ty_scalar(.U32), ty_scalar(.U64), ty_scalar(.F64)], [f])
++}
++
++priv fn nvptx_atomic_ir(name: str, ty: u32, operands: u64) -> str fails { BodyGap } {
++    nvptx_emit(nvptx_atomic_module(name, ty, 2u32, ty, operands))?.ir
++}
++
++// One row per entry: builtin, value type, operand count, LLVM type, constraints, instruction.
++priv fn nvptx_atomic_rows() -> Vec<(str, u32, u64, str, str, str)> {
++    [
++        ("gpu_atom_add_g_u32", 1u32, 2u64, "i32", "=r,l,r", "add.u32 $0, [$1], $2;"),
++        ("gpu_atom_add_g_u64", 2u32, 2u64, "i64", "=l,l,l", "add.u64 $0, [$1], $2;"),
++        ("gpu_atom_add_g_f64", 3u32, 2u64, "double", "=d,l,d", "add.f64 $0, [$1], $2;"),
++        ("gpu_atom_min_g_u32", 1u32, 2u64, "i32", "=r,l,r", "min.u32 $0, [$1], $2;"),
++        ("gpu_atom_min_g_u64", 2u32, 2u64, "i64", "=l,l,l", "min.u64 $0, [$1], $2;"),
++        ("gpu_atom_min_g_f64", 3u32, 2u64, "double", "=d,l,d", "cas.b64 amo_seen, [$1], amo_old, amo_val;"),
++        ("gpu_atom_max_g_u32", 1u32, 2u64, "i32", "=r,l,r", "max.u32 $0, [$1], $2;"),
++        ("gpu_atom_max_g_u64", 2u32, 2u64, "i64", "=l,l,l", "max.u64 $0, [$1], $2;"),
++        ("gpu_atom_max_g_f64", 3u32, 2u64, "double", "=d,l,d", "cas.b64 amo_seen, [$1], amo_old, amo_val;"),
++        ("gpu_atom_xchg_g_u32", 1u32, 2u64, "i32", "=r,l,r", "exch.b32 $0, [$1], $2;"),
++        ("gpu_atom_xchg_g_u64", 2u32, 2u64, "i64", "=l,l,l", "exch.b64 $0, [$1], $2;"),
++        ("gpu_atom_xchg_g_f64", 3u32, 2u64, "double", "=d,l,d", "exch.b64 $0, [$1], $2;"),
++        ("gpu_atom_cas_g_u32", 1u32, 3u64, "i32", "=r,l,r,r", "cas.b32 $0, [$1], $2, $3;"),
++        ("gpu_atom_cas_g_u64", 2u32, 3u64, "i64", "=l,l,l,l", "cas.b64 $0, [$1], $2, $3;"),
++        ("gpu_atom_cas_g_f64", 3u32, 3u64, "double", "=d,l,d,d", "cas.b64 $0, [$1], $2, $3;"),
++    ]
++}
++
++test "GPU atomic table entries keep side effects and the memory clobber and stay non-convergent" {
++    let rows = nvptx_atomic_rows()
++    assert rows.len() == 15
++    for row in rows {
++        let (name, _, _, _, cons, _) = row
++        let .Some(spec) = gpu_builtin_ptx_spec(name) else { assert false; return }
++        assert spec.asm_text == "__blood_$name"
++        assert spec.constraints == "$cons,~{memory}"
++        assert spec.sideeffect && spec.memory
++        assert !spec.pure && !spec.readonly && !spec.convergent && !spec.infer
++        assert is_gpu_builtin_intrinsic(name)
++    }
++    for name in [
++        "gpu_atom_add_g_i32", "gpu_atom_add_g_i64", "gpu_atom_add_g_f32", "gpu_atom_add_g_u8",
++        "gpu_atom_add_s_u32", "gpu_atom_sub_g_u32", "gpu_atom_cas_g_f32",
++    ] {
++        assert gpu_builtin_ptx_spec(name) is .None
++    }
++}
++
++test "every GPU atomic emits a relaxed device-scope instruction and keeps an unused result" {
++    for row in nvptx_atomic_rows() {
++        let (name, ty, operands, llty, cons, inst) = row
++        let ir = nvptx_atomic_ir(name, ty, operands)?
++        assert ir.contains(" = call $llty asm sideeffect \"")
++        assert ir.contains("atom.relaxed.gpu.global.$inst")
++        assert ir.contains("\"$cons,~{memory}\"(i64 ")
++        assert ir.count(" asm ") == 1
++        assert !ir.contains("memory(none)") && !ir.contains("memory(read)")
++        assert !ir.contains("__blood_gpu_")
++    }
++}
++
++test "f64 min and max compare bits in a retry loop with per-copy labels" {
++    let low = nvptx_atomic_ir("gpu_atom_min_g_f64", 3u32, 2u64)?
++    let high = nvptx_atomic_ir("gpu_atom_max_g_f64", 3u32, 2u64)?
++    assert low.contains("setp.lt.s64 amo_p, amo_kv, amo_ko;")
++    assert !low.contains("setp.gt.s64")
++    assert high.contains("setp.gt.s64 amo_p, amo_kv, amo_ko;")
++    assert !high.contains("setp.lt.s64")
++    for ir in [low, high] {
++        assert ir.contains("ld.relaxed.gpu.global.b64 amo_old, [$$1];")
++        assert ir.contains("BLOOD_AMO_RETRY_$${:uid}:")
++        assert ir.contains("@!amo_p bra BLOOD_AMO_RETRY_$${:uid};")
++        assert ir.contains("setp.eq.b64 amo_p, amo_seen, amo_old;")
++        assert !ir.contains("min.f64") && !ir.contains("max.f64")
++        assert !ir.contains("setp.lt.f64") && !ir.contains("setp.gt.f64")
++    }
++}
++
++test "GPU atomics refuse wrong value, result and address types" {
++    let operand = "PTX operand does not match its scalar constraint"
++    let result = "PTX output does not match its scalar constraint"
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_add_g_u32", 1u32, 2u32, 2u32, 2u64)) == operand
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_add_g_f64", 3u32, 2u32, 2u32, 2u64)) == operand
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_xchg_g_u64", 2u32, 2u32, 3u32, 2u64)) == operand
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_add_g_u32", 1u32, 1u32, 1u32, 2u64)) == operand
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_cas_g_u64", 2u32, 2u32, 1u32, 3u64)) == operand
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_min_g_u32", 2u32, 2u32, 1u32, 2u64)) == result
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_add_g_u32", 1u32, 2u32, 1u32, 3u64)) == "PTX input count mismatch"
++    assert nvptx_gap(nvptx_atomic_module("gpu_atom_add_g_i32", 1u32, 2u32, 1u32, 2u64)) == "invalid PTX specification"
++}
+--- a/std/gpu.blood
++++ b/std/gpu.blood
+@@ -221,6 +221,30 @@ pub fn st_s_u64(addr: u32, v: u64) = @intrinsic("gpu_st_s_u64");
+ pub fn st_s_i64(addr: u32, v: i64) = @intrinsic("gpu_st_s_i64");
+ pub fn st_s_f64(addr: u32, v: f64) = @intrinsic("gpu_st_s_f64");
+ 
++// Atomics on global memory. Each is atomic against every thread on the device, is relaxed
++// (it orders no other access) and returns the value the address held just before it. The
++// address must be naturally aligned. Do not mix them with plain loads or stores of the same
++// word while threads may race. Add wraps for integers; f64 add rounds to nearest even, so
++// the result of inexact sums depends on arrival order. f64 exchange and compare-and-swap
++// work on the 64 bits: -0.0 differs from 0.0, and a NaN matches only the same pattern.
++// f64 min and max order -0.0 below 0.0 and let any NaN replace a number; among NaNs the
++// larger unsigned bit pattern wins, so the result does not depend on arrival order.
++pub fn atomic_add_g_u32(addr: u64, v: u32) -> u32 = @intrinsic("gpu_atom_add_g_u32");
++pub fn atomic_add_g_u64(addr: u64, v: u64) -> u64 = @intrinsic("gpu_atom_add_g_u64");
++pub fn atomic_add_g_f64(addr: u64, v: f64) -> f64 = @intrinsic("gpu_atom_add_g_f64");
++pub fn atomic_min_g_u32(addr: u64, v: u32) -> u32 = @intrinsic("gpu_atom_min_g_u32");
++pub fn atomic_min_g_u64(addr: u64, v: u64) -> u64 = @intrinsic("gpu_atom_min_g_u64");
++pub fn atomic_min_g_f64(addr: u64, v: f64) -> f64 = @intrinsic("gpu_atom_min_g_f64");
++pub fn atomic_max_g_u32(addr: u64, v: u32) -> u32 = @intrinsic("gpu_atom_max_g_u32");
++pub fn atomic_max_g_u64(addr: u64, v: u64) -> u64 = @intrinsic("gpu_atom_max_g_u64");
++pub fn atomic_max_g_f64(addr: u64, v: f64) -> f64 = @intrinsic("gpu_atom_max_g_f64");
++pub fn atomic_xchg_g_u32(addr: u64, v: u32) -> u32 = @intrinsic("gpu_atom_xchg_g_u32");
++pub fn atomic_xchg_g_u64(addr: u64, v: u64) -> u64 = @intrinsic("gpu_atom_xchg_g_u64");
++pub fn atomic_xchg_g_f64(addr: u64, v: f64) -> f64 = @intrinsic("gpu_atom_xchg_g_f64");
++pub fn atomic_cas_g_u32(addr: u64, expected: u32, desired: u32) -> u32 = @intrinsic("gpu_atom_cas_g_u32");
++pub fn atomic_cas_g_u64(addr: u64, expected: u64, desired: u64) -> u64 = @intrinsic("gpu_atom_cas_g_u64");
++pub fn atomic_cas_g_f64(addr: u64, expected: f64, desired: f64) -> f64 = @intrinsic("gpu_atom_cas_g_f64");
++
+ pub fn arch_from_compute_cap(major: i32, minor: i32) -> Option<str> {
+     if major == 8i32 && minor == 9i32 { .Some("sm_89") }
+     else if major == 9i32 && minor == 0i32 { .Some("sm_90a") }
