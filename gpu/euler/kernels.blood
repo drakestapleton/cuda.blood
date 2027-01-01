@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MIT
+// 3D compressible Euler equations, ideal gas with gamma 1.4, in f64.
+// README.md states the layout and the order of arithmetic. The CPU reference
+// depends on that order, so do not regroup any expression here.
+namespace euler
+
+// Primitive values of one state. un is the velocity normal to the face,
+// ut1 and ut2 the two tangential velocities.
+@derive(Copy)
+struct Prim { r: f64, un: f64, ut1: f64, ut2: f64, p: f64 }
+
+// Five numbers per face: mass, normal momentum, two tangential momenta, energy.
+@derive(Copy)
+struct Five { d: f64, mn: f64, mt1: f64, mt2: f64, e: f64 }
+
+// Order-free and sign-symmetric sum of three: sort, add once from the small end
+// and once from the large end, and average. Permuting the arguments changes
+// nothing, which makes axis permutations exact, and negating all of them negates
+// the result, which makes mirroring exact.
+@device
+priv fn sum3(a: f64, b: f64, c: f64) -> f64 {
+    let low = if a < b { a } else { b }
+    let high = if a < b { b } else { a }
+    let first = if c < low { c } else { low }
+    let last = if c < high { high } else { c }
+    let middle = if c < low { low } else if c < high { c } else { high }
+    0.5 * (((first + middle) + last) + ((last + middle) + first))
+}
+
+// Van Leer limited slope from the two one-sided differences.
+@device
+priv fn limit(a: f64, b: f64) -> f64 {
+    let ab = a * b
+    if ab > 0.0 { return (2.0 * ab) / (a + b) }
+    0.0
+}
+
+@device
+priv fn slopes(m: Prim, c: Prim, p: Prim) -> Prim {
+    Prim {
+        r: limit(c.r - m.r, p.r - c.r),
+        un: limit(c.un - m.un, p.un - c.un),
+        ut1: limit(c.ut1 - m.ut1, p.ut1 - c.ut1),
+        ut2: limit(c.ut2 - m.ut2, p.ut2 - c.ut2),
+        p: limit(c.p - m.p, p.p - c.p),
+    }
+}
+
+// State at the upper face of a cell.
+@device
+priv fn plus_half(q: Prim, s: Prim) -> Prim {
+    Prim {
+        r: q.r + 0.5 * s.r,
+        un: q.un + 0.5 * s.un,
+        ut1: q.ut1 + 0.5 * s.ut1,
+        ut2: q.ut2 + 0.5 * s.ut2,
+        p: q.p + 0.5 * s.p,
+    }
+}
+
+// State at the lower face of a cell.
+@device
+priv fn minus_half(q: Prim, s: Prim) -> Prim {
+    Prim {
+        r: q.r - 0.5 * s.r,
+        un: q.un - 0.5 * s.un,
+        ut1: q.ut1 - 0.5 * s.ut1,
+        ut2: q.ut2 - 0.5 * s.ut2,
+        p: q.p - 0.5 * s.p,
+    }
+}
+
+@device
+priv fn conserved(q: Prim) -> Five {
+    let squares = sum3(q.un * q.un, q.ut1 * q.ut1, q.ut2 * q.ut2)
+    Five {
+        d: q.r,
+        mn: q.r * q.un,
+        mt1: q.r * q.ut1,
+        mt2: q.r * q.ut2,
+        e: q.p / 0.4 + 0.5 * (q.r * squares),
+    }
+}
+
+@device
+priv fn flux_of(q: Prim, u: Five) -> Five {
+    Five {
+        d: u.mn,
+        mn: u.mn * q.un + q.p,
+        mt1: u.mn * q.ut1,
+        mt2: u.mn * q.ut2,
+        e: q.un * (u.e + q.p),
+    }
+}
+
+// HLLC flux of the star region on side k. s is the side's wave speed, w is
+// r * (s - un) for that side and star is the contact speed.
+@device
+priv fn star_flux(q: Prim, s: f64, w: f64, star: f64) -> Five {
+    let u = conserved(q)
+    let f = flux_of(q, u)
+    let k = w / (s - star)
+    let energy = u.e / q.r + (star - q.un) * (star + q.p / w)
+    Five {
+        d: f.d + s * (k - u.d),
+        mn: f.mn + s * (k * star - u.mn),
+        mt1: f.mt1 + s * (k * q.ut1 - u.mt1),
+        mt2: f.mt2 + s * (k * q.ut2 - u.mt2),
+        e: f.e + s * (k * energy - u.e),
+    }
+}
+
+// HLLC approximate Riemann solver with Davis wave speed bounds. The tests are
+// strict and a contact at rest takes the mean of both star fluxes, so that a
+// mirrored problem gives the mirrored flux.
+@device
+priv fn hllc(l: Prim, r: Prim) -> Five {
+    let al = std.f64.sqrt((1.4 * l.p) / l.r)
+    let ar = std.f64.sqrt((1.4 * r.p) / r.r)
+    let l1 = l.un - al
+    let r1 = r.un - ar
+    let sl = if l1 < r1 { l1 } else { r1 }
+    let l2 = l.un + al
+    let r2 = r.un + ar
+    let sr = if l2 > r2 { l2 } else { r2 }
+    if sl > 0.0 { return flux_of(l, conserved(l)) }
+    if sr < 0.0 { return flux_of(r, conserved(r)) }
+    let wl = l.r * (sl - l.un)
+    let wr = r.r * (sr - r.un)
+    let star = ((r.p - l.p) + (wl * l.un - wr * r.un)) / (wl - wr)
+    if star > 0.0 { return star_flux(l, sl, wl, star) }
+    if star < 0.0 { return star_flux(r, sr, wr, star) }
+    let a = star_flux(l, sl, wl, star)
+    let b = star_flux(r, sr, wr, star)
+    Five {
+        d: 0.5 * (a.d + b.d),
+        mn: 0.5 * (a.mn + b.mn),
+        mt1: 0.5 * (a.mt1 + b.mt1),
+        mt2: 0.5 * (a.mt2 + b.mt2),
+        e: 0.5 * (a.e + b.e),
+    }
+}
+
+// Read one cell of the primitive buffer. fn_, f1 and f2 name the velocity
+// fields that are normal and tangential for the current direction.
+@device
+priv fn load(w: std.gpu.Ptr<f64>, n: u64, i: u64, fn_: u64, f1: u64, f2: u64) -> Prim {
+    Prim {
+        r: w[i],
+        un: w[fn_ * n + i],
+        ut1: w[f1 * n + i],
+        ut2: w[f2 * n + i],
+        p: w[4 * n + i],
+    }
+}
+
+// Flux through the upper face minus flux through the lower face for the cell
+// at index i, position c of len along a direction with the given index stride.
+// Outside the grid the edge cell repeats (transmissive boundary).
+@device
+priv fn face_difference(w: std.gpu.Ptr<f64>, n: u64, i: u64, c: u64, len: u64,
+                        stride: u64, fn_: u64, f1: u64, f2: u64) -> Five {
+    let m1 = if c >= 1 { i - stride } else { i }
+    let m2 = if c >= 2 { i - 2 * stride } else { m1 }
+    let p1 = if c + 1 < len { i + stride } else { i }
+    let p2 = if c + 2 < len { i + 2 * stride } else { p1 }
+    let qm2 = load(w, n, m2, fn_, f1, f2)
+    let qm1 = load(w, n, m1, fn_, f1, f2)
+    let q0 = load(w, n, i, fn_, f1, f2)
+    let qp1 = load(w, n, p1, fn_, f1, f2)
+    let qp2 = load(w, n, p2, fn_, f1, f2)
+    let below = slopes(qm2, qm1, q0)
+    let here = slopes(qm1, q0, qp1)
+    let above = slopes(q0, qp1, qp2)
+    let low = hllc(plus_half(qm1, below), minus_half(q0, here))
+    let high = hllc(plus_half(q0, here), minus_half(qp1, above))
+    Five {
+        d: high.d - low.d,
+        mn: high.mn - low.mn,
+        mt1: high.mt1 - low.mt1,
+        mt2: high.mt2 - low.mt2,
+        e: high.e - low.e,
+    }
+}
+
+// Sum of the three directional flux differences, in global component order:
+// d, mn = x momentum, mt1 = y momentum, mt2 = z momentum, e.
+@device
+priv fn divergence(w: std.gpu.Ptr<f64>, nx: u32, ny: u32, nz: u32, i: u32) -> Five {
+    let row = nx.to_u64()
+    let plane = row * ny.to_u64()
+    let n = plane * nz.to_u64()
+    let at = i.to_u64()
+    let x = at % row
+    let y = (at / row) % ny.to_u64()
+    let z = at / plane
+    // Velocity fields are 1 (x), 2 (y) and 3 (z), rotated per direction.
+    let dx = face_difference(w, n, at, x, row, 1, 1, 2, 3)
+    let dy = face_difference(w, n, at, y, ny.to_u64(), row, 2, 3, 1)
+    let dz = face_difference(w, n, at, z, nz.to_u64(), plane, 3, 1, 2)
+    Five {
+        d: sum3(dx.d, dy.d, dz.d),
+        mn: sum3(dx.mn, dy.mt2, dz.mt1),
+        mt1: sum3(dx.mt1, dy.mn, dz.mt2),
+        mt2: sum3(dx.mt2, dy.mt1, dz.mn),
+        e: sum3(dx.e, dy.e, dz.e),
+    }
+}
+
+// Conserved to primitive for every cell. A cell with a density or pressure that
+// is not finite and positive stores tag, the number of this launch, in bad[0].
+// Every writer in one launch stores the same value. Once an earlier launch has
+// failed, later launches leave the state alone, so the host can read back the
+// exact state that failed after a single synchronization at the end.
+@kernel("primitives")
+pub fn primitives(u: std.gpu.Ptr<f64>, w: std.gpu.Ptr<f64>,
+                  bad: std.gpu.Ptr<u64>, cells: u32, tag: u64) {
+    let lane = std.gpu.global_id_x()
+    if lane >= cells { return }
+    let seen = bad[0]
+    if seen != 0 && seen != tag { return }
+    let i = lane.to_u64()
+    let n = cells.to_u64()
+    let r = u[i]
+    let mx = u[n + i]
+    let my = u[2 * n + i]
+    let mz = u[3 * n + i]
+    let e = u[4 * n + i]
+    let vx = mx / r
+    let vy = my / r
+    let vz = mz / r
+    let p = 0.4 * (e - 0.5 * sum3(mx * vx, my * vy, mz * vz))
+    w[i] = r
+    w[n + i] = vx
+    w[2 * n + i] = vy
+    w[3 * n + i] = vz
+    w[4 * n + i] = p
+    if !(r > 0.0 && r - r == 0.0 && p > 0.0 && p - p == 0.0) { bad[0] = tag }
+}
+
+// First Runge-Kutta stage: u1 = u - lambda * D(w), with w from u.
+@kernel("stage_first")
+pub fn stage_first(u: std.gpu.Ptr<f64>, w: std.gpu.Ptr<f64>, u1: std.gpu.Ptr<f64>,
+                   bad: std.gpu.Ptr<u64>,
+                   nx: u32, ny: u32, nz: u32, lambda: f64) {
+    let lane = std.gpu.global_id_x()
+    let cells = nx * ny * nz
+    if lane >= cells || bad[0] != 0 { return }
+    let i = lane.to_u64()
+    let n = cells.to_u64()
+    let d = divergence(w, nx, ny, nz, lane)
+    u1[i] = u[i] - lambda * d.d
+    u1[n + i] = u[n + i] - lambda * d.mn
+    u1[2 * n + i] = u[2 * n + i] - lambda * d.mt1
+    u1[3 * n + i] = u[3 * n + i] - lambda * d.mt2
+    u1[4 * n + i] = u[4 * n + i] - lambda * d.e
+}
+
+// Second stage, in place: u = 0.5 * u + 0.5 * (u1 - lambda * D(w)), with w
+// from u1. A thread reads and writes only its own cell of u.
+@kernel("stage_second")
+pub fn stage_second(u1: std.gpu.Ptr<f64>, w: std.gpu.Ptr<f64>, u: std.gpu.Ptr<f64>,
+                    bad: std.gpu.Ptr<u64>,
+                    nx: u32, ny: u32, nz: u32, lambda: f64) {
+    let lane = std.gpu.global_id_x()
+    let cells = nx * ny * nz
+    if lane >= cells || bad[0] != 0 { return }
+    let i = lane.to_u64()
+    let n = cells.to_u64()
+    let d = divergence(w, nx, ny, nz, lane)
+    u[i] = 0.5 * u[i] + 0.5 * (u1[i] - lambda * d.d)
+    u[n + i] = 0.5 * u[n + i] + 0.5 * (u1[n + i] - lambda * d.mn)
+    u[2 * n + i] = 0.5 * u[2 * n + i] + 0.5 * (u1[2 * n + i] - lambda * d.mt1)
+    u[3 * n + i] = 0.5 * u[3 * n + i] + 0.5 * (u1[3 * n + i] - lambda * d.mt2)
+    u[4 * n + i] = 0.5 * u[4 * n + i] + 0.5 * (u1[4 * n + i] - lambda * d.e)
+}
