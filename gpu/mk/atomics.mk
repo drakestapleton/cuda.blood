@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Native GPU atomics. Use with the main Makefile:
-#   make -C gpu -f Makefile -f mk/atomics.mk <target> TOOLCHAIN=<dir> OMC=<omc>
+# Native GPU atomics. The main Makefile includes this file:
+#   make -C gpu <target> TOOLCHAIN=<dir> OMC=<omc>
 
 # Case NN of oracle.om: tens digit 0 u32, 1 u64, 2 f64; units digit 0 add, 1 min, 2 max,
 # 3 exchange, 4 compare-and-swap, 5 compare-and-swap loop, 6 unused results.

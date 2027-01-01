@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Blood kernels against a CUDA C++ twin on a physical device.
-# Use after the main Makefile:  make -C gpu -f Makefile -f mk/bench.mk bench-check
+# The main Makefile includes this file:  make -C gpu bench-check
 NVCC ?= /usr/local/cuda/bin/nvcc
 BENCH_DIR ?= $(run)
 bench_dir := $(abspath $(BENCH_DIR))

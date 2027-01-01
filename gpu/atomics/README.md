@@ -57,13 +57,13 @@ Compiler tests in `compiler/llvm/nvptx_tests.blood` check the table, the emitted
 From the repository root. Use absolute paths and a new toolchain directory. The compiler and sanitizer settings are the ones in [the GPU guide](../README.md).
 
 ```sh
-make -C gpu -f Makefile -f mk/atomics.mk atomics-bootstrap ARCHIVE="$ARCHIVE" SEED="$SEED" TOOLCHAIN="$TC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-compiler-test TOOLCHAIN="$TC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-check     TOOLCHAIN="$TC" OMC="$OMC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-test      TOOLCHAIN="$TC" OMC="$OMC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-memcheck  TOOLCHAIN="$TC" OMC="$OMC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-racecheck TOOLCHAIN="$TC" OMC="$OMC"
-make -C gpu -f Makefile -f mk/atomics.mk atomics-synccheck TOOLCHAIN="$TC" OMC="$OMC"
+make -C gpu atomics-bootstrap ARCHIVE="$ARCHIVE" SEED="$SEED" TOOLCHAIN="$TC"
+make -C gpu atomics-compiler-test TOOLCHAIN="$TC"
+make -C gpu atomics-check     TOOLCHAIN="$TC" OMC="$OMC"
+make -C gpu atomics-test      TOOLCHAIN="$TC" OMC="$OMC"
+make -C gpu atomics-memcheck  TOOLCHAIN="$TC" OMC="$OMC"
+make -C gpu atomics-racecheck TOOLCHAIN="$TC" OMC="$OMC"
+make -C gpu atomics-synccheck TOOLCHAIN="$TC" OMC="$OMC"
 ```
 
 `atomics-check` needs no GPU. It inspects the PTX and machine code, rejects empty results and confirms that wrong types are compile errors.

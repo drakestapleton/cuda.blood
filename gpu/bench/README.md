@@ -10,9 +10,9 @@ You need the Blood compiler from the [main GPU guide](../README.md), a native Om
 ```sh
 export BLOOD_CC="$(command -v clang-18)"
 export BLOOD_PTXAS="$(command -v ptxas)"
-make -C gpu -f Makefile -f mk/bench.mk bench-check    BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/bench.mk bench-sanitize BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/bench.mk bench          BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu bench-check    BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu bench-sanitize BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu bench          BLOOD="$BLOOD" OMC="$OMC"
 ```
 
 Each command writes to a new directory under `gpu/build/`. `bench-check` takes no timing. `bench` runs the check first, then writes `samples.txt`, `results.txt`, `facts.txt` and `state.log`.

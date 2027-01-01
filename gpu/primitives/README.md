@@ -58,7 +58,7 @@ The two groupings differ. For 256 elements that are zero except `2^54, 1` at pos
 From the repository root, with the compiler that has the atomic add and with `OMC` set to a verified Omega compiler:
 
 ```sh
-M="make -C gpu -f Makefile -f mk/primitives.mk BLOOD=$BLOOD OMC=$OMC"
+M="make -C gpu BLOOD=$BLOOD OMC=$OMC"
 $M primitives-check        # host only: generated code and input refusals
 $M primitives-test         # GPU: results, refusals and the controls
 $M primitives-memcheck

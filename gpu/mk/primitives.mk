@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Checks for gpu/bloodgpu through the program in gpu/primitives. Use with the
-# main Makefile: make -C gpu -f Makefile -f mk/primitives.mk primitives-test
+# main Makefile, which includes this file: make -C gpu primitives-test
 # The histogram needs a BLOOD compiler that has std.gpu.atomic_add_g_u64.
 
 # Order of the files in one process, so the Workspace is reused both growing
@@ -92,7 +92,7 @@ primitives-test: primitives-check
 	cmp "$(run)/expected.bin" "$(run)/actual.bin"
 	cd "$(run)" && $(prim_gpu) refusals.log ./primitives --refusals || { cat refusals.log; exit 1; }
 	cat "$(run)/refusals.log"
-	$(MAKE) --no-print-directory -f Makefile -f mk/primitives.mk primitives-controls OUT="$(run)"
+	$(MAKE) --no-print-directory primitives-controls OUT="$(run)"
 	$(xid_end)
 	sha256sum "$(run)/primitives" "$(run)/bloodgpu.cubin" "$(run)/expected.bin" "$(run)/actual.bin"
 	@echo "FULL_WORKLOAD_GPU_PASS primitives: every result matched the reference bit for bit and every control failed."
@@ -123,7 +123,7 @@ primitives-controls: $(addprefix primitives-control-,$(prim_controls))
 
 primitives-control-%:
 	mkdir "$(run)/control-$*"
-	cp -R workspace.blood bloodgpu primitives "$(run)/control-$*/"
+	cp -R workspace.blood bloodgpu grid primitives "$(run)/control-$*/"
 	sed -i '$(control_sed.$*)' "$(run)/control-$*/$(control_file.$*)"
 	! cmp -s "$(control_file.$*)" "$(run)/control-$*/$(control_file.$*)"
 	cd "$(run)/control-$*/primitives" && "$(BLOOD)" build primitives.main -o "$(run)/control-$*/broken" > "$(run)/control-$*/build.log" 2>&1
