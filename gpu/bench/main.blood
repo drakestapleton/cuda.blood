@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Timing driver. The build places it next to a copy of ../grid/kernels.blood.
+// Timing driver. The build places it next to a copy of ../grid/kernels.blood and in a
+// workspace with ../bloodgpu.
 // To add a kernel, write one row function and one arm in `row`.
 namespace grid
-
-priv const BLOCK: u32 = 256
 
 priv fn number(at: u64) -> u64 needs { std.sys.Env } fails { std.Malformed, std.Overflow } {
     std.num.parse_u64(std.os.args()[at])?
@@ -49,59 +48,33 @@ priv fn heat_row(d: std.gpu.Device, x: [f64], n: u32, steps: u64, batches: u64,
     d.free(dst)?
 }
 
-priv fn tree_launch(blocks: u32) -> std.gpu.Launch {
-    std.gpu.Launch { grid: blocks, block: BLOCK, smem: BLOCK * 8 }
-}
-
-// One step is a whole reduction: every pass down to a single device scalar.
+// One step is a whole call of the library: every pass on the device, the wait for
+// it and the read of the one resulting double, as any user of bloodgpu gets it.
 // kind 0 is reduce_sum, 1 reduce_max, 2 dot_product.
 priv fn reduce_row(d: std.gpu.Device, x: [f64], y: [f64], kind: u32, steps: u64,
                    batches: u64, keep: bool, mut times: Vec<str>, mut result: Vec<u8>)
     needs { std.sys.Clock } fails { std.gpu.Error } {
     let xs = d.upload<f64>(x)?
     let ys = d.upload<f64>(y)?
-    let n = x.len().to_u32()
-    let levels: Vec<std.gpu.Buf<f64>> = Vec.new()
-    let count = n
-    loop {
-        count = (count - 1) / BLOCK + 1
-        levels.push(d.alloc<f64>(count.to_u64())?)
-        if count == 1 { break }
-    }
-    let first = levels[0]
-    let last = levels[levels.len() - 1]
+    let ws = bloodgpu.Workspace.new()
+    let scalar: f64 = 0.0
     for _batch in 0..batches {
         d.sync()?
         let start = std.sys.Clock.now()
         for _s in 0..steps {
-            let cfg = tree_launch(first.len.to_u32())
-            if kind == 0 {
-                reduce_sum.launch(xs, first, n, cfg)?
+            scalar = if kind == 0 {
+                bloodgpu.reduce_sum(d, mut ws, xs)?
             } else if kind == 1 {
-                reduce_max.launch(xs, first, n, cfg)?
+                bloodgpu.reduce_max(d, mut ws, xs)?
             } else {
-                dot_product.launch(xs, ys, first, n, cfg)?
-            }
-            for i in 1..levels.len() {
-                let from = levels[i - 1]
-                let into = levels[i]
-                let pass = tree_launch(into.len.to_u32())
-                if kind == 1 {
-                    reduce_max.launch(from, into, from.len.to_u32(), pass)?
-                } else {
-                    reduce_sum.launch(from, into, from.len.to_u32(), pass)?
-                }
+                bloodgpu.dot_product(d, mut ws, xs, ys)?
             }
         }
-        d.sync()?
         let ns = std.sys.Clock.now() - start
         times.push("$ns")
     }
-    if keep {
-        let values = d.download<f64>(last)?
-        for v in values { result.push_u64_le(v.to_bits()) }
-    }
-    for b in levels { d.free(b)? }
+    if keep { result.push_u64_le(scalar.to_bits()) }
+    ws.release(d)?
     d.free(ys)?
     d.free(xs)?
 }

@@ -1,0 +1,35 @@
+--- a/std/gpu.blood
++++ b/std/gpu.blood
+@@ -1233,17 +1233,21 @@
+     let arch: str = gpu_device_arch(s, gpu_device_slot(s, ordinal));
+     let images: Vec<EmbeddedImage> = embedded_images();
+     let matched: bool = false;
+-    for image in images {
+-        if image.arch == arch {
+-            matched = true;
+-            let module: u64 = gpu_module_locked(s, ordinal, image)?;
+-            let func: u64 = 0u64;
+-            let rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_module_function(gpu_fp(s, FP_MODULE_FUNCTION), mut func, module, name) };
+-            if rc == 0i32 {
+-                let pcount: u64 = gpu_cubin_param_count(image.addr, image.len, name);
+-                return gpu_function_add(s, ordinal, name, func, pcount)?
+-            } else if rc != 500i32 {
+-                fail gpu_driver_error("cuModuleGetFunction", rc)
++    // Each package has its own image. Ask the driver first about the images whose cubin lists
++    // the kernel, so that a launch does not cause failed lookups in the other packages.
++    for listed in [true, false] {
++        for image in images {
++            if image.arch == arch && (gpu_cubin_param_count(image.addr, image.len, name) != std.u64.MAX) == listed {
++                matched = true;
++                let module: u64 = gpu_module_locked(s, ordinal, image)?;
++                let func: u64 = 0u64;
++                let rc: i32 = provide { CudaDlSys } { CudaDlSys.cu_module_function(gpu_fp(s, FP_MODULE_FUNCTION), mut func, module, name) };
++                if rc == 0i32 {
++                    let pcount: u64 = gpu_cubin_param_count(image.addr, image.len, name);
++                    return gpu_function_add(s, ordinal, name, func, pcount)?
++                } else if rc != 500i32 {
++                    fail gpu_driver_error("cuModuleGetFunction", rc)
++                }
+             }
+         }
+     }

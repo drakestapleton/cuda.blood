@@ -6,30 +6,13 @@
 # 3 exchange, 4 compare-and-swap, 5 compare-and-swap loop, 6 unused results.
 # 27 compares against -0.0. 28 and 29 are f64 min and max with the values dealt out again.
 atomic_cases := 00 01 02 03 04 05 06 10 11 12 13 14 15 16 20 21 22 23 24 25 26 27 28 29
-atomic_tests := std/gpu_tests.blood compiler/codec/tests/codec_function_tests.blood \
-  compiler/llvm/nvptx_tests.blood
 atomic_sanitizers := atomics-memcheck atomics-racecheck atomics-synccheck
 
 .PHONY: atomics-bootstrap atomics-compiler-test atomics-build atomics-check atomics-test \
   $(atomic_sanitizers)
 
-# The same staged compiler workspace as `bootstrap`, with atomics.patch on top.
-atomics-bootstrap:
-	test -f "$(ARCHIVE)" && test -x "$(SEED)"
-	printf '%s  %s\n' "$(PR_SHA256)" "$(ARCHIVE)" | sha256sum -c -
-	mkdir -p "$(dir $(tc))"
-	mkdir "$(tc)"
-	mkdir "$(tc)/ws" "$(tc)/std-store"
-	tar --no-same-owner --no-same-permissions --strip-components=1 -xzf "$(ARCHIVE)" -C "$(tc)/ws" \
-	  $(addprefix blood-$(PR)/,package.blood std compiler pkg/binfmt pkg/core pkg/diff pkg/verify)
-	printf '%s\n' 'Workspace { members: ["std", "compiler", "pkg/binfmt", "pkg/core", "pkg/diff", "pkg/verify"] }' > "$(tc)/ws/workspace.blood"
-	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < sm121.patch
-	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < atomics.patch
-	cd "$(tc)/ws" && SOURCE_DATE_EPOCH=0 "$(abspath $(SEED))" build --db "$(tc)/db" blood.drive.main -o "$(tc)/blood"
-	cd "$(tc)/ws" && "$(tc)/blood" build --std-store "$(tc)/std-store"
-
-atomics-compiler-test:
-	cd "$(tc)/ws" && BLOOD_NO_VERDICT_CACHE=1 "$(tc)/blood" test $(atomic_tests)
+atomics-bootstrap: bootstrap
+atomics-compiler-test: compiler-test
 
 atomics-build:
 	mkdir -p "$(dir $(run))"

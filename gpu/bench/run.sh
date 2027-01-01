@@ -151,8 +151,8 @@ timing() {
 # Registers, spills, code bytes and instructions (NOP padding excluded) per kernel.
 facts() {
   echo "build kernel registers spill_store_bytes spill_load_bytes code_bytes instructions"
-  for build in blood cuda_sep cuda_fused; do
-    case $build in blood) kernels="heat_step $reductions" ;; *) kernels=heat_step ;; esac
+  for build in blood bloodgpu cuda_sep cuda_fused; do
+    case $build in bloodgpu) kernels=$reductions ;; *) kernels=heat_step ;; esac
     for k in $kernels; do
       log=$(sed -n "/Function properties for $k\$/,/Used /p" "$build.ptxas")
       regs=$(echo "$log" | sed -n 's/.*Used \([0-9]*\) registers.*/\1/p')

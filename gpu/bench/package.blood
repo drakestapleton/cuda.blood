@@ -2,6 +2,7 @@
 Package {
     name: "grid"
     entry: "grid.main"
+    deps: [Dep { name: "bloodgpu", allow_ffi: true }]
     caps: [.Fs, .Env, .Stdio, .Clock]
     ffi: Ffi {}
 }

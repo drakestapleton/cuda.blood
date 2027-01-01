@@ -20,55 +20,26 @@ priv fn collect(d: std.gpu.Device, b: std.gpu.Buf<f64>, mut results: Vec<u8>)
     for i in 0..(b.len - 1) { results.push_u64_le(values[i].to_bits()) }
 }
 
-priv const BLOCK: u32 = 256
-
-priv fn tree_launch(blocks: u32) -> std.gpu.Launch {
-    std.gpu.Launch { grid: blocks, block: BLOCK, smem: BLOCK * 8 }
+// The buffers end with a guard element. Give the library the n real values only.
+priv fn without_guard(b: std.gpu.Buf<f64>) -> std.gpu.Buf<f64> {
+    std.gpu.Buf<f64> { ptr: b.ptr, len: b.len - 1, bytes: b.bytes - 8 }
 }
 
-// All passes use the same stream. A pass only reads the preceding level,
-// so no block can overwrite input that another block still needs.
-priv fn finish(d: std.gpu.Device, levels: [std.gpu.Buf<f64>], maximum: bool,
-               mut results: Vec<u8>) fails { std.gpu.Error } {
-    for i in 1..levels.len() {
-        let src = levels[i - 1]
-        let dst = levels[i]
-        let cfg = tree_launch(dst.len.to_u32())
-        if maximum {
-            reduce_max.launch(src, dst, src.len.to_u32(), cfg)?
-        } else {
-            reduce_sum.launch(src, dst, src.len.to_u32(), cfg)?
-        }
-    }
-    d.sync()?
-    let scalar = d.download<f64>(levels[levels.len() - 1])?
-    results.push_u64_le(scalar[0].to_bits())
-}
-
+// The three scalars of one grid, from the shared library. It keeps the partial
+// values on the device and returns each scalar to the host.
 priv fn reductions(d: std.gpu.Device, x: std.gpu.Buf<f64>, y: std.gpu.Buf<f64>,
-                   n: u32) -> Vec<u8> needs { std.sys.Stdio } fails { std.gpu.Error } {
+                   mut ws: bloodgpu.Workspace) -> Vec<u8>
+    needs { std.sys.Stdio } fails { std.gpu.Error } {
+    std.sys.Stdio.eprintln("launch reduce_sum, reduce_max, dot_product")
     let results: Vec<u8> = Vec.with_capacity(24)
-    let levels: Vec<std.gpu.Buf<f64>> = Vec.new()
-    let count = n
-    loop {
-        count = (count - 1) / BLOCK + 1
-        levels.push(d.alloc<f64>(count.to_u64())?)
-        if count == 1 { break }
-    }
-    let first = levels[0]
-    let cfg = tree_launch(first.len.to_u32())
-    std.sys.Stdio.eprintln("launch reduce_sum, reduce_max, dot_product passes=${levels.len()}")
-    reduce_sum.launch(x, first, n, cfg)?
-    finish(d, levels.view_of(), false, mut results)?
-    reduce_max.launch(x, first, n, cfg)?
-    finish(d, levels.view_of(), true, mut results)?
-    dot_product.launch(x, y, first, n, cfg)?
-    finish(d, levels.view_of(), false, mut results)?
-    for b in levels { d.free(b)? }
+    results.push_u64_le(bloodgpu.reduce_sum(d, mut ws, x)?.to_bits())
+    results.push_u64_le(bloodgpu.reduce_max(d, mut ws, x)?.to_bits())
+    results.push_u64_le(bloodgpu.dot_product(d, mut ws, x, y)?.to_bits())
     results
 }
 
-priv fn run(raw: [u8], reduce: bool, mut device: Option<std.gpu.Device>) -> Vec<u8>
+priv fn run(raw: [u8], reduce: bool, mut device: Option<std.gpu.Device>,
+            mut ws: bloodgpu.Workspace) -> Vec<u8>
     needs { std.sys.Stdio } fails { std.gpu.Error } {
     if raw.len() < 32 {
         fail std.gpu.Error.InvalidArg { reason: "missing grid header" }
@@ -101,7 +72,7 @@ priv fn run(raw: [u8], reduce: bool, mut device: Option<std.gpu.Device>) -> Vec<
     let x = d.upload<f64>(xs.view_of())?
     let y = d.upload<f64>(ys.view_of())?
     if reduce {
-        let scalars = reductions(d, x, y, n)?
+        let scalars = reductions(d, without_guard(x), without_guard(y), mut ws)?
         d.free(y)?
         d.free(x)?
         return scalars
@@ -141,13 +112,15 @@ pub fn main() fails { std.gpu.Error, std.sys.IoError } {
         }
         let device: Option<std.gpu.Device> = .None
         defer { if device is .Some(d) { d.close() } }
+        let ws = bloodgpu.Workspace.new()
         for index in first..args.len() {
             let raw = std.sys.Fs.read(args[index])?
-            let results = run(raw.view_of(), reduce, mut device) catch { e => {
+            let results = run(raw.view_of(), reduce, mut device, mut ws) catch { e => {
                 std.sys.Stdio.eprintln(e.message())
                 fail e
             } }
             std.sys.Stdio.write_out(results.view_of())?
         }
+        if device is .Some(d) { ws.release(d)? }
     }
 }

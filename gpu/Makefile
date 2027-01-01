@@ -18,6 +18,8 @@ export BLOOD_GPU_ARCH := $(ARCH)
 fields := 1 2 3 4
 reductions := 5 6 7 8 9 A B
 trees := reduce_sum reduce_max dot_product
+# The reductions are kernels of the bloodgpu package. Blood writes one PTX file per
+# package, so the embedded copy of the library is checked by primitives-check.
 sanitizers := memcheck racecheck synccheck
 
 .PHONY: check bootstrap compiler-test build fixtures test $(sanitizers)
@@ -25,15 +27,19 @@ sanitizers := memcheck racecheck synccheck
 # Host-only. Check the PTX used for embedding as well as the standalone image.
 check: fixtures
 	grep -E 'code for $(ARCH)$$' "$(run)/grid.sass"
+	grep -E 'code for $(ARCH)$$' "$(run)/bloodgpu.sass"
 	# The two compiler entry points can emit functions in different orders.
 	set -e; for ptx in "$(run)/grid.ptx" "$(run)/embedded.ptx"; do \
-	  for name in daxpy heat_step limit_slopes $(trees); do \
+	  for name in daxpy heat_step limit_slopes; do \
 	    grep -Fq ".entry $$name(" "$$ptx"; \
 	    grep -Fq "Function : $$name" "$(run)/grid.sass"; \
 	  done; \
 	  for op in mul.rn add.rn div.rn; do \
 	    grep -Fq "$$op.f64" "$$ptx"; \
 	  done; \
+	  if grep -E '(fma|mad)[.].*f64|[.]f32' "$$ptx"; then exit 1; fi; \
+	done
+	set -e; for ptx in "$(run)/bloodgpu.ptx"; do \
 	  if grep -E '(fma|mad)[.].*f64|[.]f32' "$$ptx"; then exit 1; fi; \
 	  for name in $(trees); do \
 	    entry="$(run)/$$name.$${ptx##*/}"; \
@@ -51,7 +57,7 @@ check: fixtures
 	done
 	set -e; for name in $(trees); do \
 	  entry="$(run)/$$name.sass"; \
-	  sed -n "/Function : $$name$$/,/Function : /p" "$(run)/grid.sass" > "$$entry"; \
+	  sed -n "/Function : $$name$$/,/Function : /p" "$(run)/bloodgpu.sass" > "$$entry"; \
 	  for op in LDS.64 STS.64 BAR.SYNC; do grep -Fq "$$op" "$$entry"; done; \
 	  case $$name in \
 	    reduce_max) grep -Eq 'DSETP[.](GT|LT|GE|LE)' "$$entry" ;; \
@@ -89,11 +95,13 @@ bootstrap:
 	  $(addprefix blood-$(PR)/,package.blood std compiler pkg/binfmt pkg/core pkg/diff pkg/verify)
 	printf '%s\n' 'Workspace { members: ["std", "compiler", "pkg/binfmt", "pkg/core", "pkg/diff", "pkg/verify"] }' > "$(tc)/ws/workspace.blood"
 	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < sm121.patch
+	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < atomics.patch
+	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < lookup.patch
 	cd "$(tc)/ws" && SOURCE_DATE_EPOCH=0 "$(abspath $(SEED))" build --db "$(tc)/db" blood.drive.main -o "$(tc)/blood"
 	cd "$(tc)/ws" && "$(tc)/blood" build --std-store "$(tc)/std-store"
 
 compiler-test:
-	cd "$(tc)/ws" && "$(tc)/blood" test std/gpu_tests.blood \
+	cd "$(tc)/ws" && BLOOD_NO_VERDICT_CACHE=1 "$(tc)/blood" test std/gpu_tests.blood \
 	  compiler/codec/tests/codec_function_tests.blood compiler/llvm/nvptx_tests.blood
 
 build:
@@ -101,9 +109,12 @@ build:
 	mkdir "$(run)"
 	cd grid && "$(BLOOD)" check . && "$(BLOOD)" lint .
 	cd grid && "$(BLOOD)" build grid --emit=ptx --gpu-arch="$(ARCH)" -o "$(run)/grid.ptx"
+	cd bloodgpu && "$(BLOOD)" build bloodgpu --emit=ptx --gpu-arch="$(ARCH)" -o "$(run)/bloodgpu.ptx"
 	cd grid && "$(BLOOD)" build grid --emit=cubin --gpu-arch="$(ARCH)" -o "$(run)/grid.cubin"
+	cd bloodgpu && "$(BLOOD)" build bloodgpu --emit=cubin --gpu-arch="$(ARCH)" -o "$(run)/bloodgpu.cubin"
 	cd grid && BLOOD_NVPTX_DUMP_PTX="$(run)/embedded.ptx" "$(BLOOD)" build grid.main -o "$(run)/grid"
 	cuobjdump --dump-sass "$(run)/grid.cubin" > "$(run)/grid.sass"
+	cuobjdump --dump-sass "$(run)/bloodgpu.cubin" > "$(run)/bloodgpu.sass"
 
 fixtures: build
 	test -n "$(host)"
@@ -138,3 +149,7 @@ test $(sanitizers): check
 	  done; \
 	fi
 	@echo "All GPU fields and reductions matched bit for bit and the precision controls differed."
+
+# The parts of the library. Each file explains its own targets.
+include mk/atomics.mk mk/primitives.mk mk/bench.mk
+-include mk/euler.mk
