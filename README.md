@@ -15,7 +15,7 @@
 
 One compiler, `omc`, builds the server from Omega source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
 
-**Writing GPU kernels in Blood?** The separate [Blood GPU example](gpu/README.md) uses `@kernel`, `@device` and `std.gpu` to run double-precision vector and grid calculations on NVIDIA GPUs. Start with [kernels.blood](gpu/grid/kernels.blood). It needs no model or server.
+**Writing GPU kernels in Blood?** The separate [Blood GPU guide](gpu/README.md) uses `@kernel`, `@device` and `std.gpu` for double-precision work on NVIDIA GPUs: a small array library, atomics and a 3D gas flow solver. Start with [kernels.blood](gpu/grid/kernels.blood). It needs no model or server.
 
 <p align="center">
   <img src="media/brand/race.webp" alt="Cold start to first verified answer on DGX Spark: Omega 30.9 seconds, SGLang 287.2 seconds, vLLM 385.1 seconds." width="100%">

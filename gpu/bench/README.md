@@ -21,7 +21,7 @@ Each command writes to a new directory under `gpu/build/`. `bench-check` takes n
 
 * **Correctness first.** At 256 cubed, the Blood and the non-fused CUDA heat outputs must be byte-identical to the Omega reference. The three reductions must be byte-identical to an Omega reference that adds in the same tree order. The default (fused) CUDA build rounds differently, so it must stay within 1e-12 relative.
 * **Controls.** A twin built with one changed coefficient must be rejected by the byte comparison. `stats.om` must reject a sample file with a missing sample, a zero or a negative value.
-* **Timing.** One sample is the host clock around a batch of launches, with a device synchronization before and after, divided by the number of steps. A step is one heat update, or one whole reduction with all its passes.
+* **Timing.** One sample is the host clock around a batch of steps, with a device synchronization before and after, divided by the number of steps. A step is one heat update, or one whole call of a [bloodgpu](../bloodgpu) reduction with all its passes and the read of the result.
 * **Warm-up.** Each timed process runs one extra first batch, which is not counted.
 * **Interleaving.** In each pass every side of the heat stencil runs once, then each reduction. The order reverses from one pass to the next.
 * **Verdict.** A difference between two medians counts only if it is larger than the spread, which is the full range of samples of the noisier side. Otherwise the result is inconclusive.
@@ -34,6 +34,8 @@ Adding a kernel takes a row function and one arm of `row` in `main.blood`, a che
 Blood emits a separate multiply and add. `@kernel(fast_math: true)` on these kernels, built with Clang 18, produced no `fma.f64` either, so there is no fused Blood row. The matched pairing is Blood against CUDA with `-fmad=false`. The CUDA default is listed next to it as unmatched arithmetic.
 
 ## Results
+
+The reduction rows here and under Compiled code come from the earlier driver in that revision, which launched grid kernels directly and did not read the result back. The reductions now come from `bloodgpu` and have not been timed since. The heat kernel is unchanged.
 
 Run started 2027-01-01T05:01 UTC. Benchmark revision `764d943`. Blood PR 11844 at `324484f4` with `sm121.patch`, Clang 18, CUDA Toolkit 13.0.88, driver 580.173.02. Target: NVIDIA GB10, `sm_121`. 256 cubed doubles, 3 rounds of 4 passes of 3 counted batches, 20 steps per batch.
 
