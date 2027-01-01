@@ -47,11 +47,11 @@ fn racer y long tot long tnow long isus bool to void
     set_pen 196 230 255 200
     fill_rect 330 add y 8 w 6
   else
-    set_pen 142 156 170 255
+    set_pen 222 6 26 255
     fill_rect 330 y w 74
-    set_pen 220 226 232 160
+    set_pen 255 140 140 160
     fill_rect 330 add y 8 w 6
-    set_pen 142 156 170 255
+    set_pen 222 6 26 255
     draw_aa_disc f64 add 330 w f64 add y 37 37.0
   end
   put_time t fin
@@ -79,7 +79,7 @@ fn main to int
     end
     now = div mul k 3851 55
 
-    set_pen 6 8 11 255
+    set_pen 232 8 28 255
     draw_text F_MONO_HDR view r_title 963 63 1
     set_pen 168 255 0 255
     draw_text F_MONO_HDR view r_title 960 60 1
