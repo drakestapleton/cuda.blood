@@ -69,7 +69,7 @@ curl http://127.0.0.1:18091/v1/chat/completions -H 'Content-Type: application/js
 
 </details>
 
-Measured 2026-12-22 with the Omega 1.4.0 server, exact FP8 weights, prompts of about 9,500 tokens, prefix caching off. Wall energy comes from UPS readings in 10 W steps, and the Omega and SGLang energy ranges overlap. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md)
+Measured 2026-12-22 with the Omega 1.4.0 server, exact FP8 weights, prompts of about 9,500 tokens, prefix caching off. Wall energy comes from UPS readings in 10 W steps, and the Omega and SGLang energy ranges overlap. Omega's cold-start runs had the model files already cached in memory. [Receipt](https://github.com/drakestapleton/omega-mv/blob/main/docs/evidence/spark-gb10-energy-v2-20261222/RECEIPT.md)
 
 ### DGX Spark GB10: Qwen 4 35B-A3B
 

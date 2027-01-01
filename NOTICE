@@ -122,3 +122,5 @@ Previous releases retain their original licenses and notices. Immutable
 evidence, archived receipts, historical proof replays and the documents in
 docs/srcl/ preserve the terms and records of their respective revisions.
 See ACKNOWLEDGMENTS.md for the project history.
+
+CUDA.blood kernels/*.metal include code from blood.cpp (llama.blood), Copyright (c) 2026 Hemant, MIT License.

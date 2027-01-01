@@ -6,6 +6,8 @@ The Apple Silicon study from this repository. [Back to the front page](../README
 
 Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`, **0 lines changed**) directly into a self-signed 330,432 B Apple Silicon ARM64 Mach-O binary (`omega_blood`) using **Omega 2.1** (`omc --mode blood`): a standalone seeded compiler binary with an embedded pure-Omega Metal bridge linked directly to `/usr/lib/libSystem.B.dylib` (`1` dylib, `0` undefined symbols).
 
+The Metal shaders in [kernels/](../kernels/) are Omega's tuned versions of upstream's (MIT, Copyright (c) 2026 Hemant), so the GPU speed rows compare the tuned shaders with the originals.
+
 - **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](../render/)):** [media/omega_vs_blood.mp4](../media/omega_vs_blood.mp4) (`7.0 MiB`)
 - **Full verified receipts (physical Apple M2, 8 GB RAM, macOS 26.6.2):** [receipts/run.txt](../receipts/run.txt), [receipts/results.json](../receipts/results.json), [receipts/metrics.tsv](../receipts/metrics.tsv), [receipts/baseline.json](../receipts/baseline.json), [receipts/demo_capture.txt](../receipts/demo_capture.txt)
 - **Agent runbook:** [AGENTS.md](../AGENTS.md)
@@ -17,7 +19,7 @@ Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`
 Runs directly under macOS default `zsh` or `/bin/sh` (and Linux `aarch64` for cross-compile verification) using the standalone Omega 2.1 compiler binary (`omc`) and standard OS tools.
 
 ```sh
-git clone https://github.com/drakestapleton/omega.blood && cd omega.blood
+git clone https://github.com/drakestapleton/CUDA.blood && cd CUDA.blood
 
 # 1. Verify all 22 unmodified blood.cpp source hashes, compile omega_blood natively,
 #    verify exact 330,432 B Mach-O SHA-256 + 0 network symbols, and run Metal selfcheck (~5 seconds):
