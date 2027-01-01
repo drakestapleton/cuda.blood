@@ -12,7 +12,7 @@ prim_trees := reduce_sum reduce_max reduce_min dot_product arg_elements arg_part
 prim_kernels := $(prim_trees) scan_offsets histogram
 prim_controls := scan-offset last-index plain-add nan-bits reallocate range-refusal
 prim_sanitizers := primitives-memcheck primitives-racecheck primitives-synccheck
-prim_gpu := sh "$(CURDIR)/mk/primitives-gpu-run.sh"
+prim_gpu := sh "$(CURDIR)/mk/gpu-run.sh"
 
 # New NVIDIA Xid lines in the kernel log between the two steps fail the run.
 xid_start = journalctl -k -n 1 --show-cursor | sed -n 's/^-- cursor: //p' > "$(run)/xid.cursor" && test -s "$(run)/xid.cursor"

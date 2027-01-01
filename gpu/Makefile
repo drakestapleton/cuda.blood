@@ -21,6 +21,7 @@ trees := reduce_sum reduce_max dot_product
 # The reductions are kernels of the bloodgpu package. Blood writes one PTX file per
 # package, so the embedded copy of the library is checked by primitives-check.
 sanitizers := memcheck racecheck synccheck
+gpu_run := sh "$(CURDIR)/mk/gpu-run.sh"
 
 .PHONY: check bootstrap compiler-test build fixtures test $(sanitizers)
 
@@ -137,9 +138,9 @@ fixtures: build
 memcheck: options := --leak-check full
 $(sanitizers): runner = compute-sanitizer --tool $@ $(options) --error-exitcode 93 --log-file $(1)$@.log
 test $(sanitizers): check
-	cd "$(run)" && $(call runner) ./grid $(addsuffix .in,$(fields)) > actual.bin
+	cd "$(run)" && $(gpu_run) grid.err $(call runner) ./grid $(addsuffix .in,$(fields)) > actual.bin || { cat grid.err; exit 1; }
 	cmp "$(run)/expected.bin" "$(run)/actual.bin"
-	cd "$(run)" && $(call runner,reduce.) ./grid --reduce $(addsuffix .in,$(reductions)) > reduce.actual.bin
+	cd "$(run)" && $(gpu_run) reduce.err $(call runner,reduce.) ./grid --reduce $(addsuffix .in,$(reductions)) > reduce.actual.bin || { cat reduce.err; exit 1; }
 	cmp "$(run)/reduce.expected.bin" "$(run)/reduce.actual.bin"
 	@if test "$@" != test; then \
 	  set -e; for log in "$(run)/$@.log" "$(run)/reduce.$@.log"; do \
@@ -152,4 +153,4 @@ test $(sanitizers): check
 
 # The parts of the library. Each file explains its own targets.
 include mk/atomics.mk mk/primitives.mk mk/bench.mk
--include mk/euler.mk
+include mk/euler.mk mk/verify.mk

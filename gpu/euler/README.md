@@ -100,15 +100,15 @@ The kernel that computes primitive values also checks density and pressure. A fa
 
 ## Test it
 
-Until the main Makefile includes [mk/euler.mk](../mk/euler.mk), pass it with `-f`. Paths to `BLOOD` and `OMC` are absolute.
+The targets are in [mk/euler.mk](../mk/euler.mk). Paths to `BLOOD` and `OMC` are absolute.
 
 ```sh
-make -C gpu -f Makefile -f mk/euler.mk euler-check     BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/euler.mk euler-test      BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/euler.mk euler-memcheck  BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/euler.mk euler-racecheck BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/euler.mk euler-synccheck BLOOD="$BLOOD" OMC="$OMC"
-make -C gpu -f Makefile -f mk/euler.mk euler-large     BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-check     BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-test      BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-memcheck  BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-racecheck BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-synccheck BLOOD="$BLOOD" OMC="$OMC"
+make -C gpu euler-large     BLOOD="$BLOOD" OMC="$OMC"
 ```
 
 `euler-check` uses no GPU. It inspects the PTX and machine code, generates code for H100 (`sm_90a`, code generation only), checks the exact Sod solver and checks every refusal. The other targets open a CUDA device, fail on any new Xid line in the kernel log and write their artifacts under a fresh directory (`EULER_OUT`). If a context cannot be opened because the device is out of memory, the script waits and says so.
