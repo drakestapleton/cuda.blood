@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: MIT
+// Run every bloodgpu operation on each input file and write the results.
+namespace primitives
+
+priv const GUARD: f64 = -12345.5
+priv const GUARD_COUNT: u64 = 0x5eed_5eed_5eed_5eed
+
+priv struct Input {
+    bins: u64,
+    lo: f64,
+    hi: f64,
+    x: Vec<f64>,
+    y: Vec<f64>,
+}
+
+priv fn invalid(reason: str) fails { std.gpu.Error } {
+    fail std.gpu.Error.InvalidArg { reason: reason.clone() }
+}
+
+// Header: u32 n, u32 bins, f64 lo, f64 hi. Then n doubles of x and n of y.
+priv fn parse(raw: [u8]) -> Input fails { std.gpu.Error } {
+    if raw.len() < 24 { invalid("missing array header")? }
+    let n = std.bytes.load_u32_le(raw, 0).to_u64()
+    let bins = std.bytes.load_u32_le(raw, 4).to_u64()
+    if n == 0 || bins == 0 || raw.len() != 24 + 16 * n {
+        invalid("invalid array length or bin count")?
+    }
+    let lo = std.f64.from_bits(std.bytes.load_u64_le(raw, 8))
+    let hi = std.f64.from_bits(std.bytes.load_u64_le(raw, 16))
+    let x: Vec<f64> = Vec.with_capacity(n)
+    let y: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { x.push(std.f64.from_bits(std.bytes.load_u64_le(raw, 24 + 8 * i))) }
+    for i in 0..n { y.push(std.f64.from_bits(std.bytes.load_u64_le(raw, 24 + 8 * n + 8 * i))) }
+    Input { bins, lo, hi, x, y }
+}
+
+// A device array with one extra element that no operation may touch.
+priv fn guarded(d: std.gpu.Device, n: u64) -> std.gpu.Buf<f64> fails { std.gpu.Error } {
+    let fill: Vec<f64> = Vec.filled(n + 1, GUARD)
+    d.upload<f64>(fill.view_of())?
+}
+
+priv fn front<T: Copy>(b: std.gpu.Buf<T>, n: u64) -> std.gpu.Buf<T> {
+    std.gpu.Buf<T> { ptr: b.ptr, len: n, bytes: n * std.mem.size_of<T>() }
+}
+
+priv fn collect(d: std.gpu.Device, b: std.gpu.Buf<f64>, mut results: Vec<u8>)
+    fails { std.gpu.Error } {
+    let values = d.download<f64>(b)?
+    if values[b.len - 1] != GUARD { invalid("an operation wrote past its output")? }
+    for i in 0..(b.len - 1) { results.push_u64_le(values[i].to_bits()) }
+}
+
+priv fn put(value: f64, mut results: Vec<u8>) { results.push_u64_le(value.to_bits()) }
+
+priv fn operate(d: std.gpu.Device, mut ws: bloodgpu.Workspace, input: Input, mut results: Vec<u8>)
+    fails { std.gpu.Error } {
+    let n = input.x.len()
+    let x = d.upload<f64>(input.x.view_of())?
+    let y = d.upload<f64>(input.y.view_of())?
+    put(bloodgpu.reduce_sum(d, mut ws, x)?, mut results)
+    put(bloodgpu.reduce_max(d, mut ws, x)?, mut results)
+    put(bloodgpu.reduce_min(d, mut ws, x)?, mut results)
+    put(bloodgpu.dot_product(d, mut ws, x, y)?, mut results)
+    let low = bloodgpu.argmin(d, mut ws, x)?
+    put(low.value, mut results)
+    results.push_u64_le(low.index)
+    let high = bloodgpu.argmax(d, mut ws, x)?
+    put(high.value, mut results)
+    results.push_u64_le(high.index)
+
+    let out = guarded(d, n)?
+    bloodgpu.inclusive_scan(d, mut ws, x, front(out, n))?
+    collect(d, out, mut results)?
+    bloodgpu.exclusive_scan(d, mut ws, x, front(out, n))?
+    collect(d, out, mut results)?
+    // In place: the scan of a copy of x over itself must give the same bytes.
+    let keep = results.len()
+    d.copy_h2d(out, input.x.view_of())?
+    bloodgpu.inclusive_scan(d, mut ws, front(out, n), front(out, n))?
+    collect(d, out, mut results)?
+    same_bytes(results.view_of(), keep - 16 * n, keep, 8 * n)?
+    results.truncate(keep)
+    d.copy_h2d(out, input.x.view_of())?
+    bloodgpu.exclusive_scan(d, mut ws, front(out, n), front(out, n))?
+    collect(d, out, mut results)?
+    same_bytes(results.view_of(), keep - 8 * n, keep, 8 * n)?
+    results.truncate(keep)
+
+    // Counts start as the sentinel, so a kept value would show.
+    let fill: Vec<u64> = Vec.filled(input.bins + 1, GUARD_COUNT)
+    let counts = d.upload<u64>(fill.view_of())?
+    let outside = bloodgpu.histogram(d, mut ws, x, input.lo, input.hi, front(counts, input.bins))?
+    let held = d.download<u64>(counts)?
+    if held[input.bins] != GUARD_COUNT { invalid("the histogram wrote past its bins")? }
+    for i in 0..input.bins { results.push_u64_le(held[i]) }
+    results.push_u64_le(outside.below)
+    results.push_u64_le(outside.above)
+    results.push_u64_le(outside.nan)
+    d.free(counts)?
+
+    // The input must be unchanged by everything above.
+    let after = d.download<f64>(x)?
+    for i in 0..n {
+        if after[i].to_bits() != input.x[i].to_bits() { invalid("an operation changed its input")? }
+    }
+    d.free(out)?
+    d.free(y)?
+    d.free(x)?
+}
+
+priv fn same_bytes(all: [u8], a: u64, b: u64, count: u64) fails { std.gpu.Error } {
+    for i in 0..count {
+        if all[a + i] != all[b + i] { invalid("in place scan differs from the separate scan")? }
+    }
+}
+
+// Count a call that must be refused before anything is launched.
+priv fn refused<T>(result: Result<T, std.gpu.Error>, what: str, mut count: u64)
+    needs { std.sys.Stdio } fails { std.gpu.Error } {
+    match result {
+        .Err(.InvalidArg { reason }) => {
+            std.sys.Stdio.eprintln("refused $what: $reason")
+            count += 1
+        },
+        .Err(e) => { fail e.clone() },
+        .Ok(_) => {
+            std.sys.Stdio.eprintln("ACCEPTED $what")
+            invalid("bad input was accepted")?
+        },
+    }
+}
+
+// Every public operation with input it must reject. No GPU work is launched.
+priv fn refusals(d: std.gpu.Device) needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let ws = bloodgpu.Workspace.new()
+    let data: Vec<f64> = Vec.filled(8, 1.0)
+    let x = d.upload<f64>(data.view_of())?
+    let other = d.upload<f64>(data.view_of())?
+    let zeros: Vec<u64> = Vec.filled(8, 0)
+    let counts = d.upload<u64>(zeros.view_of())?
+    let empty = front(x, 0)
+    let none = front(counts, 0)
+    let long = std.gpu.Buf<f64> { ptr: x.ptr, len: bloodgpu.MAX_LEN + 1, bytes: 64 }
+    let null = std.gpu.Buf<f64> { ptr: std.gpu.Ptr<f64> { addr: 0 }, len: 8, bytes: 64 }
+    let alias = std.gpu.Buf<u64> { ptr: std.gpu.Ptr<u64> { addr: x.ptr.addr }, len: 4, bytes: 32 }
+    let shifted = std.gpu.Buf<f64> { ptr: std.gpu.Ptr<f64> { addr: x.ptr.addr + 8 }, len: 4, bytes: 32 }
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0000u64)
+    let inf = std.f64.from_bits(0x7ff0_0000_0000_0000u64)
+    let huge = std.f64.from_bits(0x7fef_ffff_ffff_ffffu64)
+    let n: u64 = 0
+
+    refused(try bloodgpu.reduce_sum(d, mut ws, empty), "reduce_sum of nothing", mut n)?
+    refused(try bloodgpu.reduce_max(d, mut ws, empty), "reduce_max of nothing", mut n)?
+    refused(try bloodgpu.reduce_min(d, mut ws, empty), "reduce_min of nothing", mut n)?
+    refused(try bloodgpu.dot_product(d, mut ws, empty, empty), "dot_product of nothing", mut n)?
+    refused(try bloodgpu.argmin(d, mut ws, empty), "argmin of nothing", mut n)?
+    refused(try bloodgpu.argmax(d, mut ws, empty), "argmax of nothing", mut n)?
+    refused(try bloodgpu.inclusive_scan(d, mut ws, empty, empty), "inclusive_scan of nothing", mut n)?
+    refused(try bloodgpu.exclusive_scan(d, mut ws, empty, empty), "exclusive_scan of nothing", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, empty, 0.0, 1.0, counts), "histogram of nothing", mut n)?
+    refused(try bloodgpu.reduce_sum(d, mut ws, long), "a length over MAX_LEN", mut n)?
+    refused(try bloodgpu.reduce_sum(d, mut ws, null), "a null buffer", mut n)?
+    refused(try bloodgpu.dot_product(d, mut ws, x, front(other, 4)), "dot_product lengths 8 and 4", mut n)?
+    refused(try bloodgpu.inclusive_scan(d, mut ws, x, front(other, 4)), "inclusive_scan into a short output", mut n)?
+    refused(try bloodgpu.exclusive_scan(d, mut ws, front(x, 4), other), "exclusive_scan into a long output", mut n)?
+    refused(try bloodgpu.inclusive_scan(d, mut ws, front(x, 4), shifted), "a partly overlapping scan", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 0.0, 1.0, none), "zero bins", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 1.0, 1.0, counts), "lo equal to hi", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 2.0, 1.0, counts), "lo above hi", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, nan, 1.0, counts), "a NaN bound", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 0.0, inf, counts), "an infinite bound", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 0.0 - huge, huge, counts), "a range wider than f64", mut n)?
+    refused(try bloodgpu.histogram(d, mut ws, x, 0.0, 1.0, alias), "counts over the input", mut n)?
+
+    if ws.allocations() != 0 { invalid("a refused call allocated device memory")? }
+    std.sys.Stdio.eprintln("refusals=$n")
+    d.free(counts)?
+    d.free(other)?
+    d.free(x)?
+}
+
+priv fn run(inputs: [Input]) needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let d = std.gpu.open()?
+    defer d.close()
+    std.sys.Stdio.eprintln("device=${d.name()} arch=${d.arch()} files=${inputs.len()}")
+    // One Workspace serves every call. The second round repeats every size, so
+    // it must allocate nothing and reproduce the bytes of the first.
+    let ws = bloodgpu.Workspace.new()
+    let first: Vec<Vec<u8>> = Vec.new()
+    for input in inputs {
+        std.sys.Stdio.eprintln("n=${input.x.len()} bins=${input.bins}")
+        let results: Vec<u8> = Vec.new()
+        operate(d, mut ws, input, mut results)?
+        // Written at once, so a later failure still leaves output to compare.
+        emit(results.view_of())?
+        first.push(results)
+    }
+    let allocations = ws.allocations()
+    for at in 0..inputs.len() {
+        let again: Vec<u8> = Vec.new()
+        operate(d, mut ws, inputs[at], mut again)?
+        if again.len() != first[at].len() { invalid("a repeated call changed the result size")? }
+        for i in 0..again.len() {
+            if again[i] != first[at][i] { invalid("a repeated call changed the result")? }
+        }
+    }
+    if ws.allocations() != allocations { invalid("a repeated call allocated device memory")? }
+    std.sys.Stdio.eprintln("workspace allocations=$allocations bytes=${ws.bytes()} repeat=identical")
+    ws.release(d)?
+    if ws.bytes() != 0 { invalid("release left buffers behind")? }
+}
+
+// A failed write cannot be reported as a GPU error, so it ends the run here.
+priv fn emit(bytes: [u8]) needs { std.sys.Stdio } fails { std.gpu.Error } {
+    std.sys.Stdio.write_out(bytes) catch { _ => { invalid("cannot write the results")? } }
+}
+
+pub fn main() fails { std.gpu.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            std.sys.Stdio.eprintln("usage: primitives INPUT.bin [INPUT.bin ...] > OUTPUT.bin")
+            std.sys.Stdio.eprintln("       primitives --refusals")
+            invalid("expected an input file")?
+        }
+        if args[0] == "--refusals" {
+            check_refusals() catch { e => {
+                std.sys.Stdio.eprintln(e.message())
+                fail e
+            } }
+            return
+        }
+        let inputs: Vec<Input> = Vec.new()
+        for path in args {
+            let raw = std.sys.Fs.read(path)?
+            inputs.push(parse(raw.view_of()) catch { e => {
+                std.sys.Stdio.eprintln(e.message())
+                fail e
+            } })
+        }
+        run(inputs.view_of()) catch { e => {
+            std.sys.Stdio.eprintln(e.message())
+            fail e
+        } }
+    }
+}
+
+priv fn check_refusals() needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let d = std.gpu.open()?
+    defer d.close()
+    refusals(d)?
+}

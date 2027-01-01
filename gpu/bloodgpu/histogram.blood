@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+// Histogram of f64 values into equal width bins with u64 counters.
+//
+// The range is [lo, hi] and the number of bins is the length of `counts`.
+// A value with lo <= v <= hi goes to bin
+//     trunc(((v - lo) / (hi - lo)) * bins)
+// evaluated in f64 in that order, round to nearest at each step. A result of
+// `bins`, which v == hi gives, is counted in the last bin, so the last bin is
+// closed on both sides. A value on an inner edge goes to the upper bin when
+// the arithmetic above is exact; otherwise rounding decides, the same way on
+// every run. -0.0 equals 0.0. Values below lo or above hi, infinities
+// included, and NaNs go into no bin and are reported in `Outside`.
+//
+// Needs a compiler that has std.gpu.atomic_add_g_u64.
+namespace bloodgpu
+
+/// Values that fell in no bin.
+@derive(Copy)
+pub struct Outside { pub below: u64, pub above: u64, pub nan: u64 }
+
+@kernel("histogram")
+priv fn histogram_k(x: std.gpu.Ptr<f64>, counts: std.gpu.Ptr<u64>,
+                    outside: std.gpu.Ptr<u64>, n: u32, bins: u32, lo: f64, hi: f64) {
+    let i = std.gpu.global_id_x()
+    if i >= n { return }
+    let v = x[i.to_u64()]
+    let slot = if v != v {
+        outside.addr + 16
+    } else if v < lo {
+        outside.addr
+    } else if v > hi {
+        outside.addr + 8
+    } else {
+        let k = (((v - lo) / (hi - lo)) * bins.to_f64()).to_u32()
+        counts.addr + 8 * (if k < bins { k } else { bins - 1 }).to_u64()
+    }
+    let _ = std.gpu.atomic_add_g_u64(slot, 1)
+}
+
+priv fn bin(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>, lo: f64, hi: f64,
+            counts: std.gpu.Buf<u64>) -> Outside fails { std.gpu.Error } {
+    errdefer abandon(d, mut ws)
+    let outside = take<u64>(d, mut ws.outside, 0, 3, mut ws.made)?
+    d.zero(counts)?
+    d.zero(outside)?
+    histogram_k.launch(x, counts, outside, x.len.to_u32(), counts.len.to_u32(), lo, hi,
+                       launch_of(d, blocks_for(x.len), 0))?
+    d.sync()?
+    let missed = d.download<u64>(outside)?
+    Outside { below: missed[0], above: missed[1], nan: missed[2] }
+}
+
+/// Count x into `counts.len` bins over [lo, hi], replacing what `counts` held.
+/// The counts stay on the device. Bins plus `Outside` add up to `x.len`.
+pub fn histogram(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>, lo: f64, hi: f64,
+                 counts: std.gpu.Buf<u64>) -> Outside fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    if counts.len == 0 { refuse("histogram has zero bins")? }
+    if counts.len > 0xffff_ffff { refuse("histogram has more than u32 bins")? }
+    if counts.ptr.addr == 0 { refuse("counts have no device memory")? }
+    // Rejects NaN bounds too, since every comparison with NaN is false.
+    if !(lo < hi) { refuse("histogram range needs lo < hi")? }
+    let width = hi - lo
+    if width - width != 0.0 { refuse("histogram range is not finite")? }
+    if overlaps(x.ptr.addr, x.len * 8, counts.ptr.addr, counts.len * 8) {
+        refuse("counts overlap the input")?
+    }
+    bin(d, mut ws, x, lo, hi, counts)?
+}

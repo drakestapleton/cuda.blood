@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT
+// Prefix sums. Floating point addition depends on grouping, so the grouping is
+// fixed:
+//
+// 1. Each block of 256 consecutive elements is scanned on its own. For
+//    distance k = 1, 2, 4, ... 128 every lane t >= k replaces s[t] with
+//    s[t - k] + s[t], all lanes reading before any lane writes.
+// 2. The last sum of each block is its total. The totals are scanned by this
+//    same procedure (1 to 3), pass after pass, until one block holds them.
+// 3. In block b >= 1 every element becomes (scanned total b - 1) + (its sum
+//    within the block). Block 0 is left as it is, so no zero is added to it.
+//
+// The exclusive scan is the inclusive scan moved up by one, bit for bit, with
+// +0.0 first. Every NaN written to a result is 0x7ff8000000000000.
+namespace bloodgpu
+
+@kernel("scan_block")
+priv fn scan_block_k(x: std.gpu.Ptr<f64>, out: std.gpu.Ptr<f64>,
+                     totals: std.gpu.Ptr<f64>, n: u32, exclusive: bool) {
+    let i = std.gpu.global_id_x()
+    let tid = std.gpu.tid_x()
+    let block = std.gpu.bid_x()
+    let width = std.gpu.bdim_x()
+    let remaining = n - block * width
+    let slot = std.gpu.smem_base() + tid * 8
+    // Lanes past the end only feed lanes past the end.
+    let acc = if tid < remaining { x[i.to_u64()] } else { 0.0 }
+    std.gpu.st_s_f64(slot, acc)
+    let stride = 1u32
+    while stride < width {
+        std.gpu.sync()
+        let below = if tid >= stride { std.gpu.ld_s_f64(slot - stride * 8) } else { 0.0 }
+        std.gpu.sync()
+        if tid >= stride {
+            acc = below + acc
+            std.gpu.st_s_f64(slot, acc)
+        }
+        stride *= 2
+    }
+    std.gpu.sync()
+    if tid < remaining {
+        let value = if !exclusive {
+            acc
+        } else if tid == 0 {
+            0.0
+        } else {
+            std.gpu.ld_s_f64(slot - 8)
+        }
+        out[i.to_u64()] = settled(value)
+    }
+    let last = if remaining < width { remaining - 1 } else { width - 1 }
+    if tid == last { totals[block.to_u64()] = acc }
+}
+
+// Add the sum of all earlier blocks. `sums` is the inclusive scan of `totals`.
+@kernel("scan_offsets")
+priv fn scan_offsets_k(out: std.gpu.Ptr<f64>, totals: std.gpu.Ptr<f64>,
+                       sums: std.gpu.Ptr<f64>, n: u32, exclusive: bool) {
+    let i = std.gpu.global_id_x()
+    if i >= n { return }
+    let block = std.gpu.bid_x().to_u64()
+    if block == 0 { return }
+    let at = i.to_u64()
+    if exclusive && std.gpu.tid_x() == 0 {
+        // The inclusive value of the last element of the previous block.
+        out[at] = settled(if block == 1 { totals[0] } else { sums[block - 2] + totals[block - 1] })
+        return
+    }
+    out[at] = settled(sums[block - 1] + out[at])
+}
+
+priv fn prefix(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+               out: std.gpu.Buf<f64>, exclusive: bool) fails { std.gpu.Error } {
+    errdefer abandon(d, mut ws)
+    // Up: scan every level. Level 0 is the caller's array, level k > 0 holds
+    // the block totals of level k - 1.
+    let totals: Vec<std.gpu.Buf<f64>> = Vec.new()
+    let sums: Vec<std.gpu.Buf<f64>> = Vec.new()
+    let src = x
+    let dst = out
+    let level: u64 = 0
+    loop {
+        let blocks = blocks_for(src.len)
+        let block_totals = take<f64>(d, mut ws.partials, level, blocks, mut ws.made)?
+        scan_block_k.launch(src, dst, block_totals, src.len.to_u32(),
+                            exclusive && level == 0, launch_of(d, blocks, BLOCK * 8))?
+        totals.push(block_totals)
+        if blocks == 1 { break }
+        src = block_totals
+        dst = take<f64>(d, mut ws.sums, level, blocks, mut ws.made)?
+        sums.push(dst)
+        level += 1
+    }
+    // Down: finish the highest level first, since the one below reads it.
+    let k = level
+    while k > 0 {
+        k -= 1
+        let level_out = if k == 0 { out } else { sums[k - 1] }
+        scan_offsets_k.launch(level_out, totals[k], sums[k], level_out.len.to_u32(),
+                              exclusive && k == 0,
+                              launch_of(d, blocks_for(level_out.len), 0))?
+    }
+    d.sync()?
+}
+
+priv fn overlaps(a: u64, a_bytes: u64, b: u64, b_bytes: u64) -> bool {
+    a < b + b_bytes && b < a + a_bytes
+}
+
+priv fn check_scan(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+                   out: std.gpu.Buf<f64>) fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    if out.len != x.len { refuse("scan output length differs from the input")? }
+    if out.ptr.addr == 0 { refuse("output has no device memory")? }
+    if out.ptr.addr != x.ptr.addr && overlaps(x.ptr.addr, x.len * 8, out.ptr.addr, out.len * 8) {
+        refuse("scan output partly overlaps the input")?
+    }
+}
+
+/// out[i] = x[0] + ... + x[i] in the grouping above. `out` may be `x`.
+pub fn inclusive_scan(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+                      out: std.gpu.Buf<f64>) fails { std.gpu.Error } {
+    check_scan(d, mut ws, x, out)?
+    prefix(d, mut ws, x, out, false)?
+}
+
+/// out[0] = +0.0 and out[i] = the inclusive scan at i - 1. `out` may be `x`.
+pub fn exclusive_scan(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+                      out: std.gpu.Buf<f64>) fails { std.gpu.Error } {
+    check_scan(d, mut ws, x, out)?
+    prefix(d, mut ws, x, out, true)?
+}

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+// Smallest or largest element together with its first position.
+//
+// The rule does not depend on the order in which the GPU compares elements:
+// the result is the element with the lowest index among those that win.
+// If any element is NaN, the NaNs win over every number. Otherwise the numeric
+// extreme wins, and -0.0 and +0.0 count as equal. The value returned is the
+// element at that index, bit for bit.
+namespace bloodgpu
+
+/// An element and its position.
+@derive(Copy)
+pub struct Extremum { pub value: f64, pub index: u64 }
+
+// Whether the candidate (b at bi) replaces the held element (a at ai).
+@device
+priv fn replaces(a: f64, ai: u32, b: f64, bi: u32, maximum: bool) -> bool {
+    if b != b { return a == a || bi < ai }
+    if a != a { return false }
+    if b == a { return bi < ai }
+    if maximum { b > a } else { b < a }
+}
+
+// Values live in the first 2048 bytes of shared memory, positions after them.
+@device
+priv fn place_block(value: f64, place: u32, values: std.gpu.Ptr<f64>,
+                    places: std.gpu.Ptr<u32>, n: u32, maximum: bool) {
+    let tid = std.gpu.tid_x()
+    let block = std.gpu.bid_x()
+    let width = std.gpu.bdim_x()
+    let remaining = n - block * width
+    let slot = std.gpu.smem_base() + tid * 8
+    let tag = std.gpu.smem_base() + width * 8 + tid * 4
+    let acc = value
+    let at = place
+    std.gpu.st_s_f64(slot, acc)
+    std.gpu.st_s_u32(tag, at)
+    let stride = width / 2
+    while stride > 0 {
+        std.gpu.sync()
+        if tid < stride && tid + stride < remaining {
+            let other = std.gpu.ld_s_f64(slot + stride * 8)
+            let other_at = std.gpu.ld_s_u32(tag + stride * 4)
+            if replaces(acc, at, other, other_at, maximum) {
+                acc = other
+                at = other_at
+                std.gpu.st_s_f64(slot, acc)
+                std.gpu.st_s_u32(tag, at)
+            }
+        }
+        stride /= 2
+    }
+    if tid == 0 {
+        values[block.to_u64()] = acc
+        places[block.to_u64()] = at
+    }
+}
+
+// First pass: an element's position is its index.
+@kernel("arg_elements")
+priv fn arg_elements_k(x: std.gpu.Ptr<f64>, values: std.gpu.Ptr<f64>,
+                       places: std.gpu.Ptr<u32>, n: u32, maximum: bool) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    place_block(value, i, values, places, n, maximum)
+}
+
+// Later passes: positions travel with the partial values.
+@kernel("arg_partials")
+priv fn arg_partials_k(x: std.gpu.Ptr<f64>, at: std.gpu.Ptr<u32>,
+                       values: std.gpu.Ptr<f64>, places: std.gpu.Ptr<u32>,
+                       n: u32, maximum: bool) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    let place = if i < n { at[i.to_u64()] } else { 0u32 }
+    place_block(value, place, values, places, n, maximum)
+}
+
+priv const PLACE_SMEM: u32 = 256 * 8 + 256 * 4
+
+priv fn locate(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>, maximum: bool)
+    -> Extremum fails { std.gpu.Error } {
+    errdefer abandon(d, mut ws)
+    let count = blocks_for(x.len)
+    let values = take<f64>(d, mut ws.partials, 0, count, mut ws.made)?
+    let places = take<u32>(d, mut ws.places, 0, count, mut ws.made)?
+    arg_elements_k.launch(x, values, places, x.len.to_u32(), maximum,
+                          launch_of(d, count, PLACE_SMEM))?
+    let level: u64 = 1
+    while count > 1 {
+        let len = values.len.to_u32()
+        count = blocks_for(count)
+        let next_values = take<f64>(d, mut ws.partials, level, count, mut ws.made)?
+        let next_places = take<u32>(d, mut ws.places, level, count, mut ws.made)?
+        arg_partials_k.launch(values, places, next_values, next_places, len, maximum,
+                              launch_of(d, count, PLACE_SMEM))?
+        values = next_values
+        places = next_places
+        level += 1
+    }
+    d.sync()?
+    let value = d.download<f64>(values)?[0]
+    let index = d.download<u32>(places)?[0].to_u64()
+    Extremum { value, index }
+}
+
+/// Smallest element and its first position. A NaN is selected over any number.
+pub fn argmin(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>) -> Extremum
+    fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    locate(d, mut ws, x, false)?
+}
+
+/// Largest element and its first position. A NaN is selected over any number.
+pub fn argmax(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>) -> Extremum
+    fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    locate(d, mut ws, x, true)?
+}
