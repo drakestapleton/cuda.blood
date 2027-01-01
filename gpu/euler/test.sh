@@ -48,11 +48,24 @@ host_checks() {
         done
     done
     # Control: one fused instruction or one unrounded operation must be caught.
-    sed '0,/mul\.rn\.f64/s//fma.rn.f64/' "$run/euler.ptx" > "$run/control-fma.ptx"
+    sed '0,/mul\.rn\.f64 [^;]*, \([^;]*\);/s/mul\.rn\.f64 \(.*\), \([^;]*\);/fma.rn.f64 \1, \2, \2;/' "$run/euler.ptx" > "$run/control-fma.ptx"
     ! ptx_ok "$run/control-fma.ptx" || fail "PTX check accepted an fma"
     sed '0,/add\.rn\.f64/s//add.f64/' "$run/euler.ptx" > "$run/control-add.ptx"
     ! ptx_ok "$run/control-add.ptx" || fail "PTX check accepted an unrounded add"
     grep -Eq "code for $ARCH\$" "$run/euler.sass" || fail "no $ARCH machine code"
+    # Divide and square root expand into fused steps inside the assembler. Take
+    # them out of the PTX and no fused instruction may remain.
+    without_div() {
+        sed 's/div\.rn\.f64/add.rn.f64/g; s/sqrt\.rn\.f64/mov.f64/g' "$1" > "$2.ptx"
+        "${BLOOD_PTXAS:-ptxas}" -m64 --gpu-name "$ARCH" "$2.ptx" -o "$2.cubin" > "$2.log" 2>&1 ||
+            { cat "$2.log"; fail "assembling $2.ptx"; }
+        cuobjdump --dump-sass "$2.cubin" > "$2.sass"
+        grep -q DMUL "$2.sass" || fail "no f64 code in $2.sass"
+    }
+    without_div "$run/euler.ptx" "$run/nodiv"
+    ! grep -q DFMA "$run/nodiv.sass" || fail "fused multiply-add outside divide and square root"
+    without_div "$run/control-fma.ptx" "$run/nodiv-control"
+    grep -q DFMA "$run/nodiv-control.sass" || fail "fused control not seen in machine code"
 
     # H100: code generation only.
     (cd "$src" && BLOOD_GPU_ARCH=sm_90a "$BLOOD" build euler --emit=ptx --gpu-arch=sm_90a -o "$run/h100.ptx" &&

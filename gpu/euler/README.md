@@ -92,7 +92,7 @@ Only `+ - * /`, `sqrt` and comparisons are used, every expression is evaluated e
 8. **Differences.** For each direction, upper face flux minus lower face flux, with momentum components put back into x, y, z order. Then each of the five is `sum3(x difference, y difference, z difference)`.
 9. **Update**, per component: `u1 = u - lambda * D`, then `u = 0.5 * u + 0.5 * (u1 - lambda * D1)`.
 
-The square root is `std.f64.sqrt`. In the generated PTX it is `sqrt.rn.f64`, the correctly rounded IEEE 754 square root (PTX ISA 9.4, pages 209 and 210). Every `f64` add, subtract, multiply and divide carries `.rn`, and the PTX manual says an instruction with an explicit rounding mode is treated conservatively by the optimizer and not fused (pages 186 to 191). The `DFMA` instructions in the machine code are the expansion of divide and square root.
+The square root is `std.f64.sqrt`. In the generated PTX it is `sqrt.rn.f64`, the correctly rounded IEEE 754 square root (PTX ISA 9.4, pages 209 and 210). Every `f64` add, subtract, multiply and divide carries `.rn`, and the PTX manual says an instruction with an explicit rounding mode is treated conservatively by the optimizer and not fused (pages 186 to 191). `ptxas` expands divide and square root into sequences that contain `DFMA`. With those two operations removed from the PTX, the machine code has no `DFMA` at all, and `euler-check` tests that.
 
 ### Detecting a bad state
 
