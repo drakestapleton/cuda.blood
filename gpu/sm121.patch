@@ -1,0 +1,92 @@
+--- a/compiler/bir/ptx.blood
++++ b/compiler/bir/ptx.blood
+@@ -20,3 +20,4 @@
+ pub const NVPTX_ARCH_SM_120A: u16 = 16u16
+-pub const NVPTX_ARCH_ALL_MASK: u16 = 31u16
++pub const NVPTX_ARCH_SM_121: u16 = 32u16
++pub const NVPTX_ARCH_ALL_MASK: u16 = 63u16
+
+@@ -59,2 +60,3 @@
+         "sm_120a" => NVPTX_ARCH_SM_120A,
++        "sm_121" => NVPTX_ARCH_SM_121,
+         _ => 0u16,
+@@ -97,2 +99,3 @@
+     nvptx_arch_mask_push(mut out, mask, NVPTX_ARCH_SM_120A, "sm_120a")
++    nvptx_arch_mask_push(mut out, mask, NVPTX_ARCH_SM_121, "sm_121")
+     out
+@@ -106,2 +109,3 @@
+     if major == 12i32 && minor == 0i32 { return .Some("sm_120a") }
++    if major == 12i32 && minor == 1i32 { return .Some("sm_121") }
+     .None
+--- a/compiler/codec/tests/codec_function_tests.blood
++++ b/compiler/codec/tests/codec_function_tests.blood
+@@ -1016,3 +1016,3 @@
+         compiler.BirKernel { cluster: 17u32, ..base.clone() },
+-        compiler.BirKernel { arch_mask: 32u16, ..base.clone() },
++        compiler.BirKernel { arch_mask: 64u16, ..base.clone() },
+         compiler.BirKernel { max_regs: Option.Some(0u32), ..base.clone() },
+@@ -1035,3 +1035,3 @@
+     let bad_arch = bytes.clone()
+-    bad_arch[arch_at] = 32u8
++    bad_arch[arch_at] = 64u8
+     bad_arch[arch_at + 1] = 0u8
+--- a/compiler/drive/cli_parse.blood
++++ b/compiler/drive/cli_parse.blood
+@@ -721,3 +721,3 @@
+                         } else if raw == "" || !blood.emit.nvptx_arch_ok(raw) {
+-                            fail CliError.BadOperand { verb: verb.clone(), arg: raw.clone(), want: "--gpu-arch=sm_89, sm_90a, sm_100a, sm_103a or sm_120a with --emit=ptx|cubin (one architecture only)", refusal: true }
++                            fail CliError.BadOperand { verb: verb.clone(), arg: raw.clone(), want: "--gpu-arch=sm_89, sm_90a, sm_100a, sm_103a, sm_120a or sm_121 with --emit=ptx|cubin (one architecture only)", refusal: true }
+                         }
+--- a/compiler/drive/qv2/artifacts.blood
++++ b/compiler/drive/qv2/artifacts.blood
+@@ -1533,3 +1533,3 @@
+                 if arches.len() != 1 {
+-                    fail HostRefusal { text: "--emit=ptx|cubin requires exactly one GPU architecture; pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a" }
++                    fail HostRefusal { text: "--emit=ptx|cubin requires exactly one GPU architecture; pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a|sm_121" }
+                 }
+--- a/compiler/drive/session/execute.blood
++++ b/compiler/drive/session/execute.blood
+@@ -733,3 +733,3 @@
+         if arches.len() != 1 {
+-            return qv2_host_refused(HostRefusal { text: "--emit=ptx|cubin requires exactly one GPU architecture; pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a" }, fmt, 1u8)
++            return qv2_host_refused(HostRefusal { text: "--emit=ptx|cubin requires exactly one GPU architecture; pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a|sm_121" }, fmt, 1u8)
+         }
+--- a/compiler/emit/nvptx.blood
++++ b/compiler/emit/nvptx.blood
+@@ -250,3 +250,3 @@
+     if detected.len() == 0u64 && !options.allow_empty {
+-        return .Err("cannot auto-detect GPU architecture (no supported NVIDIA GPU found via nvidia-smi); pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a or set BLOOD_GPU_ARCH")
++        return .Err("cannot auto-detect GPU architecture (no supported NVIDIA GPU found via nvidia-smi); pass --gpu-arch=sm_89|sm_90a|sm_100a|sm_103a|sm_120a|sm_121 or set BLOOD_GPU_ARCH")
+     }
+@@ -610,2 +610,8 @@
+
++// BLOOD_PTX=83 opts into LLVM 18's portable virtual target on GB10.
++// Keep the real device architecture for ptxas, cache keys and image lookup.
++priv fn nvptx_clang_arch(arch: str, version: str) -> str {
++    if arch == "sm_121" && version == "83" { "sm_90" } else { arch.clone() }
++}
++
+ /// For cubin output, when `BLOOD_NVPTX_DIFF=1` and `BLOOD_NVPTX_CC` (or `opts.cc_override`)
+@@ -637,3 +643,3 @@
+         "--target=nvptx64-nvidia-cuda",
+-        "-march=${opts.gpu_arch}",
++        "-march=${nvptx_clang_arch(opts.gpu_arch, ptx_version)}",
+         "-Xclang", "-target-feature", "-Xclang", "+ptx$ptx_version",
+@@ -694,3 +700,3 @@
+         "--target=nvptx64-nvidia-cuda",
+-        "-march=${opts.gpu_arch}",
++        "-march=${nvptx_clang_arch(opts.gpu_arch, ptx_version)}",
+         "-Xclang",
+--- a/std/gpu.blood
++++ b/std/gpu.blood
+@@ -229,2 +229,3 @@
+     else if major == 12i32 && minor == 0i32 { .Some("sm_120a") }
++    else if major == 12i32 && minor == 1i32 { .Some("sm_121") }
+     else { .None }
+--- a/std/gpu_tests.blood
++++ b/std/gpu_tests.blood
+@@ -95,2 +95,4 @@
+     assert arch_from_compute_cap(12i32, 0i32) == .Some("sm_120a");
++    assert arch_from_compute_cap(12i32, 1i32) == .Some("sm_121");
++    assert arch_from_compute_cap(12i32, 2i32) is .None;
+     assert arch_from_compute_cap(8i32, 0i32) is .None;

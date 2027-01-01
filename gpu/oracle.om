@@ -1,0 +1,129 @@
+note SPDX-License-Identifier: MIT
+note Usage: oracle CASE > input.bin 3> reference.bin
+note All fields are little-endian. Generate the inputs and independent CPU answers together.
+om2
+global fixture uchar *
+global answers uchar *
+global which uchar 1
+
+fn sample i ulong to f64
+  if eq i 0
+    ret 1.0f64
+  end
+  if eq i 1
+    ret sub 1.0f64 div 1.0f64 1073741824.0f64
+  end
+  v = rem add mul i i mul 19 i 257
+  ret div sub f64 v 128.0f64 37.0f64
+end
+
+fn neighborPair pos ulong stride ulong to f64
+  ret add sample sub pos stride sample add pos stride
+end
+
+fn heat pos ulong nx ulong ny ulong nz ulong rate f64 edge f64 to f64
+  plane = mul nx ny
+  x = rem pos nx
+  y = rem div pos nx ny
+  z = div pos plane
+  if or eq x 0 eq add x 1 nx
+    ret edge
+  end
+  if or eq y 0 eq add y 1 ny
+    ret edge
+  end
+  if or eq z 0 eq add z 1 nz
+    ret edge
+  end
+  sides = add neighborPair pos 1 neighborPair pos nx
+  total = add sides neighborPair pos plane
+  center = sample pos
+  ret add center mul rate sub total mul 6.0f64 center
+end
+
+fn generate nx ulong ny ulong nz ulong narrow bool to int
+  count = mul mul nx ny nz
+  inputrc = enlarge fixture add 32 mul count 16
+  outputrc = enlarge answers mul count 24
+  if or lt inputrc 0 lt outputrc 0
+    ret 2
+  end
+  delta = div 1.0f64 1073741824.0f64
+  factor = add 1.0f64 delta
+  if narrow
+    factor = f64 f32 factor
+  end
+  rate = 0.1f64
+  put uint fixture 0 uint nx
+  put uint fixture 4 uint ny
+  put uint fixture 8 uint nz
+  put uint fixture 12 uint count
+  put ulong fixture 16 bitcast ulong factor
+  put ulong fixture 24 bitcast ulong rate
+  bytes = mul count 8
+  for i ulong count
+    off = mul i 8
+    a = sample i
+    b = div sub f64 rem mul i 23 101 50.0f64 13.0f64
+    if lt i 2
+      b = -1.0f64
+    end
+    put ulong fixture add 32 off bitcast ulong a
+    put ulong fixture add add 32 bytes off bitcast ulong b
+    put ulong answers off bitcast ulong add mul factor a b
+    value = heat i nx ny nz rate b
+    put ulong answers add bytes off bitcast ulong value
+    product = mul a b
+    slope = 0.0f64
+    if gt product 0.0f64
+      slope = div product add a b
+    end
+    put ulong answers add mul 2 bytes off bitcast ulong slope
+  end
+  note Reject a vacuous test. Narrowing the scalar loses delta, and contraction
+  note changes (1 + delta) * (1 - delta) - 1 from zero to -delta squared.
+  if narrow
+    if ne get ulong answers 0 0
+      ret 3
+    end
+  else
+    if ne get ulong answers 0 bitcast ulong delta
+      ret 3
+    end
+    if ne get ulong answers 8 0
+      ret 4
+    end
+    if eq fma factor sample 1 -1.0f64 0.0f64
+      ret 5
+    end
+  end
+  if ne write 1 fixture 0 len fixture long len fixture
+    ret 6
+  end
+  if ne write 3 answers 0 len answers long len answers
+    ret 7
+  end
+  ret 0
+end
+
+fn main to int
+  if ne argcnt 2
+    ret 64
+  end
+  if ne argread 1 which 0 1 1
+    ret 64
+  end
+  if eq get which 0 49
+    ret generate 37 13 9 false
+  end
+  if eq get which 0 50
+    ret generate 16 4 4 false
+  end
+  if eq get which 0 51
+    ret generate 2 1 1 false
+  end
+  if eq get which 0 52
+    ret generate 2 1 1 true
+  end
+  ret 64
+end

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+namespace grid
+
+// One thread per element. Keep the multiplication and addition separate.
+@kernel("daxpy")
+pub fn daxpy(a: f64, x: std.gpu.Ptr<f64>, y: std.gpu.Ptr<f64>, n: u32) {
+    let lane = std.gpu.global_id_x()
+    if lane >= n { return }
+    let i = lane.to_u64()
+    y[i] = a * x[i] + y[i]
+}
+
+// The output starts with prescribed boundary values. Only interior cells change.
+// Flatten after widening, with adjacent x lanes reading adjacent doubles.
+@kernel("heat_step")
+pub fn heat_step(src: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>,
+                 nx: u32, ny: u32, nz: u32, rate: f64) {
+    let x = std.gpu.global_id_x()
+    let y = std.gpu.global_id_y()
+    let z = std.gpu.global_id_z()
+    if x == 0 || x >= nx - 1 || y == 0 || y >= ny - 1 || z == 0 || z >= nz - 1 { return }
+
+    let row = nx.to_u64()
+    let plane = row * ny.to_u64()
+    let i = (z.to_u64() * ny.to_u64() + y.to_u64()) * row + x.to_u64()
+    let across = src[i - 1] + src[i + 1]
+    let down = src[i - row] + src[i + row]
+    let deep = src[i - plane] + src[i + plane]
+    let center = src[i]
+    dst[i] = center + rate * (across + down + deep - 6.0 * center)
+}
+
+// The slope-limiter expression from the Euler discussion, in isolation.
+@device
+priv fn limited(a: f64, b: f64) -> f64 {
+    let product = a * b
+    if product > 0.0 { return product / (a + b) }
+    0.0
+}
+
+@kernel("limit_slopes")
+pub fn limit_slopes(left: std.gpu.Ptr<f64>, right: std.gpu.Ptr<f64>,
+                    dst: std.gpu.Ptr<f64>, n: u32) {
+    let lane = std.gpu.global_id_x()
+    if lane >= n { return }
+    let i = lane.to_u64()
+    dst[i] = limited(left[i], right[i])
+}

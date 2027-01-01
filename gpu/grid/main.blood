@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT
+namespace grid
+
+priv fn field(raw: [u8], start: u64, count: u64) -> Vec<f64> {
+    let values: Vec<f64> = Vec.with_capacity(count + 1)
+    for i in 0..count {
+        values.push(std.f64.from_bits(std.bytes.load_u64_le(raw, start + 8 * i)))
+    }
+    values.push(-12345.5) // One extra element to detect a write at count.
+    values
+}
+
+priv fn collect(d: std.gpu.Device, b: std.gpu.Buf<f64>, mut results: Vec<u8>)
+    fails { std.gpu.Error } {
+    d.sync()?
+    let values = d.download<f64>(b)?
+    if values[b.len - 1] != -12345.5 {
+        fail std.gpu.Error.InvalidArg { reason: "kernel overwrote the guard element" }
+    }
+    for i in 0..(b.len - 1) { results.push_u64_le(values[i].to_bits()) }
+}
+
+priv fn run(raw: [u8], mut device: Option<std.gpu.Device>) -> Vec<u8>
+    needs { std.sys.Stdio } fails { std.gpu.Error } {
+    if raw.len() < 32 {
+        fail std.gpu.Error.InvalidArg { reason: "missing grid header" }
+    }
+    let nx = std.bytes.load_u32_le(raw, 0)
+    let ny = std.bytes.load_u32_le(raw, 4)
+    let nz = std.bytes.load_u32_le(raw, 8)
+    let n = std.bytes.load_u32_le(raw, 12)
+    let count = n.to_u64()
+    // Validate by division so a corrupt shape cannot overflow the size check.
+    if nx == 0 || ny == 0 || nz == 0 || n % nx != 0 || (n / nx) % ny != 0
+        || n / nx / ny != nz || raw.len() != 32 + 16 * count {
+        fail std.gpu.Error.InvalidArg { reason: "invalid grid shape or field length" }
+    }
+    let scale = std.f64.from_bits(std.bytes.load_u64_le(raw, 16))
+    let rate = std.f64.from_bits(std.bytes.load_u64_le(raw, 24))
+    let xs = field(raw, 32, count)
+    let ys = field(raw, 32 + 8 * count, count)
+    let results: Vec<u8> = Vec.with_capacity(24 * count)
+    // Open lazily so malformed inputs fail on a host without a GPU. Reuse the
+    // same primary context for the batch, freeing each grid before the next.
+    let d = match device {
+        .Some(current) => current,
+        .None => {
+            let opened = std.gpu.open()?
+            device = .Some(opened)
+            opened
+        }
+    }
+    std.sys.Stdio.eprintln("device=${d.name()} arch=${d.arch()} shape=${nx}x${ny}x${nz} n=$n")
+    let x = d.upload<f64>(xs.view_of())?
+    let y = d.upload<f64>(ys.view_of())?
+    let dst = d.upload<f64>(ys.view_of())?
+    let line = std.gpu.Launch { grid: (n - 1) / 256 + 1, block: 256 }
+    let volume = std.gpu.Launch {
+        grid: (nx - 1) / 16 + 1, grid_y: (ny - 1) / 4 + 1, grid_z: (nz - 1) / 2 + 1,
+        block: 16, block_y: 4, block_z: 2,
+    }
+
+    std.sys.Stdio.eprintln("launch daxpy")
+    daxpy.launch(scale, x, dst, n, line)?
+    collect(d, dst, mut results)?
+    d.copy_h2d(dst, ys.view_of())?
+    std.sys.Stdio.eprintln("launch heat_step")
+    heat_step.launch(x, dst, nx, ny, nz, rate, volume)?
+    collect(d, dst, mut results)?
+    std.sys.Stdio.eprintln("launch limit_slopes")
+    limit_slopes.launch(x, y, dst, n, line)?
+    collect(d, dst, mut results)?
+    d.free(dst)?
+    d.free(y)?
+    d.free(x)?
+    results
+}
+
+pub fn main() fails { std.gpu.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            std.sys.Stdio.eprintln("usage: grid INPUT.bin [INPUT.bin ...] > OUTPUT.bin")
+            fail std.gpu.Error.InvalidArg { reason: "expected an input file" }
+        }
+        let device: Option<std.gpu.Device> = .None
+        defer { if device is .Some(d) { d.close() } }
+        for path in args {
+            let raw = std.sys.Fs.read(path)?
+            let results = run(raw.view_of(), mut device) catch { e => {
+                std.sys.Stdio.eprintln(e.message())
+                fail e
+            } }
+            std.sys.Stdio.write_out(results.view_of())?
+        }
+    }
+}
