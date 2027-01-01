@@ -1,0 +1,78 @@
+--- a/compiler/emit/nvptx.blood
++++ b/compiler/emit/nvptx.blood
+@@ -614,6 +614,29 @@
+     if arch == "sm_121" && version == "83" { "sm_90" } else { arch.clone() }
+ }
+ 
++// Keep an f64 division inside the branch that guards it. Clang likes to compute one expensive
++// instruction ahead of a short branch and then select the result. On a GPU that is dozens of
++// instructions in every thread, also where the program skips the division. LLVM prices a
++// division at 4, so limits of 3 stop it and still let cheap instructions move.
++// LLVM prices a square root as cheap, so these options do not keep one inside its branch.
++priv fn nvptx_guard_args() -> Vec<str> {
++    ["-mllvm", "-speculate-one-expensive-inst=false", "-mllvm", "-spec-exec-max-speculation-cost=3",
++     "-mllvm", "-two-entry-phi-node-folding-threshold=3"]
++}
++
++priv fn nvptx_clang_args(opts: NvptxBuildOpts, fast_math: bool, ptx_version: str, out: str, ll: str) -> Vec<str> {
++    let args: Vec<str> = [
++        opts.opt_flag.clone(),
++        if fast_math { "-ffp-contract=fast" } else { "-ffp-contract=off" },
++        "--target=nvptx64-nvidia-cuda",
++        "-march=${nvptx_clang_arch(opts.gpu_arch, ptx_version)}",
++        "-Xclang", "-target-feature", "-Xclang", "+ptx$ptx_version",
++    ]
++    for a in nvptx_guard_args() { args.push(a.clone()) }
++    for a in ["-S", "-o", out.clone(), ll.clone()] { args.push(a.clone()) }
++    args
++}
++
+ /// For cubin output, when `BLOOD_NVPTX_DIFF=1` and `BLOOD_NVPTX_CC` (or `opts.cc_override`)
+ /// selects an alternate backend, compile the same LLVM IR through the default clang reference and
+ /// record per-kernel ptxas register/spill/stack/smem deltas as warnings. PTX-only output has no
+@@ -637,14 +660,7 @@
+         std.os.unlink_quiet(ref_ptx)
+         std.os.unlink_quiet(ref_cubin)
+     }
+-    let ref_out = nvptx_run_tool(nvptx_ref_cc_candidates(), [
+-        opts.opt_flag.clone(),
+-        if all_fast_math { "-ffp-contract=fast" } else { "-ffp-contract=off" },
+-        "--target=nvptx64-nvidia-cuda",
+-        "-march=${nvptx_clang_arch(opts.gpu_arch, ptx_version)}",
+-        "-Xclang", "-target-feature", "-Xclang", "+ptx$ptx_version",
+-        "-S", "-o", ref_ptx.clone(), tmp_ll.clone(),
+-    ], "clang (ref)")?
++    let ref_out = nvptx_run_tool(nvptx_ref_cc_candidates(), nvptx_clang_args(opts, all_fast_math, ptx_version, ref_ptx, tmp_ll), "clang (ref)")?
+     nvptx_check_tool(ref_out, "clang (ref)")?
+     let ptxas_args: Vec<str> = ["-v", "-arch=${opts.gpu_arch}"]
+     if opts.symbols { ptxas_args.push("--generate-line-info") }
+@@ -694,20 +710,7 @@
+ 
+     nvptx_write(tmp_ll, emitted.ir)?
+     if dump_ll != "" { nvptx_write(dump_ll, emitted.ir)? }
+-    let clang_out = nvptx_run_tool(cc_candidates, [
+-        opts.opt_flag.clone(),
+-        if emitted.all_fast_math { "-ffp-contract=fast" } else { "-ffp-contract=off" },
+-        "--target=nvptx64-nvidia-cuda",
+-        "-march=${nvptx_clang_arch(opts.gpu_arch, ptx_version)}",
+-        "-Xclang",
+-        "-target-feature",
+-        "-Xclang",
+-        "+ptx$ptx_version",
+-        "-S",
+-        "-o",
+-        tmp_ptx.clone(),
+-        tmp_ll.clone(),
+-    ], "clang")?
++    let clang_out = nvptx_run_tool(cc_candidates, nvptx_clang_args(opts, emitted.all_fast_math, ptx_version, tmp_ptx, tmp_ll), "clang")?
+     nvptx_check_tool(clang_out, "clang")?
+     let ptx_text = nvptx_read_text(tmp_ptx)?
+     if dump_ptx != "" { nvptx_write(dump_ptx, ptx_text)? }
+@@ -765,6 +768,7 @@
+     nvptx_cache_push_text(mut key, opts.gpu_arch)
+     nvptx_cache_push_text(mut key, ptx_version)
+     nvptx_cache_push_text(mut key, opts.opt_flag)
++    for a in nvptx_guard_args() { nvptx_cache_push_text(mut key, a) }
+     nvptx_cache_push_text(mut key, if opts.symbols { "1" } else { "0" })
+     nvptx_cache_push_text(mut key, if emitted.all_fast_math { "1" } else { "0" })
+     // cache-key: order-independent: the tool stamp resolves one clang and one ptxas in fixed roles.

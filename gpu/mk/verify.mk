@@ -4,7 +4,7 @@
 # Parts run side by side, so each one builds in its own copy of the sources: two Blood
 # builds in one directory cancel each other. Timing (the `bench` target) is not included.
 
-verify_parts := compiler-test \
+verify_parts := compiler-test guarded-check \
   check.sm_90a atomics-check.sm_90a primitives-check.sm_90a \
   test $(sanitizers) \
   atomics-test $(atomic_sanitizers) \

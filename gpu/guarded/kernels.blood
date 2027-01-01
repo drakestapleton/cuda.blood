@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+// Test kernels for branch.patch. Each one has a short branch around f64 arithmetic.
+// The divisor is a parameter: a load inside the branch would hold the branch in place by itself.
+namespace guarded
+
+// A division alone in its branch.
+@kernel("divide_if")
+pub fn divide_if(a: std.gpu.Ptr<f64>, y: f64, dst: std.gpu.Ptr<f64>, n: u32) {
+    let lane = std.gpu.global_id_x()
+    if lane >= n { return }
+    let i = lane.to_u64()
+    let x = a[i]
+    dst[i] = if x > 0.0 { x / y } else { 0.0 }
+}
+
+// A division with a cheap operation beside it, as in a slope limiter.
+@kernel("limit_if")
+pub fn limit_if(a: std.gpu.Ptr<f64>, y: f64, dst: std.gpu.Ptr<f64>, n: u32) {
+    let lane = std.gpu.global_id_x()
+    if lane >= n { return }
+    let i = lane.to_u64()
+    let x = a[i]
+    let product = x * y
+    dst[i] = if product > 0.0 { product / (x + y) } else { 0.0 }
+}
+
+// Only cheap work. Computing it always and selecting the result is the better code.
+@kernel("add_if")
+pub fn add_if(a: std.gpu.Ptr<f64>, y: f64, dst: std.gpu.Ptr<f64>, n: u32) {
+    let lane = std.gpu.global_id_x()
+    if lane >= n { return }
+    let i = lane.to_u64()
+    let x = a[i]
+    dst[i] = if x > 0.0 { x + y } else { 0.0 }
+}

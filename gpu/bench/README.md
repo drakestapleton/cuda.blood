@@ -142,7 +142,7 @@ Median ms per step of 18 samples, with the range in parentheses:
 | Pressure ball, separate | 0.868 | 0.949 (0.793 to 0.997) | 6 of 6 | **Inconclusive** |
 | Pressure ball, fused | 1.313 | 0.959 (0.935 to 1.541) | 4 of 6 | **Inconclusive** |
 
-* **Smooth flow is a real gap, and the lost limiter branch accounts for it.** With the branch forced, the same Blood program takes the same time as CUDA.
+* **Smooth flow is a real gap, and the lost limiter branch accounts for it.** With the branch forced, the same Blood program takes the same time as CUDA. [branch.patch](../branch.patch) fixes this in the compiler, see [below](#effect-of-branchpatch).
 * The pressure ball times of every build changed by up to about 1.7 times between passes, so its medians do not compare. Within each pass the separate Blood build was the faster one.
 * These ratios are for the GB10. On an H100, jjjrmy measured Blood slower in both flows, and a gap that remained with the branch forced.
 
@@ -150,9 +150,36 @@ An earlier run at 05:36 UTC the same day, with the device 84 percent busy, was s
 
 SHA-256 of `samples.txt`: `348e7ce86eac36ac51013d9468915b66f96ae055d349b224ad24f28c3e095b4b`. Of the complete pass of the earlier run: `d27be0426950dabeeaf2f1898580bd934c18452870e915e027219361cb5ff905`.
 
+### Effect of branch.patch
+
+The tables above were measured without [branch.patch](../branch.patch), which keeps the limiter's division inside its branch. This run compares compilers built with and without it. Started 2027-01-01T06:40 UTC at 256 cubed: 3 rounds of 3 counted batches of 3 steps, the order reversed each round. Each process started only after three readings in a row below 15 percent GPU utilization.
+
+Median ms per step of 9 samples:
+
+| Program | Blood without the patch | Blood with the patch | CUDA | With / without | With / CUDA |
+|---|---:|---:|---:|---:|---:|
+| Smooth flow, separate | 354.5 | 216.9 | 214.4 | 0.611 | 1.011 |
+| Smooth flow, fused | 326.1 | 188.6 | 186.5 | 0.578 | 1.011 |
+| Pressure ball, separate | 265.5 | 278.2 | 279.6 | 1.047 | 0.994 |
+| Pressure ball, fused | 236.8 | 249.5 | 251.6 | 1.053 | 0.991 |
+
+* On smooth flow Blood goes from 1.65 and 1.75 times the time of CUDA to 1.01 times.
+* On the pressure ball the patch costs about 5 percent. Blood then takes the same time as CUDA to within 1 percent.
+* The output files with and without the patch are identical for both flows, at 64 cubed after 100 steps and at 256 cubed after 1 step. With separate arithmetic they are also identical to CUDA. `XID_DELTA=0` in that comparison.
+* The generated code of the separate heat kernel does not change.
+
+The [solver in this repository](../euler/README.md) also gains. Whole runs of 100 steps at 128 cubed, start and output included, 6 rounds, outputs identical with and without the patch:
+
+| Scenario | Without the patch, ms per step | With the patch | Ratio |
+|---|---:|---:|---:|
+| `smooth` | 49.1 | 31.8 | 0.648 |
+| `ball` | 63.3 | 45.7 | 0.721 |
+
+These results are for the GB10 with Clang 18. SHA-256 of the two sample files: `454e23828c984e5a0382c4dcfe3dc2fd4b6aa6f0547447a9e8336e2a255a9a13` and `e3f56392439ef768ce78ecff4de830e3d3500810d8e5d0ef1adf2217f27b1c74`.
+
 ### Compiled code of these programs
 
-What the compiled code shows (2027-01-01 UTC, `sm_121`, Blood with Clang 18, CUDA 13.0.88). Instructions are counted in the SASS of the kernel function without NOP padding.
+What the compiled code shows without `branch.patch` (2027-01-01 UTC, `sm_121`, Blood with Clang 18, CUDA 13.0.88). Instructions are counted in the SASS of the kernel function without NOP padding.
 
 | Kernel build | Registers | Spill bytes | Instructions | Code bytes |
 |---|---:|---:|---:|---:|

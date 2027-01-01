@@ -98,6 +98,7 @@ bootstrap:
 	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < sm121.patch
 	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < atomics.patch
 	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < lookup.patch
+	patch --batch --fuzz=0 -d "$(tc)/ws" -p1 < branch.patch
 	cd "$(tc)/ws" && SOURCE_DATE_EPOCH=0 "$(abspath $(SEED))" build --db "$(tc)/db" blood.drive.main -o "$(tc)/blood"
 	cd "$(tc)/ws" && "$(tc)/blood" build --std-store "$(tc)/std-store"
 
@@ -153,4 +154,4 @@ test $(sanitizers): check
 
 # The parts of the library. Each file explains its own targets.
 include mk/atomics.mk mk/primitives.mk mk/bench.mk
-include mk/euler.mk mk/verify.mk
+include mk/euler.mk mk/guarded.mk mk/verify.mk

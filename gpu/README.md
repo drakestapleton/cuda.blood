@@ -32,11 +32,12 @@ make -C gpu test  ARCH=sm_90a BLOOD="$BLOOD" OMC="$OMC"
 
 ## Build the compiler for DGX Spark
 
-`bootstrap` applies three patches to the PR at `324484f4`, in this order. See the [upstream license](LICENSE.blood).
+`bootstrap` applies four patches to the PR at `324484f4`, in this order. See the [upstream license](LICENSE.blood).
 
 * [sm121.patch](sm121.patch): the PR stops at `sm_120a` for the 12.x family. This adds a distinct architecture bit, compiler detection and runtime image selection for compute capability 12.1. The codec tests move their invalid-bit control to the next unused bit.
 * [atomics.patch](atomics.patch): the [atomic operations](atomics/README.md). The library needs them.
 * [lookup.patch](lookup.patch): a program that uses a library holds one GPU image per package. The runtime tried them in turn, and each wrong guess was a failed driver call. It now asks the image that lists the kernel first.
+* [branch.patch](branch.patch): keeps an `f64` division inside the `if` that guards it. Clang computed the division in every thread and then selected the result. The patch passes Clang three LLVM options for GPU code. They do not cover a guarded square root, which LLVM prices as a cheap instruction. `make -C gpu guarded-check` compiles [three small kernels](guarded/kernels.blood) and fails if a branch is lost. See the [effect on speed](bench/README.md#effect-of-branchpatch).
 
 Set `ARCHIVE` to the local [PR source archive](https://codeload.github.com/anomalyco/blood/tar.gz/324484f4f9f714a41b69c97c3ae98d7ad7ae6d0f), `SEED` to an existing Blood 0.0.26 executable for your host, and `OMC` to a verified native Omega compiler. These commands assume Clang 18 and CUDA Toolkit 13.0 on Linux ARM64.
 
@@ -59,7 +60,7 @@ The [H100 experiments linked from the PR](https://github.com/jjjrmy/suppressor-s
 
 * `daxpy` computes `scale * x + y`. With `delta = 2^-30`, the first output must preserve `delta` and the second must round to zero. The latter distinguishes a separate multiply and add from a fused operation.
 * `heat_step` updates the interior of a 3D grid with a seven-point stencil. X varies fastest. The six faces retain their initial destination values.
-* `limit_slopes` calls a Blood `@device` helper for the conditional division from an Euler solver. This tests the expression alone. It makes no guarantee that the GPU skips division or that an entire Euler solver matches CUDA C++.
+* `limit_slopes` calls a Blood `@device` helper for the conditional division from an Euler solver. This tests the values of the expression alone. `make guarded-check` tests that the compiler keeps the branch.
 
 The cases exercise a 37 x 13 x 9 grid with partial blocks on all axes, a 16 x 4 x 4 grid with exact block coverage and a 2 x 1 x 1 grid without an interior. The last case runs again with the scale rounded through `f32` to check that the comparison detects lost precision. The driver keeps one context for the batch, checks a guard element after each kernel and reports the device and launch names to standard error.
 
