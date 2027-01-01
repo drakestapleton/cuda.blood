@@ -1,0 +1,553 @@
+note SPDX-License-Identifier: MIT
+note Usage: oracle CASE > input.bin 3> reference.bin
+note CPU reference for gpu/bloodgpu, written from the documented rules and not
+note from the kernel code. All fields are little-endian.
+note Input: u32 n, u32 bins, f64 lo, f64 hi, n doubles x, n doubles y.
+note Answers: sum, max, min, dot, argmin value and index, argmax value and
+note index, inclusive scan, exclusive scan, bin counts, below, above, nan.
+om2
+global fixture uchar *
+global answers uchar *
+global xs f64 *
+global ys f64 *
+global work f64 *
+global tree f64 *
+global lane f64 256
+global which uchar 1
+
+note Values with inexact quotients, so a different grouping changes the bits.
+fn sample i ulong to f64
+  v = rem add mul i i mul 19 i 257
+  ret div sub f64 v 128.0f64 37.0f64
+end
+
+fn quietNan payload ulong to f64
+  ret bitcast f64 add 9221120237041090560 payload
+end
+
+fn lengthOf id ulong to ulong
+  if eq id 49
+    ret 1
+  end
+  if eq id 50
+    ret 2
+  end
+  if eq id 51
+    ret 3
+  end
+  if eq id 52
+    ret 255
+  end
+  if eq id 53
+    ret 256
+  end
+  if eq id 54
+    ret 257
+  end
+  if eq id 55
+    ret 65536
+  end
+  if eq id 56
+    ret 65537
+  end
+  if eq id 57
+    ret 1000
+  end
+  if eq id 65
+    ret 1000
+  end
+  if eq id 66
+    ret 600
+  end
+  if eq id 67
+    ret 16777217
+  end
+  ret 0
+end
+
+note Case 54 (length 257): all negative except +0.0 at index 1 and -0.0 at 2.
+fn fill id ulong n ulong to int
+  for i ulong n bound 16777217
+    x = sample i
+    y = div sub f64 rem mul i 23 101 50.0f64 13.0f64
+    if eq id 49
+      note Loses precision when rounded through f32.
+      x = sub -1.0f64 div 1.0f64 1073741824.0f64
+      y = -3.0f64
+    end
+    if eq id 50
+      x = -0.0f64
+      if eq i 1
+        x = 0.0f64
+      end
+      y = 1.0f64
+    end
+    if eq id 51
+      note (1 + d) * (1 - d) rounds to one before the cancellation.
+      delta = div 1.0f64 1073741824.0f64
+      x = add 1.0f64 delta
+      y = sub 1.0f64 delta
+      if eq i 1
+        x = 1.0f64
+        y = -1.0f64
+      end
+      if eq i 2
+        x = -1.0f64
+        y = 0.0f64
+      end
+    end
+    if eq id 52
+      note Negative, with both extrema repeated inside one partial block.
+      x = sub x 100.0f64
+      if or eq i 3 eq i 200
+        x = -1.5f64
+      end
+      if or eq i 7 eq i 254
+        x = -900.25f64
+      end
+    end
+    if eq id 53
+      note The tree cancels the large pair before it adds the small term.
+      x = 0.0f64
+      if eq i 0
+        x = 18014398509481984.0f64
+      end
+      if eq i 128
+        x = -18014398509481984.0f64
+      end
+      if eq i 1
+        x = 1.0f64
+      end
+    end
+    if eq id 54
+      x = sub x 100.0f64
+      if eq i 1
+        x = 0.0f64
+      end
+      if eq i 2
+        x = -0.0f64
+      end
+      if eq i 256
+        x = 0.0f64
+      end
+    end
+    if eq id 55
+      note Equal extrema in different blocks; the first one must be reported.
+      if or eq i 255 or eq i 256 eq i 40000
+        x = 1000.125f64
+      end
+      if or eq i 1000 eq i 65535
+        x = -1000.125f64
+      end
+    end
+    if eq id 56
+      note Almost everything lands in one histogram bin.
+      x = add 0.5f64 div f64 rem i 13 1048576.0f64
+      if eq rem i 997 0
+        x = sample i
+      end
+      if eq i 65536
+        x = 12345.0625f64
+      end
+    end
+    if eq id 57
+      note Bin edges, one step outside the range, signed zero and NaN.
+      x = div f64 rem i 9 8.0f64
+      if eq i 10
+        x = -0.0f64
+      end
+      if eq i 11
+        x = bitcast f64 ulong 9223372036854775809
+      end
+      if eq i 12
+        x = add 1.0f64 div 1.0f64 4503599627370496.0f64
+      end
+      if eq i 13
+        x = -3.5f64
+      end
+      if eq i 14
+        x = 7.5f64
+      end
+      if or eq i 700 eq i 900
+        x = quietNan 0
+      end
+    end
+    if eq id 65
+      note NaNs with different payloads: the first one is reported by position.
+      x = div f64 rem i 9 8.0f64
+      if eq i 300
+        x = quietNan 291
+      end
+      if eq i 700
+        x = quietNan 43981
+      end
+    end
+    if eq id 66
+      note Both infinities, whose sum is the hardware default NaN.
+      if eq i 10
+        x = bitcast f64 ulong 9218868437227405312
+      end
+      if eq i 520
+        x = bitcast f64 ulong 18442240474082181120
+      end
+    end
+    if eq id 67
+      note Longer than three passes of 256; extrema at the far end.
+      if eq i sub n 1
+        x = 5000.5f64
+      end
+      if or eq i 12345678 eq i 16000000
+        x = -5000.5f64
+      end
+    end
+    put xs i x
+    put ys i y
+  end
+  ret 0
+end
+
+note Reductions in tree order. op 0 sum, 1 max, 2 min, 3 sum of products.
+fn combine base ulong count ulong op ulong to f64
+  stride = ulong 128
+  for stage ulong 8
+    for t ulong stride
+      left = add base t
+      right = add left stride
+      if lt right add base count
+        a = get work left
+        b = get work right
+        if eq op 1
+          if or gt b a ne b b
+            put work left b
+          end
+        else
+          if eq op 2
+            if or lt b a ne b b
+              put work left b
+            end
+          else
+            put work left add a b
+          end
+        end
+      end
+    end
+    stride = div stride 2
+  end
+  ret get work base
+end
+
+fn reduce n ulong op ulong to f64
+  for i ulong n bound 16777217
+    v = get xs i
+    if eq op 3
+      v = mul v get ys i
+    end
+    put work i v
+  end
+  active = n
+  for pass ulong 4
+    if or eq pass 0 gt active 1
+      blocks = div add active 255 256
+      for j ulong blocks
+        start = mul j 256
+        count = sub active start
+        if gt count 256
+          count = 256
+        end
+        value = combine start count op
+        put work j value
+      end
+      active = blocks
+    end
+  end
+  ret get work 0
+end
+
+note Position of the extremum, by one left to right walk.
+fn position n ulong maximum bool to ulong
+  for i ulong n bound 16777217
+    v = get xs i
+    if ne v v
+      ret i
+    end
+  end
+  best = ulong 0
+  for i ulong n bound 16777217
+    v = get xs i
+    b = get xs best
+    if maximum
+      if gt v b
+        best = i
+      end
+    else
+      if lt v b
+        best = i
+      end
+    end
+  end
+  ret best
+end
+
+note One block of the scan, in place in tree[start .. start + count).
+fn scanBlock start ulong count ulong to int
+  for i ulong count
+    v = get tree add start i
+    put lane i v
+  end
+  stride = ulong 1
+  for stage ulong 8
+    note Highest lane first, so every read sees the previous stage.
+    k = count
+    while gt k stride bound 257
+      k = sub k 1
+      a = get lane sub k stride
+      b = get lane k
+      put lane k add a b
+    end
+    stride = mul stride 2
+  end
+  for i ulong count
+    v = get lane i
+    put tree add start i v
+  end
+  ret 0
+end
+
+global lvbase ulong 8
+global lvsize ulong 8
+
+note Computed NaNs are reported as 0x7ff8000000000000.
+fn settled v f64 to f64
+  if ne v v
+    ret quietNan 0
+  end
+  ret v
+end
+
+note Leaves the inclusive scan of xs in tree[0 .. n).
+fn scan n ulong to int
+  put lvbase 0 0
+  put lvsize 0 n
+  level = ulong 0
+  going = ulong 1
+  for step ulong 8
+    if eq step 0
+      for i ulong n bound 16777217
+        v = get xs i
+        put tree i v
+      end
+    end
+    if eq going 1
+      first = get lvbase level
+      count = get lvsize level
+      blocks = div add count 255 256
+      up = add first count
+      for j ulong blocks
+        start = mul j 256
+        here = sub count start
+        if gt here 256
+          here = 256
+        end
+        rc = scanBlock add first start here
+        total = get tree add first sub add start here 1
+        if gt blocks 1
+          put tree add up j total
+        end
+      end
+      if gt blocks 1
+        level = add level 1
+        put lvbase level up
+        put lvsize level blocks
+      else
+        going = 0
+      end
+    end
+  end
+  note Add the scanned totals of all earlier blocks, highest level first.
+  while gt level 0 bound 8
+    upper = get lvbase level
+    level = sub level 1
+    first = get lvbase level
+    count = get lvsize level
+    i = ulong 256
+    while lt i count bound 16777217
+      offset = get tree add upper sub div i 256 1
+      v = get tree add first i
+      put tree add first i add offset v
+      i = add i 1
+    end
+  end
+  ret 0
+end
+
+fn emit off ulong v f64 to int
+  put ulong answers off bitcast ulong v
+  ret 0
+end
+
+fn bump off ulong to int
+  put ulong answers off add get ulong answers off 1
+  ret 0
+end
+
+fn main to int
+  if ne argcnt 2
+    ret 64
+  end
+  if ne argread 1 which 0 1 1
+    ret 64
+  end
+  id = ulong get which 0
+  n = lengthOf id
+  if eq n 0
+    ret 64
+  end
+  bins = ulong 16
+  lo = -4.0f64
+  hi = 4.0f64
+  if or eq id 49 eq id 50
+    bins = 1
+    lo = -2.0f64
+    hi = 0.0f64
+  end
+  if eq id 56
+    bins = 64
+    lo = 0.0f64
+    hi = 1.0f64
+  end
+  if or eq id 57 eq id 65
+    bins = 4
+    lo = 0.0f64
+    hi = 1.0f64
+  end
+  if eq id 67
+    bins = 1000
+    lo = -3.0f64
+    hi = 3.0f64
+  end
+  inbytes = add 24 mul n 16
+  outbytes = add add 64 mul n 16 add mul bins 8 24
+  r1 = enlarge fixture inbytes
+  r2 = enlarge answers outbytes
+  r3 = enlarge xs n
+  r4 = enlarge ys n
+  r5 = enlarge work n
+  r6 = enlarge tree add mul n 2 1024
+  if or lt r1 0 or lt r2 0 or lt r3 0 or lt r4 0 or lt r5 0 lt r6 0
+    ret 2
+  end
+  rc = fill id n
+  put uint fixture 0 uint n
+  put uint fixture 4 uint bins
+  put ulong fixture 8 bitcast ulong lo
+  put ulong fixture 16 bitcast ulong hi
+  for i ulong n bound 16777217
+    off = add 24 mul i 8
+    put ulong fixture off bitcast ulong get xs i
+    put ulong fixture add off mul n 8 bitcast ulong get ys i
+  end
+  total = settled reduce n 0
+  peak = reduce n 1
+  low = reduce n 2
+  product = settled reduce n 3
+  rc = emit 0 total
+  rc = emit 8 peak
+  rc = emit 16 low
+  rc = emit 24 product
+  first = position n false
+  rc = emit 32 get xs first
+  put ulong answers 40 first
+  last = position n true
+  rc = emit 48 get xs last
+  put ulong answers 56 last
+  rc = scan n
+  for i ulong n bound 16777217
+    off = add 64 mul i 8
+    rc = emit off settled get tree i
+    before = 0.0f64
+    if gt i 0
+      before = get tree sub i 1
+    end
+    rc = emit add off mul n 8 settled before
+  end
+  counts = add 64 mul n 16
+  outside = add counts mul bins 8
+  for i ulong add bins 3
+    put ulong answers add counts mul i 8 0
+  end
+  width = sub hi lo
+  for i ulong n bound 16777217
+    v = get xs i
+    if ne v v
+      rc = bump add outside 16
+    else
+      if lt v lo
+        rc = bump outside
+      else
+        if gt v hi
+          rc = bump add outside 8
+        else
+          scaled = mul div sub v lo width f64 bins
+          k = ulong scaled
+          if ge k bins
+            k = sub bins 1
+          end
+          rc = bump add counts mul k 8
+        end
+      end
+    end
+  end
+  note Every element must be counted exactly once.
+  seen = ulong 0
+  for i ulong add bins 3
+    seen = add seen get ulong answers add counts mul i 8
+  end
+  if ne seen n
+    ret 3
+  end
+  note The cases must be able to tell the rules apart.
+  if eq id 49
+    if eq total f64 f32 total
+      ret 4
+    end
+  end
+  if eq id 53
+    note The prefix sum groups the halves first and loses the small term.
+    if or ne total 1.0f64 ne get tree 255 0.0f64
+      ret 5
+    end
+  end
+  if eq id 54
+    if or ne last 1 eq bitcast ulong peak bitcast ulong get xs last
+      ret 6
+    end
+  end
+  if eq id 55
+    if or ne first 1000 ne last 255
+      ret 7
+    end
+    running = 0.0f64
+    differ = ulong 0
+    for i ulong n bound 16777217
+      running = add running get xs i
+      if ne bitcast ulong running bitcast ulong get tree i
+        differ = 1
+      end
+    end
+    if eq differ 0
+      ret 8
+    end
+  end
+  if eq id 67
+    if or ne first 12345678 ne last sub n 1
+      ret 9
+    end
+  end
+  if ne write 1 fixture 0 len fixture long len fixture
+    ret 10
+  end
+  if ne write 3 answers 0 len answers long len answers
+    ret 11
+  end
+  ret 0
+end

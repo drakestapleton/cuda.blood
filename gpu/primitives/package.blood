@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: MIT
+Package {
+    name: "primitives"
+    entry: "primitives.main"
+    deps: [Dep { name: "bloodgpu", allow_ffi: true }]
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {}
+}
