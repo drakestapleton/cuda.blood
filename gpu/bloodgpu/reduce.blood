@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MIT
+// Reductions to one f64. The grouping of the arithmetic is part of the result:
+// blocks of 256 consecutive elements are each reduced by a binary tree whose
+// partner distance halves from 128 to 1, so lane t first combines with lane
+// t + 128, then t + 64, and so on. The block results are reduced the same way,
+// pass after pass, until one value is left. Products are rounded before they
+// are added; no fused multiply-add is used.
+namespace bloodgpu
+
+// One contiguous block of inputs produces one partial. Even lanes without
+// input must reach every barrier. Skip absent partners instead of padding
+// the tree with zero (wrong for negative maxima and signed zero).
+@device
+priv fn reduce_block(value: f64, dst: std.gpu.Ptr<f64>, n: u32, maximum: bool) {
+    let tid = std.gpu.tid_x()
+    let block = std.gpu.bid_x()
+    let width = std.gpu.bdim_x()
+    let remaining = n - block * width
+    let slot = std.gpu.smem_base() + tid * 8
+    let acc = value
+    std.gpu.st_s_f64(slot, acc)
+    let stride = width / 2
+    while stride > 0 {
+        std.gpu.sync()
+        if tid < stride && tid + stride < remaining {
+            let other = std.gpu.ld_s_f64(slot + stride * 8)
+            if maximum {
+                if other > acc || other != other { acc = other }
+            } else {
+                acc += other
+            }
+            std.gpu.st_s_f64(slot, acc)
+        }
+        stride /= 2
+    }
+    if tid == 0 { dst[block.to_u64()] = acc }
+}
+
+// The same tree for the minimum.
+@device
+priv fn min_block(value: f64, dst: std.gpu.Ptr<f64>, n: u32) {
+    let tid = std.gpu.tid_x()
+    let block = std.gpu.bid_x()
+    let width = std.gpu.bdim_x()
+    let remaining = n - block * width
+    let slot = std.gpu.smem_base() + tid * 8
+    let acc = value
+    std.gpu.st_s_f64(slot, acc)
+    let stride = width / 2
+    while stride > 0 {
+        std.gpu.sync()
+        if tid < stride && tid + stride < remaining {
+            let other = std.gpu.ld_s_f64(slot + stride * 8)
+            if other < acc || other != other { acc = other }
+            std.gpu.st_s_f64(slot, acc)
+        }
+        stride /= 2
+    }
+    if tid == 0 { dst[block.to_u64()] = acc }
+}
+
+@kernel("reduce_sum")
+priv fn reduce_sum_k(x: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    reduce_block(value, dst, n, false)
+}
+
+@kernel("reduce_max")
+priv fn reduce_max_k(x: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    reduce_block(value, dst, n, true)
+}
+
+@kernel("reduce_min")
+priv fn reduce_min_k(x: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    min_block(value, dst, n)
+}
+
+@kernel("dot_product")
+priv fn dot_product_k(x: std.gpu.Ptr<f64>, y: std.gpu.Ptr<f64>,
+                      dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let product = if i < n { x[i.to_u64()] * y[i.to_u64()] } else { 0.0 }
+    reduce_block(product, dst, n, false)
+}
+
+@derive(Copy, Eq)
+priv enum Fold { Sum, Max, Min, Dot }
+
+// All passes use the same stream. A pass only reads the preceding level,
+// so no block can overwrite input that another block still needs.
+priv fn fold(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+             y: std.gpu.Buf<f64>, how: Fold) -> f64 fails { std.gpu.Error } {
+    errdefer abandon(d, mut ws)
+    let n = x.len.to_u32()
+    let count = blocks_for(x.len)
+    let src = take<f64>(d, mut ws.partials, 0, count, mut ws.made)?
+    let cfg = launch_of(d, count, BLOCK * 8)
+    match how {
+        .Sum => reduce_sum_k.launch(x, src, n, cfg)?,
+        .Max => reduce_max_k.launch(x, src, n, cfg)?,
+        .Min => reduce_min_k.launch(x, src, n, cfg)?,
+        .Dot => dot_product_k.launch(x, y, src, n, cfg)?,
+    }
+    let level: u64 = 1
+    while count > 1 {
+        let len = src.len.to_u32()
+        count = blocks_for(count)
+        let dst = take<f64>(d, mut ws.partials, level, count, mut ws.made)?
+        let next = launch_of(d, count, BLOCK * 8)
+        match how {
+            .Max => reduce_max_k.launch(src, dst, len, next)?,
+            .Min => reduce_min_k.launch(src, dst, len, next)?,
+            .Sum | .Dot => reduce_sum_k.launch(src, dst, len, next)?,
+        }
+        src = dst
+        level += 1
+    }
+    d.sync()?
+    d.download<f64>(src)?[0]
+}
+
+/// Sum of x in the tree order above. A NaN input, or opposite infinities, give
+/// the NaN 0x7ff8000000000000.
+pub fn reduce_sum(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>) -> f64
+    fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    settled(fold(d, mut ws, x, x, Fold.Sum)?)
+}
+
+/// Largest element. A NaN anywhere gives NaN. Between equal values the left
+/// side of the tree is kept, which is not always the lowest index: with both
+/// zero signs present the sign of the result follows the tree. Use `argmax`
+/// for the first position.
+pub fn reduce_max(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>) -> f64
+    fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    fold(d, mut ws, x, x, Fold.Max)?
+}
+
+/// Smallest element, with the NaN and equal value rules of `reduce_max`.
+pub fn reduce_min(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>) -> f64
+    fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    fold(d, mut ws, x, x, Fold.Min)?
+}
+
+/// Sum of the separately rounded products x[i] * y[i], added in the order of
+/// `reduce_sum`.
+pub fn dot_product(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
+                   y: std.gpu.Buf<f64>) -> f64 fails { std.gpu.Error } {
+    check_input(d, mut ws, x)?
+    if y.len != x.len { refuse("dot_product inputs have different lengths")? }
+    if y.ptr.addr == 0 { refuse("input has no device memory")? }
+    settled(fold(d, mut ws, x, y, Fold.Dot)?)
+}

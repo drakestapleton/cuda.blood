@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+/// GPU operations on arrays of f64: reductions, extrema with their positions,
+/// prefix sums and histograms. Every operation takes a device, a Workspace for
+/// temporary device memory and std.gpu.Buf values, and returns once the GPU
+/// has finished.
+namespace bloodgpu
+
+/// Threads per block, and the number of elements one block combines.
+priv const BLOCK: u32 = 256
+priv const SPAN: u64 = 256
+
+/// Largest array length. Kernels index with u32 and a launch rounds the length
+/// up to a whole block of 256 threads, which must still fit in u32.
+pub const MAX_LEN: u64 = 0xffff_ff00
+
+/// Temporary device buffers, kept between calls and replaced only when a call
+/// needs a larger one. Call `release` before closing the device. A failed
+/// operation releases the buffers itself, so the Workspace is then empty and
+/// can be used again.
+pub struct Workspace {
+    priv device: i32,
+    // Reduction partials, extremum values and scan block totals, one per level.
+    priv partials: Vec<std.gpu.Buf<f64>>,
+    // Prefix sums of the block totals, one per level above the first.
+    priv sums: Vec<std.gpu.Buf<f64>>,
+    // Extremum positions, one per level.
+    priv places: Vec<std.gpu.Buf<u32>>,
+    // Histogram counts of values that fall in no bin.
+    priv outside: Vec<std.gpu.Buf<u64>>,
+    priv made: u64,
+}
+
+pub fn Workspace.new() -> Workspace {
+    Workspace {
+        device: 0, partials: Vec.new(), sums: Vec.new(), places: Vec.new(),
+        outside: Vec.new(), made: 0,
+    }
+}
+
+/// How many device buffers this Workspace has allocated since it was created.
+/// A repeated call of a size already seen leaves it unchanged.
+pub fn Workspace.allocations(ws: Workspace) -> u64 { ws.made }
+
+/// Device bytes the Workspace holds now.
+pub fn Workspace.bytes(ws: Workspace) -> u64 {
+    let total: u64 = 0
+    for b in ws.partials { total += b.bytes }
+    for b in ws.sums { total += b.bytes }
+    for b in ws.places { total += b.bytes }
+    for b in ws.outside { total += b.bytes }
+    total
+}
+
+/// Free every buffer. Each free is attempted; the first failure is reported.
+pub fn Workspace.release(mut ws: Workspace, d: std.gpu.Device) fails { std.gpu.Error } {
+    let first: Option<std.gpu.Error> = .None
+    drain<f64>(d, mut ws.partials, mut first)
+    drain<f64>(d, mut ws.sums, mut first)
+    drain<u32>(d, mut ws.places, mut first)
+    drain<u64>(d, mut ws.outside, mut first)
+    if first is .Some(e) { fail e.clone() }
+}
+
+priv fn drain<T: Copy>(d: std.gpu.Device, mut pool: Vec<std.gpu.Buf<T>>,
+                       mut first: Option<std.gpu.Error>) {
+    for b in pool {
+        d.free(b) catch { e => { if first.is_none() { first = .Some(e) } } }
+    }
+    pool.clear()
+}
+
+/// Drop the buffers after a failed operation. The original error is the one
+/// the caller sees, so failures here are ignored.
+priv fn abandon(d: std.gpu.Device, mut ws: Workspace) {
+    // Free even if the wait fails. There is nothing further to do about either.
+    let idle = (try d.sync()).is_ok()
+    let freed = (try ws.release(d)).is_ok()
+    let _ = idle && freed
+}
+
+priv fn refuse(reason: str) fails { std.gpu.Error } {
+    fail std.gpu.Error.InvalidArg { reason: reason.clone() }
+}
+
+priv fn check_input(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>)
+    fails { std.gpu.Error } {
+    if x.len == 0 { refuse("input length is zero")? }
+    if x.len > MAX_LEN { refuse("input is longer than bloodgpu.MAX_LEN")? }
+    if x.ptr.addr == 0 { refuse("input has no device memory")? }
+    let held = ws.partials.len() + ws.sums.len() + ws.places.len() + ws.outside.len()
+    if held != 0 && ws.device != d.ordinal() {
+        refuse("the Workspace holds buffers of another device")?
+    }
+    ws.device = d.ordinal()
+}
+
+/// Return buffer `at` of a pool with exactly `len` elements, allocating or
+/// replacing it only if it is missing or too small. Pools are filled in order.
+priv fn take<T: Copy>(d: std.gpu.Device, mut pool: Vec<std.gpu.Buf<T>>, at: u64,
+                      len: u64, mut made: u64) -> std.gpu.Buf<T> fails { std.gpu.Error } {
+    if at >= pool.len() {
+        pool.push(d.alloc<T>(len)?)
+        made += 1
+    } else if pool[at].len < len {
+        let fresh = d.alloc<T>(len)?
+        let old = pool[at]
+        pool[at] = fresh
+        made += 1
+        d.free(old)?
+    }
+    let held = pool[at]
+    std.gpu.Buf<T> { ptr: held.ptr, len, bytes: len * std.mem.size_of<T>() }
+}
+
+priv fn blocks_for(n: u64) -> u64 { (n - 1) / SPAN + 1 }
+
+priv fn launch_of(d: std.gpu.Device, blocks: u64, smem: u32) -> std.gpu.Launch {
+    std.gpu.Launch { grid: blocks.to_u32(), block: BLOCK, smem, device: d.ordinal() }
+}
+
+// Sums, dot products and prefix sums return this one NaN. IEEE 754 leaves the
+// bits of a computed NaN open, and processors differ.
+priv fn settled(v: f64) -> f64 {
+    if v != v { std.f64.from_bits(0x7ff8_0000_0000_0000u64) } else { v }
+}

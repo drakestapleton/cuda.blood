@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT
+// `ffi` is what lets a package contain kernels. A user of this package needs
+// `deps: [Dep { name: "bloodgpu", allow_ffi: true }]`.
+Package {
+    name: "bloodgpu"
+    ffi: Ffi {}
+}
