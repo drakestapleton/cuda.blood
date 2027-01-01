@@ -4,6 +4,7 @@ note All fields are little-endian. Generate the inputs and independent CPU answe
 om2
 global fixture uchar *
 global answers uchar *
+global partial f64 *
 global which uchar 1
 
 fn sample i ulong to f64
@@ -39,6 +40,16 @@ fn heat pos ulong nx ulong ny ulong nz ulong rate f64 edge f64 to f64
   total = add sides neighborPair pos plane
   center = sample pos
   ret add center mul rate sub total mul 6.0f64 center
+end
+
+fn emitCase to int
+  if ne write 1 fixture 0 len fixture long len fixture
+    ret 6
+  end
+  if ne write 3 answers 0 len answers long len answers
+    ret 7
+  end
+  ret 0
 end
 
 fn generate nx ulong ny ulong nz ulong narrow bool to int
@@ -97,13 +108,141 @@ fn generate nx ulong ny ulong nz ulong narrow bool to int
       ret 5
     end
   end
-  if ne write 1 fixture 0 len fixture long len fixture
-    ret 6
+  ret emitCase
+end
+
+note Collapse one block in place. The lower half reads only the upper
+note half at each stride. A missing partner leaves the lower value intact.
+fn foldBlock base ulong count ulong maximum bool to f64
+  stride = ulong 128
+  for stage ulong 8
+    for lane ulong stride
+      left = add base lane
+      right = add left stride
+      if lt right count
+        a = get partial left
+        b = get partial right
+        if maximum
+          if or gt b a ne b b
+            put partial left b
+          end
+        else
+          put partial left add a b
+        end
+      end
+    end
+    stride = div stride 2
   end
-  if ne write 3 answers 0 len answers long len answers
-    ret 7
+  ret get partial base
+end
+
+note Read the serialized doubles. Materialize each product before adding.
+fn reduceField count ulong maximum bool dot bool to f64
+  bytes = mul count 8
+  for i ulong count
+    off = add 32 mul i 8
+    v = bitcast f64 get ulong fixture off
+    if dot
+      v = mul v bitcast f64 get ulong fixture add bytes off
+    end
+    put partial i v
   end
-  ret 0
+  note A u32 count needs at most four base-256 passes. Block outputs
+  note compact into an already consumed prefix of the CPU array.
+  active = count
+  while gt active 1 bound 4
+    blocks = div add active 255 256
+    for j ulong blocks
+      value = foldBlock mul j 256 active maximum
+      put partial j value
+    end
+    active = blocks
+  end
+  ret get partial 0
+end
+
+fn reductionCase nx ulong ny ulong nz ulong narrow bool to int
+  count = mul mul nx ny nz
+  bytes = mul count 8
+  inputrc = enlarge fixture add 32 mul 2 bytes
+  outputrc = enlarge answers 24
+  workrc = enlarge partial count
+  if or lt workrc 0 or lt inputrc 0 lt outputrc 0
+    ret 2
+  end
+  put uint fixture 0 uint nx
+  put uint fixture 4 uint ny
+  put uint fixture 8 uint nz
+  put uint fixture 12 uint count
+  delta = div 1.0f64 1073741824.0f64
+  for i ulong count
+    x = sample i
+    y = div sub f64 rem mul i 23 101 50.0f64 13.0f64
+    if eq count 1
+      x = sub -1.0f64 delta
+      if narrow
+        x = f64 f32 x
+      end
+      y = -3.0f64
+    end
+    if eq count 2
+      x = -0.0f64
+      y = 1.0f64
+    end
+    if eq count 3
+      note (1 + delta) * (1 - delta) rounds to one before cancellation.
+      x = add 1.0f64 delta
+      y = sub 1.0f64 delta
+      if eq i 1
+        x = 1.0f64
+        y = -1.0f64
+      end
+      if eq i 2
+        x = -1.0f64
+        y = 0.0f64
+      end
+    end
+    if eq count 256
+      note The tree cancels the large pair before adding the small term.
+      x = 0.0f64
+      y = 2.0f64
+      if eq i 0
+        x = 18014398509481984.0f64
+      end
+      if eq i 128
+        x = -18014398509481984.0f64
+      end
+      if eq i 1
+        x = 1.0f64
+        y = -3.0f64
+      end
+    end
+    if eq count 257
+      note Even the last (largest) input is below the host guard.
+      x = add -20000.0f64 f64 i
+    end
+    if and eq count 65537 eq i sub count 1
+      x = add 10.0f64 delta
+    end
+    off = add 32 mul i 8
+    put ulong fixture off bitcast ulong x
+    put ulong fixture add bytes off bitcast ulong y
+  end
+  total = reduceField count false false
+  peak = reduceField count true false
+  product = reduceField count false true
+  if eq count 256
+    if or ne total 1.0f64 ne product -3.0f64
+      ret 8
+    end
+  end
+  if and eq count 3 ne product 0.0f64
+    ret 9
+  end
+  put ulong answers 0 bitcast ulong total
+  put ulong answers 8 bitcast ulong peak
+  put ulong answers 16 bitcast ulong product
+  ret emitCase
 end
 
 fn main to int
@@ -124,6 +263,27 @@ fn main to int
   end
   if eq get which 0 52
     ret generate 2 1 1 true
+  end
+  if eq get which 0 53
+    ret reductionCase 1 1 1 false
+  end
+  if eq get which 0 54
+    ret reductionCase 1 1 1 true
+  end
+  if eq get which 0 55
+    ret reductionCase 3 1 1 false
+  end
+  if eq get which 0 56
+    ret reductionCase 16 4 4 false
+  end
+  if eq get which 0 57
+    ret reductionCase 257 1 1 false
+  end
+  if eq get which 0 65
+    ret reductionCase 65537 1 1 false
+  end
+  if eq get which 0 66
+    ret reductionCase 2 1 1 false
   end
   ret 64
 end

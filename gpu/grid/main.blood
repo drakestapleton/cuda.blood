@@ -20,7 +20,55 @@ priv fn collect(d: std.gpu.Device, b: std.gpu.Buf<f64>, mut results: Vec<u8>)
     for i in 0..(b.len - 1) { results.push_u64_le(values[i].to_bits()) }
 }
 
-priv fn run(raw: [u8], mut device: Option<std.gpu.Device>) -> Vec<u8>
+priv const BLOCK: u32 = 256
+
+priv fn tree_launch(blocks: u32) -> std.gpu.Launch {
+    std.gpu.Launch { grid: blocks, block: BLOCK, smem: BLOCK * 8 }
+}
+
+// All passes use the same stream. A pass only reads the preceding level,
+// so no block can overwrite input that another block still needs.
+priv fn finish(d: std.gpu.Device, levels: [std.gpu.Buf<f64>], maximum: bool,
+               mut results: Vec<u8>) fails { std.gpu.Error } {
+    for i in 1..levels.len() {
+        let src = levels[i - 1]
+        let dst = levels[i]
+        let cfg = tree_launch(dst.len.to_u32())
+        if maximum {
+            reduce_max.launch(src, dst, src.len.to_u32(), cfg)?
+        } else {
+            reduce_sum.launch(src, dst, src.len.to_u32(), cfg)?
+        }
+    }
+    d.sync()?
+    let scalar = d.download<f64>(levels[levels.len() - 1])?
+    results.push_u64_le(scalar[0].to_bits())
+}
+
+priv fn reductions(d: std.gpu.Device, x: std.gpu.Buf<f64>, y: std.gpu.Buf<f64>,
+                   n: u32) -> Vec<u8> needs { std.sys.Stdio } fails { std.gpu.Error } {
+    let results: Vec<u8> = Vec.with_capacity(24)
+    let levels: Vec<std.gpu.Buf<f64>> = Vec.new()
+    let count = n
+    loop {
+        count = (count - 1) / BLOCK + 1
+        levels.push(d.alloc<f64>(count.to_u64())?)
+        if count == 1 { break }
+    }
+    let first = levels[0]
+    let cfg = tree_launch(first.len.to_u32())
+    std.sys.Stdio.eprintln("launch reduce_sum, reduce_max, dot_product passes=${levels.len()}")
+    reduce_sum.launch(x, first, n, cfg)?
+    finish(d, levels.view_of(), false, mut results)?
+    reduce_max.launch(x, first, n, cfg)?
+    finish(d, levels.view_of(), true, mut results)?
+    dot_product.launch(x, y, first, n, cfg)?
+    finish(d, levels.view_of(), false, mut results)?
+    for b in levels { d.free(b)? }
+    results
+}
+
+priv fn run(raw: [u8], reduce: bool, mut device: Option<std.gpu.Device>) -> Vec<u8>
     needs { std.sys.Stdio } fails { std.gpu.Error } {
     if raw.len() < 32 {
         fail std.gpu.Error.InvalidArg { reason: "missing grid header" }
@@ -39,7 +87,6 @@ priv fn run(raw: [u8], mut device: Option<std.gpu.Device>) -> Vec<u8>
     let rate = std.f64.from_bits(std.bytes.load_u64_le(raw, 24))
     let xs = field(raw, 32, count)
     let ys = field(raw, 32 + 8 * count, count)
-    let results: Vec<u8> = Vec.with_capacity(24 * count)
     // Open lazily so malformed inputs fail on a host without a GPU. Reuse the
     // same primary context for the batch, freeing each grid before the next.
     let d = match device {
@@ -53,6 +100,13 @@ priv fn run(raw: [u8], mut device: Option<std.gpu.Device>) -> Vec<u8>
     std.sys.Stdio.eprintln("device=${d.name()} arch=${d.arch()} shape=${nx}x${ny}x${nz} n=$n")
     let x = d.upload<f64>(xs.view_of())?
     let y = d.upload<f64>(ys.view_of())?
+    if reduce {
+        let scalars = reductions(d, x, y, n)?
+        d.free(y)?
+        d.free(x)?
+        return scalars
+    }
+    let results: Vec<u8> = Vec.with_capacity(24 * count)
     let dst = d.upload<f64>(ys.view_of())?
     let line = std.gpu.Launch { grid: (n - 1) / 256 + 1, block: 256 }
     let volume = std.gpu.Launch {
@@ -79,15 +133,17 @@ priv fn run(raw: [u8], mut device: Option<std.gpu.Device>) -> Vec<u8>
 pub fn main() fails { std.gpu.Error, std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 0 {
-            std.sys.Stdio.eprintln("usage: grid INPUT.bin [INPUT.bin ...] > OUTPUT.bin")
+        let reduce = args.len() > 0 && args[0] == "--reduce"
+        let first: u64 = if reduce { 1 } else { 0 }
+        if args.len() == first {
+            std.sys.Stdio.eprintln("usage: grid [--reduce] INPUT.bin [INPUT.bin ...] > OUTPUT.bin")
             fail std.gpu.Error.InvalidArg { reason: "expected an input file" }
         }
         let device: Option<std.gpu.Device> = .None
         defer { if device is .Some(d) { d.close() } }
-        for path in args {
-            let raw = std.sys.Fs.read(path)?
-            let results = run(raw.view_of(), mut device) catch { e => {
+        for index in first..args.len() {
+            let raw = std.sys.Fs.read(args[index])?
+            let results = run(raw.view_of(), reduce, mut device) catch { e => {
                 std.sys.Stdio.eprintln(e.message())
                 fail e
             } }

@@ -46,3 +46,54 @@ pub fn limit_slopes(left: std.gpu.Ptr<f64>, right: std.gpu.Ptr<f64>,
     let i = lane.to_u64()
     dst[i] = limited(left[i], right[i])
 }
+
+// One contiguous block of inputs produces one partial. Even lanes without
+// input must reach every barrier. Skip absent partners instead of padding
+// the tree with zero (wrong for negative maxima and signed zero).
+@device
+priv fn reduce_block(value: f64, dst: std.gpu.Ptr<f64>, n: u32, maximum: bool) {
+    let tid = std.gpu.tid_x()
+    let block = std.gpu.bid_x()
+    let width = std.gpu.bdim_x()
+    let remaining = n - block * width
+    let slot = std.gpu.smem_base() + tid * 8
+    let acc = value
+    std.gpu.st_s_f64(slot, acc)
+    let stride = width / 2
+    while stride > 0 {
+        std.gpu.sync()
+        if tid < stride && tid + stride < remaining {
+            let other = std.gpu.ld_s_f64(slot + stride * 8)
+            if maximum {
+                if other > acc || other != other { acc = other }
+            } else {
+                acc += other
+            }
+            std.gpu.st_s_f64(slot, acc)
+        }
+        stride /= 2
+    }
+    if tid == 0 { dst[block.to_u64()] = acc }
+}
+
+@kernel("reduce_sum")
+pub fn reduce_sum(x: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    reduce_block(value, dst, n, false)
+}
+
+@kernel("reduce_max")
+pub fn reduce_max(x: std.gpu.Ptr<f64>, dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let value = if i < n { x[i.to_u64()] } else { 0.0 }
+    reduce_block(value, dst, n, true)
+}
+
+@kernel("dot_product")
+pub fn dot_product(x: std.gpu.Ptr<f64>, y: std.gpu.Ptr<f64>,
+                   dst: std.gpu.Ptr<f64>, n: u32) {
+    let i = std.gpu.global_id_x()
+    let product = if i < n { x[i.to_u64()] * y[i.to_u64()] } else { 0.0 }
+    reduce_block(product, dst, n, false)
+}

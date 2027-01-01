@@ -15,22 +15,50 @@ host := $(host.$(shell uname -m))
 export BLOOD_PTX ?= 83
 export BLOOD_GPU_ARCH := $(ARCH)
 
-.PHONY: check bootstrap compiler-test build fixtures test memcheck
+fields := 1 2 3 4
+reductions := 5 6 7 8 9 A B
+trees := reduce_sum reduce_max dot_product
+sanitizers := memcheck racecheck synccheck
+
+.PHONY: check bootstrap compiler-test build fixtures test $(sanitizers)
 
 # Host-only. Check the PTX used for embedding as well as the standalone image.
 check: fixtures
 	grep -E 'code for $(ARCH)$$' "$(run)/grid.sass"
 	# The two compiler entry points can emit functions in different orders.
 	set -e; for ptx in "$(run)/grid.ptx" "$(run)/embedded.ptx"; do \
-	  for name in daxpy heat_step limit_slopes; do \
+	  for name in daxpy heat_step limit_slopes $(trees); do \
 	    grep -Fq ".entry $$name(" "$$ptx"; \
 	    grep -Fq "Function : $$name" "$(run)/grid.sass"; \
 	  done; \
-	  for op in ld.global st.global mul.rn add.rn div.rn; do \
+	  for op in mul.rn add.rn div.rn; do \
 	    grep -Fq "$$op.f64" "$$ptx"; \
 	  done; \
 	  if grep -E '(fma|mad)[.].*f64|[.]f32' "$$ptx"; then exit 1; fi; \
+	  for name in $(trees); do \
+	    entry="$(run)/$$name.$${ptx##*/}"; \
+	    sed -n "/[.]entry $$name(/,/^}/p" "$$ptx" > "$$entry"; \
+	    for op in ld.global st.global ld.shared st.shared; do \
+	      grep -Fq "$$op.f64" "$$entry" || grep -Fq "$$op.b64" "$$entry"; \
+	    done; \
+	    grep -Fq 'bar.sync' "$$entry"; \
+	    case $$name in \
+	      reduce_max) grep -Eq 'setp[.](gt|lt|ge|le)u?[.]f64' "$$entry" ;; \
+	      *) grep -Fq 'add.rn.f64' "$$entry" ;; \
+	    esac; \
+	  done; \
+	  grep -Fq 'mul.rn.f64' "$(run)/dot_product.$${ptx##*/}"; \
 	done
+	set -e; for name in $(trees); do \
+	  entry="$(run)/$$name.sass"; \
+	  sed -n "/Function : $$name$$/,/Function : /p" "$(run)/grid.sass" > "$$entry"; \
+	  for op in LDS.64 STS.64 BAR.SYNC; do grep -Fq "$$op" "$$entry"; done; \
+	  case $$name in \
+	    reduce_max) grep -Eq 'DSETP[.](GT|LT|GE|LE)' "$$entry" ;; \
+	    *) grep -Fq DADD "$$entry" ;; \
+	  esac; \
+	done
+	grep -Fq DMUL "$(run)/dot_product.sass"
 	head -c 32 "$(run)/1.in" > "$(run)/truncated"
 	! "$(run)/grid" "$(run)/truncated" > "$(run)/bad.out" 2> "$(run)/bad.log"
 	grep -F 'invalid grid shape or field length' "$(run)/bad.log"
@@ -38,6 +66,16 @@ check: fixtures
 	! "$(run)/grid" /dev/null > "$(run)/empty.out" 2> "$(run)/empty.log"
 	grep -F 'missing grid header' "$(run)/empty.log"
 	test ! -s "$(run)/empty.out"
+	! "$(run)/grid" --reduce > "$(run)/missing.out" 2> "$(run)/missing.log"
+	grep -F 'usage: grid [--reduce]' "$(run)/missing.log"
+	test ! -s "$(run)/missing.out"
+	! "$(run)/grid" --reduce "$(run)/truncated" > "$(run)/short.out" 2> "$(run)/short.log"
+	grep -F 'invalid grid shape or field length' "$(run)/short.log"
+	test ! -s "$(run)/short.out"
+	head -c 32 /dev/zero > "$(run)/zero"
+	! "$(run)/grid" --reduce "$(run)/zero" > "$(run)/zero.out" 2> "$(run)/zero.log"
+	grep -F 'invalid grid shape or field length' "$(run)/zero.log"
+	test ! -s "$(run)/zero.out"
 	@echo "Host checks passed. Artifacts in $(run)"
 
 # Stage the PR's bootstrap closure in a fresh directory. Never edit a Blood checkout.
@@ -71,20 +109,32 @@ fixtures: build
 	test -n "$(host)"
 	"$(OMC)" --target "$(host)" --out "$(run)/oracle" < oracle.om
 	chmod +x "$(run)/oracle"
-	for i in 1 2 3 4; do \
+	for i in $(fields) $(reductions); do \
 	  "$(run)/oracle" $$i > "$(run)/$$i.in" 3> "$(run)/$$i.ref" || exit 1; \
 	done
 	# Cases 3 and 4 differ only in the precision of the scalar.
 	cmp -s -n 8 "$(run)/3.ref" "$(run)/4.ref"; test $$? -eq 1
-	cd "$(run)" && cat 1.ref 2.ref 3.ref 4.ref > expected.bin
+	cd "$(run)" && for i in $(reductions); do test "$$(wc -c < "$$i.ref")" -eq 24 || exit 1; done
+	# Narrowing the singleton input must change each scalar independently.
+	cd "$(run)" && for off in 0 8 16; do \
+	  cmp -s -i $$off -n 8 5.ref 6.ref; test $$? -eq 1 || exit 1; \
+	done
+	cd "$(run)" && cat $(addsuffix .ref,$(fields)) > expected.bin
+	cd "$(run)" && cat $(addsuffix .ref,$(reductions)) > reduce.expected.bin
 
 # This target requires a physical CUDA device. A driver or launch error is fatal.
-test: check
-	cd "$(run)" && $(runner) ./grid 1.in 2.in 3.in 4.in > actual.bin
+memcheck: options := --leak-check full
+$(sanitizers): runner = compute-sanitizer --tool $@ $(options) --error-exitcode 93 --log-file $(1)$@.log
+test $(sanitizers): check
+	cd "$(run)" && $(call runner) ./grid $(addsuffix .in,$(fields)) > actual.bin
 	cmp "$(run)/expected.bin" "$(run)/actual.bin"
-	@echo "All GPU fields matched bit for bit and the precision control differed."
-
-memcheck: runner = compute-sanitizer --tool memcheck --leak-check full --error-exitcode 93 --log-file memcheck.log
-memcheck: test
-	grep -F 'LEAK SUMMARY: 0 bytes leaked' "$(run)/memcheck.log"
-	grep -F 'ERROR SUMMARY: 0 errors' "$(run)/memcheck.log"
+	cd "$(run)" && $(call runner,reduce.) ./grid --reduce $(addsuffix .in,$(reductions)) > reduce.actual.bin
+	cmp "$(run)/reduce.expected.bin" "$(run)/reduce.actual.bin"
+	@if test "$@" != test; then \
+	  set -e; for log in "$(run)/$@.log" "$(run)/reduce.$@.log"; do \
+	    if test "$@" = memcheck; then grep -F 'LEAK SUMMARY: 0 bytes leaked' "$$log"; fi; \
+	    if test "$@" = racecheck; then grep -F 'RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)' "$$log"; \
+	    else grep -F 'ERROR SUMMARY: 0 errors' "$$log"; fi; \
+	  done; \
+	fi
+	@echo "All GPU fields and reductions matched bit for bit and the precision controls differed."
