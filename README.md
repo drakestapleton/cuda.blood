@@ -13,6 +13,8 @@
 
 # CUDA.blood:&nbsp;LLM serving&nbsp;on NVIDIA&nbsp;GPUs, compiled&nbsp;by&nbsp;Omega
 
+Follow Drake on [X](https://x.com/drakestapleton).
+
 One compiler, `omc`, builds the server from Omegese source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
 
 **Writing GPU kernels in Blood?** The separate [Blood GPU guide](gpu/README.md) uses `@kernel`, `@device` and `std.gpu` for double-precision work on NVIDIA GPUs: a small array library, atomics and a 3D gas flow solver. Start with [kernels.blood](gpu/grid/kernels.blood). It needs no model or server.
