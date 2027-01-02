@@ -31,7 +31,7 @@ build heads
 "$W/heads" > "$W/heads.rgb"
 ffmpeg -y -loglevel error $(raw 1920x150) -start_number 0 $clean "$W/head%d.png" < "$W/heads.rgb"
 i=0
-for n in serve scoreboard models how more license; do
+for n in serve scoreboard models how more license kernels; do
   cp "$W/head$i.png" "$O/header-$n.png"
   i=$((i + 1))
 done

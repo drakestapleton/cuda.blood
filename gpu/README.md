@@ -11,6 +11,18 @@ Everything here runs on the GPU from Blood source, in double precision, and is c
 | [euler](euler/README.md) | 3D gas flow solver, checked against the exact Sod shock tube |
 | [bench](bench/README.md) | Timing against CUDA C++ |
 
+### What one thread does
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="../media/visuals/stencil-light.webp"><source media="(prefers-color-scheme: dark)" srcset="../media/visuals/stencil.webp"><img src="../media/visuals/stencil.webp" width="100%" alt="Left: one ball reads its six neighbors in three pairs, red across, blue down, green deep. Right: two hot spots on a field of beads melt and spread as every bead follows that rule."></picture></p>
+
+This is `heat_step`, the kernel to read first. One thread owns one cell. It adds its neighbors in three pairs and moves a little toward them. The colors are the names in the code:
+
+```blood
+let across = src[i - 1] + src[i + 1]
+let down = src[i - row] + src[i + row]
+let deep = src[i - plane] + src[i + plane]
+```
+
 Start with the grid example. [kernels.blood](grid/kernels.blood) contains device code. [main.blood](grid/main.blood) uploads typed buffers, launches each kernel, synchronizes and downloads the results. Blood embeds the cubin in the host executable. [oracle.om](oracle.om) independently computes the expected bytes on the CPU.
 
 These programs use the Blood compiler from [PR 11844](https://github.com/anomalyco/blood/pull/11844) with the patches below. The LLM server in the top-level guide has Omega kernels. The Apple Silicon study uses Metal and `omc --mode blood`. Neither is required here.

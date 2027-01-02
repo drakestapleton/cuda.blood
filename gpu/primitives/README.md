@@ -41,6 +41,10 @@ Floating point addition depends on grouping, so the grouping is part of the resu
 
 **Reductions.** Blocks of 256 consecutive elements are reduced by a tree: at distances 128, 64, 32, 16, 8, 4, 2 and 1, lane `t` combines with lane `t + distance`. The block results are reduced the same way until one is left. No fused multiply-add is used.
 
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="../../media/visuals/fold-light.webp"><source media="(prefers-color-scheme: dark)" srcset="../../media/visuals/fold.webp"><img src="../../media/visuals/fold.webp" width="100%" alt="256 balls. The two halves glide together and merge in pairs, leaving 128 sums, then 64, and so on for eight rounds, until one large ball is left. It reads 144."></picture></p>
+
+Each ball is one value, and its volume is the amount. Here the 256 values are the densities of the [Sod tube](../euler/README.md#convergence). Eight rounds later their sum is 144, the mass the tube started with.
+
 **Scans.** Each block of 256 is scanned in shared memory: at distances 1, 2, 4, ... 128, every lane `t >= distance` becomes `s[t - distance] + s[t]`. The block totals are scanned by the same whole procedure. In block `b >= 1` each element is then `scanned_total[b - 1] + local_sum`; block 0 gets no addition. The exclusive scan is the inclusive one moved up by one, bit for bit, with `+0.0` first.
 
 The two groupings differ. For 256 elements that are zero except `2^54, 1` at positions 0 and 1 and `-2^54` at position 128, `reduce_sum` gives 1 and the last prefix sum gives 0. Neither is a left to right sum.

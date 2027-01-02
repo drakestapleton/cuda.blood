@@ -123,6 +123,12 @@ Measured 2026-12-18. [Receipt](https://github.com/drakestapleton/omega-mv/blob/m
 
 ## How it works
 
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/visuals/answer-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/visuals/answer.webp"><img src="media/visuals/answer.webp" width="100%" alt="Forty blood cells, one for each layer of Qwen 3.6. A light runs through all of them, each cell lights 8 of its 256 experts, and one more word appears. At the end every cell glows and the answer reads: The capital of France is Paris."></picture></p>
+
+Every piece of a word goes through all 40 layers of Qwen 3.6. Red layers carry a running memory. Blue layers look back over the whole conversation. In each layer, 8 of 256 experts do the work.
+
+<sub>The answer is from a [recorded run on a DGX Spark](https://github.com/drakestapleton/omega-mv/blob/main/om/gpu/q36/README.md#real-weight-end-to-end-35b-decoder-omgpuq36decode---q36-decode). The experts that light up are an illustration.</sub>
+
 ```mermaid
 flowchart LR
   A["Your app"] -->|"OpenAI API"| B["HTTP server<br/>and tokenizer"]
@@ -143,6 +149,14 @@ flowchart LR
 - **Many users:** the Qwen 4 server batches up to 8 requests on one GPU.
 - **Long prompts:** chunked tensor-core prefill, with a 128K context window.
 - **Expert prefetch:** the Arboris prefetcher learns which experts fire together while it serves.
+
+<img src="media/brand/header-kernels.png" alt="" width="100%">
+
+## Kernels in Blood
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/visuals/blast-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/visuals/blast.webp"><img src="media/visuals/blast.webp" width="560" alt="A red ball of dense gas bursts inside a 3D grid, cut open to show the inside. A blue shock wave races outward and the glowing core shrinks."></picture></p>
+
+A ball of dense gas bursts. Red is its gas, blue is the shock wave. The [solver](gpu/euler/README.md) is written in Blood, and its tests compare every byte with a CPU reference in Omega, which computed this picture. The [GPU guide](gpu/README.md) starts smaller, with one kernel you can read in a minute.
 
 <img src="media/brand/header-more.png" alt="" width="100%">
 

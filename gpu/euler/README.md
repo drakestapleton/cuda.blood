@@ -3,6 +3,10 @@
 
 This solves the Euler equations of an ideal gas (gamma 1.4) on a uniform 3D grid in double precision. [kernels.blood](kernels.blood) is the device code, [main.blood](main.blood) builds the initial state, runs the time loop and writes the result, and [oracle.om](oracle.om) is a separate CPU implementation in Omega that must produce the same file, byte for byte.
 
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="../../media/visuals/blast-light.webp"><source media="(prefers-color-scheme: dark)" srcset="../../media/visuals/blast.webp"><img src="../../media/visuals/blast.webp" width="560" alt="A red ball of dense gas bursts inside a 3D grid, cut open to show the inside. A blue shock wave races outward and the glowing core shrinks."></picture></p>
+
+The `ball` scenario on 128 x 128 x 128 cells, from time 0 to 0.156. Red is the gas that started in the ball, brighter where it is denser. Blue is the air the shock wave has reached, brighter where the pressure is higher. One eighth is cut away. [oracle.om](oracle.om) computed these cells.
+
 ## Run it
 
 ```
@@ -137,6 +141,8 @@ Momentum values are compared as numbers, so a momentum of zero may be `+0.0` on 
 ### Convergence
 
 Sod shock tube along x to time 0.2 with `DT * n = 0.2`. The error is the mean over cells of the absolute difference between computed and exact density at the cell center. Measured on an NVIDIA GB10 and computed by `oracle.om`, verified on 2027-01-01 (UTC):
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="../../media/visuals/sod-light.webp"><source media="(prefers-color-scheme: dark)" srcset="../../media/visuals/sod.webp"><img src="../../media/visuals/sod.webp" width="100%" alt="Red beads from the solver settle onto the blue exact curve as the grid grows from 64 to 128, 256 and 512 cells. The steps get sharper each time."></picture></p>
 
 | Cells | L1 density error | Observed order |
 | --- | --- | --- |
