@@ -1,0 +1,614 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note The floating bar, the practice window, the microphone and the voice.
+
+text ui_tag "tag"
+text ui_nscolor "NSColor"
+text ui_colorwithsrgbred_green "colorWithSRGBRed:green:blue:alpha:"
+text ui_setframe "setFrame:"
+text ui_nsfont "NSFont"
+text ui_systemfontofsize_weigh "systemFontOfSize:weight:"
+text ui_setfont "setFont:"
+text ui_setwantslayer "setWantsLayer:"
+text ui_layer "layer"
+text ui_setbackgroundcolor "setBackgroundColor:"
+text ui_cgcolor "CGColor"
+text ui_setcornerradius "setCornerRadius:"
+text ui_alloc "alloc"
+text ui_initwithcontentrect_st "initWithContentRect:styleMask:backing:defer:"
+text ui_setreleasedwhenclosed "setReleasedWhenClosed:"
+text ui_settitle "setTitle:"
+text ui_settitlebarappearstran "setTitlebarAppearsTransparent:"
+text ui_settitlevisibility "setTitleVisibility:"
+text ui_setappearance "setAppearance:"
+text ui_nsappearance "NSAppearance"
+text ui_appearancenamed "appearanceNamed:"
+text ui_nsappearancenamedarkaq "NSAppearanceNameDarkAqua"
+text ui_setmovablebywindowback "setMovableByWindowBackground:"
+text ui_setalphavalue "setAlphaValue:"
+text ui_setignoresmouseevents "setIgnoresMouseEvents:"
+text ui_orderfrontregardless "orderFrontRegardless"
+text ui_nstextfield "NSTextField"
+text ui_wrappinglabelwithstrin "wrappingLabelWithString:"
+text ui_settextcolor "setTextColor:"
+text ui_setselectable "setSelectable:"
+text ui_addsubview "addSubview:"
+text ui_textfieldwithstring "textFieldWithString:"
+text ui_setplaceholderstring "setPlaceholderString:"
+text ui_setusessinglelinemode "setUsesSingleLineMode:"
+text ui_nsbutton "NSButton"
+text ui_buttonwithtitle_target "buttonWithTitle:target:action:"
+text ui_hit "hit:"
+text ui_settag "setTag:"
+text ui_setstringvalue "setStringValue:"
+text ui_sethidden "setHidden:"
+text ui_nsmutabledictionary "NSMutableDictionary"
+text ui_dictionary "dictionary"
+text ui_setobject_forkey "setObject:forKey:"
+text ui_font "font"
+text ui_nsattributedstring "NSAttributedString"
+text ui_initwithstring_attribu "initWithString:attributes:"
+text ui_setattributedtitle "setAttributedTitle:"
+text ui_setbordered "setBordered:"
+text ui_nsview "NSView"
+text ui_nspanel "NSPanel"
+text ui_droplets "Droplets"
+text ui_setlevel "setLevel:"
+text ui_setcollectionbehavior "setCollectionBehavior:"
+text ui_sethidesondeactivate "setHidesOnDeactivate:"
+text ui_setfloatingpanel "setFloatingPanel:"
+text ui_setbecomeskeyonlyifnee "setBecomesKeyOnlyIfNeeded:"
+text ui_setsharingtype "setSharingType:"
+text ui_contentview "contentView"
+text ui_dropletsbartarget "DropletsBarTarget"
+text ui_nsimage "NSImage"
+text ui_initwithcontentsoffile "initWithContentsOfFile:"
+text ui_nsimageview "NSImageView"
+text ui_imageviewwithimage "imageViewWithImage:"
+text ui_ask_or_say_what_to_do "Ask, or say what to do"
+text ui_setbezeled "setBezeled:"
+text ui_setdrawsbackground "setDrawsBackground:"
+text ui_setfocusringtype "setFocusRingType:"
+text ui_setaccessibilitylabel "setAccessibilityLabel:"
+text ui_request "Request"
+text ui_settarget "setTarget:"
+text ui_setaction "setAction:"
+text ui_talk "Talk"
+text ui_ready "Ready."
+text ui_setmaximumnumberofline "setMaximumNumberOfLines:"
+text ui_yes "Yes"
+text ui_no "No"
+text ui_stop "Stop"
+text ui_carry_on "Carry on"
+text ui_kcfrunloopdefaultmode "kCFRunLoopDefaultMode"
+text ui_nsdate "NSDate"
+text ui_datewithtimeintervalsi "dateWithTimeIntervalSinceNow:"
+text ui_nexteventmatchingmask_ "nextEventMatchingMask:untilDate:inMode:dequeue:"
+text ui_sendevent "sendEvent:"
+text ui_distantpast "distantPast"
+text ui_updatewindows "updateWindows"
+text ui_nswindow "NSWindow"
+text ui_practice "Practice"
+text ui_dropletspracticetarget "DropletsPracticeTarget"
+text ui_lamp_is_off "Lamp is off"
+text ui_turn_on_lamp "Turn on lamp"
+text ui_note "Note"
+text ui_save_note "Save note"
+text ui_delete_note "Delete note"
+text ui_no_saved_note "No saved note"
+text ui_lamp_is_on "Lamp is on"
+text ui_turn_off_lamp "Turn off lamp"
+text ui_stringvalue "stringValue"
+text ui_saved "Saved: "
+text ui_sym ""
+text ui_nsspeechsynthesizer "NSSpeechSynthesizer"
+text ui_stopspeaking "stopSpeaking"
+text ui_startspeakingstring "startSpeakingString:"
+text ui_nsconcreteglobalblock "_NSConcreteGlobalBlock"
+text ui_getpid "getpid"
+text ui_avcapturedevice "AVCaptureDevice"
+text ui_authorizationstatusfor "authorizationStatusForMediaType:"
+text ui_soun "soun"
+text ui_requestaccessformediat "requestAccessForMediaType:completionHandler:"
+text ui_nsurl "NSURL"
+text ui_fileurlwithpath "fileURLWithPath:"
+text ui_avformatidkey "AVFormatIDKey"
+text ui_avsampleratekey "AVSampleRateKey"
+text ui_avnumberofchannelskey "AVNumberOfChannelsKey"
+text ui_avlinearpcmbitdepthkey "AVLinearPCMBitDepthKey"
+text ui_avaudiorecorder "AVAudioRecorder"
+text ui_initwithurl_settings_e "initWithURL:settings:error:"
+text ui_setmeteringenabled "setMeteringEnabled:"
+text ui_recordforduration "recordForDuration:"
+text ui_updatemeters "updateMeters"
+text ui_averagepowerforchannel "averagePowerForChannel:"
+text ui_stop2 "stop"
+text ui_bitmapimagerepforcachi "bitmapImageRepForCachingDisplayInRect:"
+text ui_cachedisplayinrect_tob "cacheDisplayInRect:toBitmapImageRep:"
+text ui_representationusingtyp "representationUsingType:properties:"
+text ui_nsdictionary "NSDictionary"
+text ui_writetofile_atomically "writeToFile:atomically:"
+text ui_additemwithtitle_actio "addItemWithTitle:action:keyEquivalent:"
+text ui_nsmenu "NSMenu"
+text ui_nsmenuitem "NSMenuItem"
+text ui_additem "addItem:"
+text ui_setsubmenu "setSubmenu:"
+text ui_initwithtitle "initWithTitle:"
+text ui_edit "Edit"
+text ui_cut "Cut"
+text ui_cut2 "cut:"
+text ui_x "x"
+text ui_copy "Copy"
+text ui_copy2 "copy:"
+text ui_c "c"
+text ui_paste "Paste"
+text ui_paste2 "paste:"
+text ui_v "v"
+text ui_select_all "Select All"
+text ui_selectall "selectAll:"
+text ui_a "a"
+text ui_undo "Undo"
+text ui_undo2 "undo:"
+text ui_z "z"
+text ui_close "Close"
+text ui_performclose "performClose:"
+text ui_w "w"
+text ui_setmainmenu "setMainMenu:"
+
+const BW ulong 620
+const BH ulong 132
+global ui ulong 32
+global pr ulong 16
+global clicked ulong 1
+global pr_hit ulong 1
+global lamp ulong 1
+global quiet ulong 1
+global wav_n ulong 1
+global blk uchar 32
+global bds uchar 16
+global hidden ulong 1
+
+fn libback k ulong a ulong b ulong c ulong d ulong e ulong to ulong
+if ne c ulong 0
+tag = m0 c ui_tag
+if eq k ulong 0
+put clicked 0 tag
+end
+if eq k ulong 1
+put pr_hit 0 tag
+end
+end
+ret ulong 0
+end
+
+fn rgb r ulong g ulong b ulong to ulong
+c = cls ui_nscolor
+s = sel ui_colorwithsrgbred_green
+rect div f64 r 255.0f64 div f64 g 255.0f64 div f64 b 255.0f64 1.0f64
+ret cc2 get ff 2 c s
+end
+
+fn ink to ulong
+ret rgb 238 241 250
+end
+fn dim to ulong
+ret rgb 163 172 198
+end
+fn green to ulong
+ret rgb 127 214 0
+end
+
+fn place o ulong x ulong y ulong w ulong h ulong to void
+s = sel ui_setframe
+rect f64 x f64 y f64 w f64 h
+r = cc2 get ff 2 o s
+end
+
+fn font o ulong size ulong bold ulong to void
+c = cls ui_nsfont
+s = sel ui_systemfontofsize_weigh
+rect f64 size mul f64 bold 0.3f64 0.0f64 0.0f64
+give o ui_setfont cc2 get ff 2 c s
+end
+
+fn paint o ulong color ulong radius ulong to void
+give o ui_setwantslayer 1
+l = m0 o ui_layer
+give l ui_setbackgroundcolor m0 color ui_cgcolor
+s = sel ui_setcornerradius
+rect f64 radius 0.0f64 0.0f64 0.0f64
+r = cc2 get ff 2 l s
+end
+
+fn window kind view uchar * title view uchar * x ulong y ulong w ulong h ulong to ulong
+o = m0 cls kind ui_alloc
+s = sel ui_initwithcontentrect_st
+rect f64 x f64 y f64 w f64 h
+note Titled, closable, content under the title bar.
+p64 32 0
+o = cc4 get ff 2 o s ulong 32771 ulong 2
+give o ui_setreleasedwhenclosed 0
+give o ui_settitle ns title
+give o ui_settitlebarappearstran 1
+give o ui_settitlevisibility 1
+give o ui_setappearance m1 cls ui_nsappearance ui_appearancenamed ns ui_nsappearancenamedarkaq
+give o ui_setbackgroundcolor rgb 14 18 32
+give o ui_setmovablebywindowback 1
+ret o
+end
+
+note Tests keep their windows invisible and out of the way of the mouse.
+fn present w ulong to void
+if eq get hidden 0 ulong 1
+s = sel ui_setalphavalue
+rect 0.0f64 0.0f64 0.0f64 0.0f64
+r = cc2 get ff 2 w s
+give w ui_setignoresmouseevents 1
+end
+tell w ui_orderfrontregardless
+end
+
+fn label cv ulong t view uchar * x ulong y ulong w ulong h ulong to ulong
+o = m1 cls ui_nstextfield ui_wrappinglabelwithstrin ns t
+place o x y w h
+give o ui_settextcolor ink
+give o ui_setselectable 0
+font o 13 0
+give cv ui_addsubview o
+ret o
+end
+
+fn entry cv ulong hint view uchar * x ulong y ulong w ulong h ulong to ulong
+o = m1 cls ui_nstextfield ui_textfieldwithstring zs_end 0
+give o ui_setplaceholderstring ns hint
+place o x y w h
+font o 15 0
+give o ui_setusessinglelinemode 1
+give cv ui_addsubview o
+ret o
+end
+
+fn button cv ulong t view uchar * tag ulong who ulong to ulong
+o = m3 cls ui_nsbutton ui_buttonwithtitle_target ns t who sel ui_hit
+give o ui_settag tag
+give cv ui_addsubview o
+ret o
+end
+
+fn set_text o ulong a ulong n ulong to void
+give o ui_setstringvalue nsm a n
+end
+
+fn set_textt o ulong t view uchar * to void
+give o ui_setstringvalue ns t
+end
+
+fn show o ulong vis bool to void
+if vis
+give o ui_sethidden 0
+else
+give o ui_sethidden 1
+end
+end
+
+fn handler name view uchar * slot ulong to ulong
+c = myclass name
+method c ui_hit slot
+ret instance c
+end
+
+note A flat button in the bar's own colors.
+fn title_in o ulong t ulong color ulong to void
+d = m0 cls ui_nsmutabledictionary ui_dictionary
+r1 = m2 d ui_setobject_forkey color ns ui_nscolor
+r2 = m2 d ui_setobject_forkey m0 o ui_font ns ui_nsfont
+a = m2 m0 cls ui_nsattributedstring ui_alloc ui_initwithstring_attribu t d
+give o ui_setattributedtitle a
+letgo a
+end
+
+fn pill cv ulong t view uchar * tag ulong bg ulong fg ulong to ulong
+o = button cv t tag get ui 10
+give o ui_setbordered 0
+font o 14 1
+paint o bg 10
+title_in o ns t fg
+ret o
+end
+
+fn backdrop cv ulong w ulong h ulong to void
+v = mk ui_nsview
+place v 0 0 w h
+paint v rgb 14 18 32 0
+give cv ui_addsubview v
+letgo v
+end
+
+note ---------- the bar. ui: 0 app 1 window 2 field 3 status 4 talk 5 yes 6 no 7 stop 8 carry on 9 face 10 handler
+
+fn bar_build art ulong to void
+macQueryDisplay
+x = ulong 100
+if gt get dispW 0 BW
+x = div sub get dispW 0 BW ulong 2
+end
+w = window ui_nspanel ui_droplets x 90 BW BH
+put ui 1 w
+give w ui_setlevel 3
+give w ui_setcollectionbehavior 257
+give w ui_sethidesondeactivate 0
+give w ui_setfloatingpanel 1
+give w ui_setbecomeskeyonlyifnee 1
+give w ui_setsharingtype 0
+backdrop m0 w ui_contentview BW BH
+cv = m0 w ui_contentview
+who = handler ui_dropletsbartarget 0
+put ui 10 who
+if ne art ulong 0
+img = m1 m0 cls ui_nsimage ui_alloc ui_initwithcontentsoffile art
+if ne img ulong 0
+v = m1 cls ui_nsimageview ui_imageviewwithimage img
+place v 14 14 76 86
+give cv ui_addsubview v
+put ui 9 v
+end
+end
+box = mk ui_nsview
+place box 100 64 420 36
+paint box rgb 30 37 62 10
+give cv ui_addsubview box
+letgo box
+f = entry cv ui_ask_or_say_what_to_do 110 71 400 22
+give f ui_setbezeled 0
+give f ui_setbordered 0
+give f ui_setdrawsbackground 0
+give f ui_setfocusringtype 1
+give f ui_settextcolor ink
+give f ui_setaccessibilitylabel ns ui_request
+give f ui_settarget who
+give f ui_setaction sel ui_hit
+give f ui_settag 1
+put ui 2 f
+t = pill cv ui_talk 2 green rgb 7 9 15
+place t 528 64 78 36
+put ui 4 t
+st = label cv ui_ready 102 10 300 46
+give st ui_settextcolor dim
+give st ui_setmaximumnumberofline 3
+put ui 3 st
+b = pill cv ui_yes 3 green rgb 7 9 15
+place b 420 20 88 32
+put ui 5 b
+b = pill cv ui_no 4 rgb 40 48 78 ink
+place b 516 20 90 32
+put ui 6 b
+b = pill cv ui_stop 4 rgb 179 32 42 ink
+place b 516 20 90 32
+put ui 7 b
+b = pill cv ui_carry_on 5 rgb 40 48 78 ink
+place b 412 20 96 32
+put ui 8 b
+end
+
+note Which buttons fit: 0 none, 1 stop, 2 yes and no, 3 carry on and stop.
+fn bar_buttons mode ulong to void
+show get ui 5 eq mode ulong 2
+show get ui 6 eq mode ulong 2
+show get ui 7 or eq mode ulong 1 eq mode ulong 3
+show get ui 8 eq mode ulong 3
+w = ulong 500
+if eq mode ulong 1
+w = ulong 396
+end
+if ge mode ulong 2
+w = ulong 296
+end
+place get ui 3 102 10 w 48
+end
+
+fn bar_front to void
+present get ui 1
+end
+
+note ---------- events
+
+fn pump ms ulong to void
+app = get ui 0
+mode = ns ui_kcfrunloopdefaultmode
+c = cls ui_nsdate
+s = sel ui_datewithtimeintervalsi
+rect div f64 ms 1000.0f64 0.0f64 0.0f64 0.0f64
+d = cc2 get ff 2 c s
+ev = m4 app ui_nexteventmatchingmask_ ulong 0xffffffffffffffff d mode 1
+n = ulong 0
+while and ne ev ulong 0 lt n ulong 50 bound 60
+give app ui_sendevent ev
+d = m0 c ui_distantpast
+ev = m4 app ui_nexteventmatchingmask_ ulong 0xffffffffffffffff d mode 1
+n = add n ulong 1
+end
+tell app ui_updatewindows
+end
+
+note ---------- practice window. pr: 0 window 1 lamp text 2 lamp button 3 field 4 saved text
+
+fn pr_build to void
+w = window ui_nswindow ui_practice 200 300 420 260
+put pr 0 w
+backdrop m0 w ui_contentview 420 260
+cv = m0 w ui_contentview
+who = handler ui_dropletspracticetarget 1
+l = label cv ui_lamp_is_off 24 190 200 22
+font l 16 1
+put pr 1 l
+b = button cv ui_turn_on_lamp 1 who
+place b 230 184 170 34
+put pr 2 b
+put pr 3 entry cv ui_note 24 130 372 30
+b = button cv ui_save_note 2 who
+place b 20 80 180 34
+b = button cv ui_delete_note 3 who
+place b 220 80 180 34
+put pr 4 label cv ui_no_saved_note 24 30 372 40
+present w
+end
+
+fn pr_tick to void
+h = get pr_hit 0
+put pr_hit 0 ulong 0
+if eq h ulong 1
+if eq get lamp 0 ulong 0
+put lamp 0 ulong 1
+set_textt get pr 1 ui_lamp_is_on
+give get pr 2 ui_settitle ns ui_turn_off_lamp
+else
+put lamp 0 ulong 0
+set_textt get pr 1 ui_lamp_is_off
+give get pr 2 ui_settitle ns ui_turn_on_lamp
+end
+end
+if eq h ulong 2
+l = fetch m0 get pr 3 ui_stringvalue TMP 200
+o_reset
+o_s ui_saved
+o_m TMP l
+set_text get pr 4 TMP2 o_to TMP2 300
+end
+if eq h ulong 3
+set_textt get pr 4 ui_no_saved_note
+set_textt get pr 3 ui_sym
+end
+end
+
+note ---------- voice. ui: 11 speaker 12 recorder
+
+fn speak a ulong n ulong to void
+if or eq get quiet 0 ulong 1 eq n ulong 0
+ret
+end
+if eq get ui 11 ulong 0
+put ui 11 mk ui_nsspeechsynthesizer
+end
+tell get ui 11 ui_stopspeaking
+give get ui 11 ui_startspeakingstring nsm a n
+end
+
+fn hush to void
+if ne get ui 11 ulong 0
+tell get ui 11 ui_stopspeaking
+end
+end
+
+fn blk_put o ulong v ulong to void
+for i ulong 8
+put blk add o i uchar and shr v mul i ulong 8 ulong 255
+end
+end
+
+note The system wants a handler for its permission question. This one does nothing.
+fn no_handler to ulong
+isa = sym ui_nsconcreteglobalblock
+f = sym ui_getpid
+if or eq isa ulong 0 eq f ulong 0
+ret ulong 0
+end
+put bds 8 uchar 32
+blk_put 0 isa
+blk_put 8 268435456
+blk_put 16 f
+blk_put 24 ulong libptr bds 0 16
+ret ulong libptr blk 0 32
+end
+
+note 0 started, 1 no permission, 2 no microphone.
+fn rec_start to ulong
+dev = cls ui_avcapturedevice
+st = m1 dev ui_authorizationstatusfor ns ui_soun
+if ne st ulong 3
+if eq st ulong 0
+h = no_handler
+if ne h ulong 0
+r = m2 dev ui_requestaccessformediat ns ui_soun h
+end
+end
+ret ulong 1
+end
+hush
+url = m1 cls ui_nsurl ui_fileurlwithpath nsm WAVP get wav_n 0
+cfg = m0 cls ui_nsmutabledictionary ui_dictionary
+r1 = m2 cfg ui_setobject_forkey num 1819304813 ns ui_avformatidkey
+r2 = m2 cfg ui_setobject_forkey num 16000 ns ui_avsampleratekey
+r3 = m2 cfg ui_setobject_forkey num 1 ns ui_avnumberofchannelskey
+r4 = m2 cfg ui_setobject_forkey num 16 ns ui_avlinearpcmbitdepthkey
+rec = m3 m0 cls ui_avaudiorecorder ui_alloc ui_initwithurl_settings_e url cfg 0
+if eq rec ulong 0
+ret ulong 2
+end
+give rec ui_setmeteringenabled 1
+s = sel ui_recordforduration
+rect 20.0f64 0.0f64 0.0f64 0.0f64
+if eq and cc2 get ff 2 rec s ulong 255 ulong 0
+letgo rec
+ret ulong 2
+end
+put ui 12 rec
+ret ulong 0
+end
+
+note Is someone speaking right now? averagePowerForChannel: answers in decibels as a 32-bit float.
+fn rec_loud to bool
+rec = get ui 12
+tell rec ui_updatemeters
+s = sel ui_averagepowerforchannel
+r = cc3 get ff 2 rec s 0
+db = bitcast f32 uint and g64 64 ulong 0xffffffff
+ret gt db -38.0f32
+end
+
+fn rec_stop to void
+rec = get ui 12
+if ne rec ulong 0
+tell rec ui_stop2
+letgo rec
+put ui 12 ulong 0
+end
+end
+
+note Save a picture of one of our own windows.
+fn snap w ulong width ulong height ulong path ulong to bool
+cv = m0 w ui_contentview
+s = sel ui_bitmapimagerepforcachi
+rect 0.0f64 0.0f64 f64 width f64 height
+bm = cc2 get ff 2 cv s
+if eq bm ulong 0
+ret false
+end
+s = sel ui_cachedisplayinrect_tob
+rect 0.0f64 0.0f64 f64 width f64 height
+r = cc3 get ff 2 cv s bm
+d = m2 bm ui_representationusingtyp 4 m0 cls ui_nsdictionary ui_dictionary
+ret ne and m2 d ui_writetofile_atomically path 1 ulong 255 ulong 0
+end
+
+fn menu_item m ulong t view uchar * act view uchar * key view uchar * to void
+r = m3 m ui_additemwithtitle_actio ns t sel act ns key
+end
+
+note Without an Edit menu the usual copy and paste keys do nothing in the field.
+fn edit_menu to void
+top = mk ui_nsmenu
+first = mk ui_nsmenuitem
+give top ui_additem first
+give first ui_setsubmenu mk ui_nsmenu
+holder = mk ui_nsmenuitem
+give top ui_additem holder
+m = m1 m0 cls ui_nsmenu ui_alloc ui_initwithtitle ns ui_edit
+menu_item m ui_cut ui_cut2 ui_x
+menu_item m ui_copy ui_copy2 ui_c
+menu_item m ui_paste ui_paste2 ui_v
+menu_item m ui_select_all ui_selectall ui_a
+menu_item m ui_undo ui_undo2 ui_z
+menu_item m ui_close ui_performclose ui_w
+give holder ui_setsubmenu m
+give get ui 0 ui_setmainmenu top
+end

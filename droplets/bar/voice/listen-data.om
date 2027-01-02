@@ -1,0 +1,140 @@
+note SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+note Copyright 2024-2026 M. Drake Stapleton and Contributors
+note Adapted for native Omega Linux by Codex from omega-droids 752d817e426491cde83cecb860c6435aa6775c26, cockpit/voice.
+global g_nm uchar 512
+global g_fds uchar 64
+global g_st uchar 16
+global g_num uchar 32
+global g_path uchar 2048
+global g_dir uchar 1024
+global g_dlen ulong 1
+global g_wpath uchar 1024
+global g_wplen ulong 1
+global g_io uchar 4194304
+global g_hdr uchar 32768
+global g_hlen ulong 1
+global g_fsize ulong 1
+global g_dstart ulong 1
+global g_nsamp ulong 1
+global g_active_frames ulong 1
+
+note Whisper weight slabs (151 MB F32 safetensors unpacked cleanly into globals)
+note g_emb0: embed_tokens rows 0..43690 (43690*384 = 16776960)
+note g_emb1: embed_tokens rows 43690..51864 (8174*384 = 3138816)
+note g_ew: all encoder weights (~8.2M floats)
+note g_dw: all decoder weights except embed_tokens (~9.6M floats)
+global g_emb0 f32 16777216
+global g_emb1 f32 4194304
+global g_ew f32 9000000
+global g_dw f32 10500000
+global g_ew_top ulong 1
+global g_dw_top ulong 1
+
+note Tensor index tables:
+note Encoder tensors (0..67):
+note   0=conv1.w 1=conv1.b 2=conv2.w 3=conv2.b 4=pos 5=ln.w 6=ln.b
+note   Per enc layer l (base = 10 + l*15):
+note     +0=sa_ln.w +1=sa_ln.b +2=q.w +3=q.b +4=k.w +5=v.w +6=v.b +7=o.w +8=o.b
+note     +9=fn_ln.w +10=fn_ln.b +11=fc1.w +12=fc1.b +13=fc2.w +14=fc2.b
+global g_etoff ulong 80
+
+note Decoder tensors (0..99):
+note   0=pos 1=ln.w 2=ln.b
+note   Per dec layer l (base = 4 + l*24):
+note     +0=sa_ln.w +1=sa_ln.b +2=sa_q.w +3=sa_q.b +4=sa_k.w +5=sa_v.w +6=sa_v.b +7=sa_o.w +8=sa_o.b
+note     +9=ea_ln.w +10=ea_ln.b +11=ea_q.w +12=ea_q.b +13=ea_k.w +14=ea_v.w +15=ea_v.b +16=ea_o.w +17=ea_o.b
+note     +18=fn_ln.w +19=fn_ln.b +20=fc1.w +21=fc1.b +22=fc2.w +23=fc2.b
+global g_dtoff ulong 104
+
+note Audio & DSP buffers
+global g_pcm f32 480000
+global g_hann f32 400
+global g_cos f32 80400
+global g_sin f32 80400
+global g_mel_fb f32 16080
+global g_mel f32 240000
+
+note Encoder activations (max 3000*384 = 1,152,000 floats)
+global g_h0 f32 1152000
+global g_h1 f32 1152000
+global g_q f32 576000
+global g_k f32 576000
+global g_v f32 576000
+global g_ff f32 2304000
+
+note Cross-attention K/V cache: 4 layers * 1500 * 384 = 2,304,000 floats each
+global g_ek f32 2304000
+global g_ev f32 2304000
+
+note Decoder self-attention KV cache: 4 layers * 224 * 384 = 344,064 floats each
+global g_dk f32 344064
+global g_dv f32 344064
+
+note Decoder single-step scratch
+global g_dh f32 384
+global g_dn f32 384
+global g_dq f32 384
+global g_do f32 384
+global g_dff f32 1536
+global g_att f32 1500
+global g_logits f32 51864
+global g_supp uchar 51864
+global g_toks ulong 256
+global g_ntoks ulong 1
+
+note BPE vocab table (vocab.json ~800KB)
+global g_vraw uchar 1048576
+global g_voff uint 51864
+global g_vlen ushort 51864
+global g_vbuf uchar 655360
+global g_vtop ulong 1
+global g_u2b uchar 512
+global g_out uchar 16384
+global g_olen ulong 1
+
+text s_mfile "/model.safetensors"
+text s_vfile "/vocab.json"
+text s_doff "\"data_offsets\":["
+
+text s_nl "\n"
+note Tensor name fragments for dynamic safetensors lookup
+text t_dec_pos "model.decoder.embed_positions.weight"
+text t_dec_tok "model.decoder.embed_tokens.weight"
+text t_dec_lnw "model.decoder.layer_norm.weight"
+text t_dec_lnb "model.decoder.layer_norm.bias"
+text t_enc_c1w "model.encoder.conv1.weight"
+text t_enc_c1b "model.encoder.conv1.bias"
+text t_enc_c2w "model.encoder.conv2.weight"
+text t_enc_c2b "model.encoder.conv2.bias"
+text t_enc_pos "model.encoder.embed_positions.weight"
+text t_enc_lnw "model.encoder.layer_norm.weight"
+text t_enc_lnb "model.encoder.layer_norm.bias"
+
+text p_el "model.encoder.layers."
+text p_dl "model.decoder.layers."
+text q_salnw ".self_attn_layer_norm.weight"
+text q_salnb ".self_attn_layer_norm.bias"
+text q_saqw ".self_attn.q_proj.weight"
+text q_saqb ".self_attn.q_proj.bias"
+text q_sakw ".self_attn.k_proj.weight"
+text q_savw ".self_attn.v_proj.weight"
+text q_savb ".self_attn.v_proj.bias"
+text q_saow ".self_attn.out_proj.weight"
+text q_saob ".self_attn.out_proj.bias"
+text q_ealnw ".encoder_attn_layer_norm.weight"
+text q_ealnb ".encoder_attn_layer_norm.bias"
+text q_eaqw ".encoder_attn.q_proj.weight"
+text q_eaqb ".encoder_attn.q_proj.bias"
+text q_eakw ".encoder_attn.k_proj.weight"
+text q_eavw ".encoder_attn.v_proj.weight"
+text q_eavb ".encoder_attn.v_proj.bias"
+text q_eaow ".encoder_attn.out_proj.weight"
+text q_eaob ".encoder_attn.out_proj.bias"
+text q_fnlnw ".final_layer_norm.weight"
+text q_fnlnb ".final_layer_norm.bias"
+text q_fc1w ".fc1.weight"
+text q_fc1b ".fc1.bias"
+text q_fc2w ".fc2.weight"
+text q_fc2b ".fc2.bias"
+
+text usage "Use omega-listen MODEL_DIR INPUT.wav\n"

@@ -1,0 +1,5 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note The screenshot the Mac sent.
+global png uchar 2400000
+global png_n ulong 1

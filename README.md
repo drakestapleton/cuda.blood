@@ -169,6 +169,7 @@ A ball of dense gas bursts. Red is its gas, blue is the shock wave. The [solver]
 ## More
 
 - [Droplets](droplets/README.md): tell an assistant what to do and watch it click and type on its own screen, driven by the model you serve.
+- [Floating bar for the Mac](droplets/bar/README.md): speak or type a request and let the same model press buttons and fill in fields.
 - [Apple Silicon study](docs/apple-silicon.md): unmodified `blood.cpp` compiled by Omega, with its video, stills and receipts.
 - [media/brand/](media/brand/): this page's art, drawn in Omegese ([build.sh](media/brand/src/build.sh)).
 - [omega-mv](https://github.com/drakestapleton/omega-mv): the compiler, GPU runtimes and serving source.

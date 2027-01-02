@@ -1,0 +1,921 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note droplets bar: a floating assistant for the Mac. The thinking happens on the Spark.
+
+text mai_status "status: "
+text mai_done "Done"
+text mai_talk "Talk"
+text mai_post_bar "POST /bar/"
+text mai_x_key "X-Key: "
+text mai_i_cannot_reach_the_spa "I cannot reach the Spark. Close the bar and start it again."
+text mai_thinking "Thinking..."
+text mai_see "see"
+text mai_allow_this_app_under_p "Allow this app under Privacy and Security, Accessibility, in System Settings. Then start it again."
+text mai_goal "goal"
+text mai_you_have_control_say_c "You have control. Say carry on when you want me back."
+text mai_stop "stop"
+text mai_stopped "Stopped."
+text mai_going_ahead "Going ahead."
+text mai_allow "allow"
+text mai_resume "resume"
+text mai_stop_cancel_stop_it_ne "stop|cancel|stop it|never mind|nevermind|abort|"
+text mai_yes_yes_please_yeah_ye "yes|yes please|yeah|yep|go ahead|do it|allow|allow it|confirm|sure|okay|ok|"
+text mai_no_nope_no_thanks_dont "no|nope|no thanks|dont|do not|dont do it|"
+text mai_carry_on_continue_resu "carry on|continue|resume|go on|keep going|go ahead|"
+text mai_press "press"
+text mai_pressing "Pressing "
+text mai_type "type"
+text mai_typing "Typing "
+text mai_click "click"
+text mai_double "double"
+text mai_clicking "Clicking "
+text mai_heard "heard: "
+text mai_act "act"
+text mai_look "look"
+text mai_looking_at_the_screen "Looking at the screen..."
+text mai_i_could_not_take_a_pic "I could not take a picture of the screen."
+text mai_i_need_to_see_the_scre "I need to see the screen for this. Allow Screen Recording for this app in System Settings."
+text mai_shot "shot"
+text mai_ask "ask"
+text mai_next "Next: "
+text mai_shall_i_go_ahead ". Shall I go ahead?"
+text mai_done2 "done"
+text mai_fail "fail"
+text mai_the_spark_sent_an_answ "The Spark sent an answer I do not understand."
+text mai_the_spark_took_too_lon "The Spark took too long to answer."
+text mai_did "did"
+text mai_that_step_did_not_work "(that step did not work)"
+text mai_wait "wait"
+text mai_i_could_not_read_the_r "I could not read the recording."
+text mai_hear "hear"
+text mai_working_out_what_you_s "Working out what you said..."
+text mai_i_did_not_hear_anythin "I did not hear anything."
+text mai_isrecording "isRecording"
+text mai_speech_is_not_set_up_o "Speech is not set up on the Spark. Type your request."
+text mai_allow_the_microphone_f "Allow the microphone for this app, then press Talk again."
+text mai_i_could_not_start_the_ "I could not start the microphone."
+text mai_listening "Listening..."
+text mai_stringvalue "stringValue"
+text mai_key "--key"
+text mai_port "--port"
+text mai_art "--art"
+text mai_do "--do"
+text mai_wav "--wav"
+text mai_snap "--snap"
+text mai_hold_after "--hold-after"
+text mai_quiet "--quiet"
+text mai_practice "--practice"
+text mai_yes "--yes"
+text mai_hidden "--hidden"
+text mai_bar_yes_and_hold_after "bar: --yes and --hold-after work only with --practice\n"
+text mai_auto_yes "auto: yes"
+text mai_performclick "performClick:"
+text mai_auto_carry_on "auto: carry on"
+text mai_makefirstresponder "makeFirstResponder:"
+text mai_end "end "
+text mai_bar_could_not_load_the "bar: could not load the Mac's libraries\n"
+text mai_nsapplication "NSApplication"
+text mai_sharedapplication "sharedApplication"
+text mai_setactivationpolicy "setActivationPolicy:"
+text mai_finishlaunching "finishLaunching"
+text mai_tmp_droplets_bar "/tmp/droplets-bar-"
+text mai_wav2 ".wav"
+text mai_hello "hello"
+text mai_bar_the_spark_half_is_ "bar: the Spark half is not answering, or refused the key\n"
+text mai_voice "voice"
+text mai_press_talk_or_type_wha "Press Talk, or type what you want done."
+text mai_type_what_you_want_don "Type what you want done."
+text mai_activateignoringothera "activateIgnoringOtherApps:"
+text mai_makekeyandorderfront "makeKeyAndOrderFront:"
+text mai_sendaction_to "sendAction:to:"
+text mai_action "action"
+text mai_isvisible "isVisible"
+
+const S_IDLE ulong 0
+const S_REC ulong 1
+const S_HEAR ulong 2
+const S_THINK ulong 3
+const S_ACT ulong 4
+const S_ASK ulong 5
+const S_HOLD ulong 6
+const S_DONE ulong 7
+const S_FAIL ulong 8
+
+global st ulong 1
+global before ulong 1
+global port ulong 1
+global nfd int 1
+global nt0 ulong 1
+global resp_n ulong 1
+global resp_a ulong 1
+global batch_n ulong 1
+global batch_c ulong 1
+global did_n ulong 1
+global due ulong 1
+global msg_n ulong 1
+global voice ulong 1
+global rec_t0 ulong 1
+global rec_last ulong 1
+global once ulong 1
+global auto_yes ulong 1
+global hold_after ulong 1
+global steps ulong 1
+global script_n ulong 1
+global shotp_n ulong 1
+global from_wav ulong 1
+const SCRIPT ulong 690000
+const SHOTP ulong 700000
+const NORM ulong 710000
+
+fn status a ulong n0 ulong to void
+n = atmost n0 ulong 1000
+mcopy MSG a n
+put msg_n 0 n
+set_text get ui 3 MSG n
+if eq get once 0 ulong 1
+o_reset
+o_s mai_status
+o_m MSG n
+say_out
+end
+end
+
+fn statust t view uchar * to void
+status TMP2 set_t TMP2 t
+end
+
+fn go s ulong to void
+put st 0 s
+mode = ulong 0
+if or eq s S_THINK or eq s S_ACT eq s S_HEAR
+mode = ulong 1
+end
+if eq s S_ASK
+mode = ulong 2
+end
+if eq s S_HOLD
+mode = ulong 3
+end
+bar_buttons mode
+if eq s S_REC
+title_in get ui 4 ns mai_done rgb 7 9 15
+else
+title_in get ui 4 ns mai_talk rgb 7 9 15
+end
+end
+
+fn hang_up to void
+drop_fd get nfd 0
+put nfd 0 int -1
+end
+
+fn finish s ulong a ulong n ulong to void
+hang_up
+status a n
+go s
+speak MSG get msg_n 0
+end
+
+fn failt t view uchar * to void
+finish S_FAIL TMP2 set_t TMP2 t
+end
+
+note ---------- talking to the Spark without freezing the bar
+
+fn ask_head t view uchar * to void
+req_start mai_post_bar
+o_s t
+req_host get port 0
+o_s mai_x_key
+o_m KEY 32
+o_nl
+hdr_keep
+end
+
+fn ask_send to bool
+hang_up
+fd = dial get port 0
+if lt fd int 0
+ret false
+end
+if not send_req fd
+drop_fd fd
+ret false
+end
+put nfd 0 fd
+put nt0 0 nowms
+put in_n 0 ulong 0
+ret true
+end
+
+fn lost to void
+failt mai_i_cannot_reach_the_spa
+end
+
+fn ask t view uchar * a ulong n ulong to void
+ask_head t
+o_m a n
+if ask_send
+go S_THINK
+else
+lost
+end
+end
+
+note A short request whose answer we only need to know arrived.
+fn tell_brain t view uchar * to ulong
+hang_up
+ask_head t
+ret call_sync get port 0 ulong 5000
+end
+
+fn body_resp to void
+b = get in_b 0
+n = atmost sub get in_n 0 b ulong 16000
+bcopy RESP inb b n
+put resp_n 0 n
+z = bupto mem RESP add RESP n ulong 10
+put resp_a 0 atmost add z ulong 1 add RESP n
+end
+
+fn verb_is t view uchar * to bool
+ret iseq mem RESP bupto mem RESP add RESP get resp_n 0 ulong 10 t
+end
+
+fn rest_n to ulong
+ret sub add RESP get resp_n 0 get resp_a 0
+end
+
+note ---------- the loop of a task
+
+fn look_now to void
+statust mai_thinking
+look_tree
+if eq get once 0 ulong 1
+o_reset
+o_m TREE get tree_n 0
+say_out
+end
+ask mai_see TREE get tree_n 0
+end
+
+fn start_goal a ulong n ulong to void
+hush
+mcopy GOAL a n
+if and eq get practice 0 ulong 0 not trusted
+failt mai_allow_this_app_under_p
+ret
+end
+pick_target
+focus_target
+nap 150
+hands_mark
+ask mai_goal GOAL n
+end
+
+fn hold_now to void
+hang_up
+put batch_n 0 ulong 0
+finish S_HOLD TMP2 set_t TMP2 mai_you_have_control_say_c
+end
+
+fn stop_now to void
+rec_stop
+hush
+r = tell_brain mai_stop
+put batch_n 0 ulong 0
+statust mai_stopped
+go S_IDLE
+end
+
+fn allow_now to void
+hush
+focus_target
+nap 150
+hands_mark
+statust mai_going_ahead
+ask mai_allow TMP 0
+end
+
+fn resume_now to void
+hush
+pick_target
+focus_target
+nap 150
+hands_mark
+ask mai_resume TMP 0
+end
+
+note Lowercase letters and single spaces of [a..a+n) into NORM.
+fn norm a ulong n ulong to ulong
+k = ulong 0
+for i ulong atmost n ulong 200
+c = lower ulong get mem add a i
+if and ge c ulong 97 le c ulong 122
+put mem add NORM k uchar c
+k = add k ulong 1
+else
+if and eq c ulong 32 gt k ulong 0
+if ne get mem add NORM sub k ulong 1 uchar 32
+put mem add NORM k uchar 32
+k = add k ulong 1
+end
+end
+end
+end
+if gt k ulong 0
+if eq get mem add NORM sub k ulong 1 uchar 32
+k = sub k ulong 1
+end
+end
+ret k
+end
+
+fn among k ulong list view uchar * to bool
+w = ulong 0
+while lt w len list bound 1000
+z = bupto list w len list ulong 124
+if and gt k ulong 0 eq sub z w k
+same = true
+for j ulong k
+if ne get mem add NORM j get list add w j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+w = add z ulong 1
+end
+ret false
+end
+
+fn command a ulong n ulong prev ulong to void
+if eq n ulong 0
+ret
+end
+k = norm a n
+if among k mai_stop_cancel_stop_it_ne
+stop_now
+ret
+end
+if eq prev S_ASK
+if among k mai_yes_yes_please_yeah_ye
+allow_now
+ret
+end
+if among k mai_no_nope_no_thanks_dont
+stop_now
+ret
+end
+end
+if or eq prev S_HOLD eq prev S_FAIL
+if among k mai_carry_on_continue_resu
+resume_now
+ret
+end
+end
+start_goal a n
+end
+
+note ---------- answers from the Spark
+
+fn pretty a ulong e ulong to void
+note "press 3 | Save" reads "Pressing Save".
+sp = bupto mem a e ulong 32
+s = skipsp mem sp e
+bar = bupto mem s e ulong 124
+after = atmost add bar ulong 2 e
+o_reset
+if iseq mem a sp mai_press
+o_s mai_pressing
+o_m after sub e after
+else
+if iseq mem a sp mai_type
+o_s mai_typing
+o_m after sub e after
+else
+if or iseq mem a sp mai_click iseq mem a sp mai_double
+o_s mai_clicking
+o_m after sub e after
+else
+o_b ulong get mem a
+o_m add a ulong 1 sub e add a ulong 1
+end
+end
+end
+end
+
+fn on_answer to void
+code = in_status
+body_resp
+a = get resp_a 0
+n = rest_n
+if eq get st 0 S_HEAR
+prev = get before 0
+if ne code ulong 200
+if gt get resp_n 0 ulong 0
+status RESP get resp_n 0
+speak MSG get msg_n 0
+else
+lost
+ret
+end
+go prev
+ret
+end
+mcopy HEARD RESP get resp_n 0
+set_text get ui 2 HEARD get resp_n 0
+if eq get once 0 ulong 1
+o_reset
+o_s mai_heard
+o_m HEARD get resp_n 0
+say_out
+end
+go prev
+command HEARD get resp_n 0 prev
+ret
+end
+if ne code ulong 200
+if gt get resp_n 0 ulong 0
+finish S_FAIL RESP get resp_n 0
+else
+lost
+end
+ret
+end
+if verb_is mai_see
+look_now
+ret
+end
+if verb_is mai_act
+mcopy BATCH a n
+put batch_n 0 n
+put batch_c 0 ulong 0
+put did_n 0 ulong 0
+put due 0 ulong 0
+go S_ACT
+ret
+end
+if verb_is mai_look
+statust mai_looking_at_the_screen
+pump 20
+k = shoot
+if eq k ulong 0
+if can_see
+failt mai_i_could_not_take_a_pic
+else
+failt mai_i_need_to_see_the_scre
+end
+ret
+end
+ask_head mai_shot
+o_sl pngBuf ulong 0 k
+if not ask_send
+lost
+end
+ret
+end
+if verb_is mai_ask
+e = add a n
+while gt e a bound 100
+if ne get mem sub e ulong 1 uchar 10
+break
+end
+e = sub e ulong 1
+end
+o_reset
+sp = bupto mem a e ulong 32
+if or or iseq mem a sp mai_press iseq mem a sp mai_type or iseq mem a sp mai_click iseq mem a sp mai_double
+pretty a e
+else
+o_m a sub e a
+end
+l = o_to TMP 800
+o_s mai_next
+o_m TMP l
+o_s mai_shall_i_go_ahead
+l = o_to TMP2 900
+finish S_ASK TMP2 l
+ret
+end
+if verb_is mai_done2
+finish S_DONE a n
+ret
+end
+if verb_is mai_fail
+finish S_FAIL a n
+ret
+end
+failt mai_the_spark_sent_an_answ
+end
+
+fn net_tick to void
+fd = get nfd 0
+if lt fd int 0
+ret
+end
+if gt sub nowms get nt0 0 ulong 200000
+failt mai_the_spark_took_too_lon
+ret
+end
+for i ulong 64
+if le waitio fd int 1 long 0 long 0
+ret
+end
+if ne in_more fd ulong 1
+hang_up
+on_answer
+ret
+end
+end
+end
+
+fn did_add a ulong n ulong to void
+k = get did_n 0
+if lt add k n ulong 7900
+mcopy add DID k a n
+put mem add add DID k n uchar 10
+put did_n 0 add add k n ulong 1
+end
+end
+
+fn act_tick to void
+if lt nowms get due 0
+ret
+end
+if ge get batch_c 0 get batch_n 0
+ask mai_did DID get did_n 0
+ret
+end
+a = add BATCH get batch_c 0
+e = bupto mem a add BATCH get batch_n 0 ulong 10
+put batch_c 0 add sub e BATCH ulong 1
+if eq e a
+ret
+end
+pretty a e
+status TMP2 o_to TMP2 900
+pump 10
+ok = perform a e
+pr_tick
+put steps 0 add get steps 0 ulong 1
+if ok
+did_add a sub e a
+else
+did_add TMP2 set_t TMP2 mai_that_step_did_not_work
+put batch_c 0 get batch_n 0
+end
+gap = ulong 350
+if haspre mem a e mai_wait
+gap = ulong 1500
+end
+put due 0 add nowms gap
+if and gt get hold_after 0 ulong 0 eq get steps 0 get hold_after 0
+hold_now
+end
+end
+
+note ---------- listening
+
+fn send_wav a ulong n ulong to void
+f = fopen mem a n int 0 int 0
+if lt f long 0
+statust mai_i_could_not_read_the_r
+go get before 0
+ret
+end
+ask_head mai_hear
+got = ulong 0
+while lt got ulong 2000000 bound 2000000
+k = read int f obuf got ulong 65536
+if le k long 0
+break
+end
+got = add got ulong k
+end
+drop_fd int f
+put on 0 got
+if ask_send
+statust mai_working_out_what_you_s
+go S_HEAR
+else
+lost
+end
+end
+
+fn rec_end to void
+rec_stop
+if eq get rec_last 0 ulong 0
+u = unlink mem WAVP get wav_n 0
+statust mai_i_did_not_hear_anythin
+go get before 0
+ret
+end
+send_wav WAVP get wav_n 0
+u = unlink mem WAVP get wav_n 0
+end
+
+fn rec_tick to void
+t = nowms
+if rec_loud
+put rec_last 0 t
+end
+last = get rec_last 0
+age = sub t get rec_t0 0
+if or gt age ulong 19000 not yes get ui 12 mai_isrecording
+rec_end
+ret
+end
+if and gt last ulong 0 gt sub t last ulong 1400
+rec_end
+ret
+end
+if and eq last ulong 0 gt age ulong 7000
+rec_end
+end
+end
+
+fn remember to void
+s = get st 0
+if or eq s S_ASK or eq s S_HOLD eq s S_FAIL
+put before 0 s
+else
+put before 0 S_IDLE
+end
+end
+
+fn talk to void
+s = get st 0
+if eq s S_REC
+if eq get rec_last 0 ulong 0
+put rec_last 0 nowms
+end
+rec_end
+ret
+end
+if or eq s S_THINK or eq s S_ACT eq s S_HEAR
+ret
+end
+if eq get voice 0 ulong 0
+statust mai_speech_is_not_set_up_o
+ret
+end
+remember
+r = rec_start
+if eq r ulong 1
+statust mai_allow_the_microphone_f
+ret
+end
+if eq r ulong 2
+statust mai_i_could_not_start_the_
+ret
+end
+put rec_t0 0 nowms
+put rec_last 0 ulong 0
+statust mai_listening
+go S_REC
+end
+
+fn on_click c ulong to void
+s = get st 0
+if eq c ulong 1
+if or eq s S_THINK or eq s S_ACT or eq s S_HEAR eq s S_REC
+ret
+end
+n = fetch m0 get ui 2 mai_stringvalue HEARD 2000
+command HEARD n s
+end
+if eq c ulong 2
+talk
+end
+if and eq c ulong 3 eq s S_ASK
+allow_now
+end
+if eq c ulong 4
+stop_now
+end
+if and eq c ulong 5 eq s S_HOLD
+resume_now
+end
+end
+
+fn tick to void
+c = get clicked 0
+if ne c ulong 0
+put clicked 0 ulong 0
+on_click c
+end
+pr_tick
+s = get st 0
+if or eq s S_THINK eq s S_ACT
+if hands_moved
+hold_now
+ret
+end
+end
+if eq s S_REC
+rec_tick
+end
+if eq s S_ACT
+act_tick
+end
+net_tick
+end
+
+note ---------- start
+
+text usage "bar --key KEY [--port N] [--art FILE] [--quiet] [--practice] [--do TASK | --wav FILE] [--yes] [--hold-after N] [--hidden] [--snap FILE]\n"
+
+fn arg i ulong dst ulong to ulong
+if ge i ulong argcnt
+die usage
+end
+k = argread i mem dst ulong 1000
+if lt k long 0
+die usage
+end
+ret ulong k
+end
+
+fn args to void
+i = ulong 1
+have = false
+while lt i ulong argcnt bound 100
+e = add ARGP arg i ARGP
+v = add i ulong 1
+i = add i ulong 2
+if iseq mem ARGP e mai_key
+if ne arg v KEY ulong 32
+die usage
+end
+have = true
+continue
+end
+if iseq mem ARGP e mai_port
+n = arg v TMP
+put port 0 bnum mem TMP add TMP n
+continue
+end
+if iseq mem ARGP e mai_art
+put ui 20 arg v add ARGP ulong 2000
+continue
+end
+if iseq mem ARGP e mai_do
+put script_n 0 arg v SCRIPT
+put once 0 ulong 1
+continue
+end
+if iseq mem ARGP e mai_wav
+put script_n 0 arg v SCRIPT
+put from_wav 0 ulong 1
+put once 0 ulong 1
+continue
+end
+if iseq mem ARGP e mai_snap
+put shotp_n 0 arg v SHOTP
+continue
+end
+if iseq mem ARGP e mai_hold_after
+n = arg v TMP
+put hold_after 0 bnum mem TMP add TMP n
+continue
+end
+i = v
+if iseq mem ARGP e mai_quiet
+put quiet 0 ulong 1
+continue
+end
+if iseq mem ARGP e mai_practice
+put practice 0 ulong 1
+continue
+end
+if iseq mem ARGP e mai_yes
+put auto_yes 0 ulong 1
+continue
+end
+if iseq mem ARGP e mai_hidden
+put hidden 0 ulong 1
+put practice 0 ulong 1
+continue
+end
+die usage
+end
+if not have
+die usage
+end
+if and eq get practice 0 ulong 0 or eq get auto_yes 0 ulong 1 gt get hold_after 0 ulong 0
+die mai_bar_yes_and_hold_after
+end
+end
+
+note One scripted run ends when the task rests.
+fn scripted to int
+s = get st 0
+if eq s S_ASK
+if eq get auto_yes 0 ulong 1
+o_reset
+o_s mai_auto_yes
+say_out
+give get ui 5 mai_performclick 0
+ret -1
+end
+end
+if eq s S_HOLD
+o_reset
+o_s mai_auto_carry_on
+say_out
+give get ui 8 mai_performclick 0
+ret -1
+end
+if or or eq s S_THINK eq s S_ACT or eq s S_HEAR eq s S_REC
+ret -1
+end
+if gt get shotp_n 0 ulong 0
+give get ui 1 mai_makefirstresponder 0
+pump 50
+r = snap get ui 1 BW BH nsm SHOTP get shotp_n 0
+end
+o_reset
+o_s mai_end
+o_n s
+say_out
+if eq s S_DONE
+ret 0
+end
+ret 1
+end
+
+fn main to int
+put port 0 ulong 18710
+put nfd 0 int -1
+args
+if not lib_init
+die mai_bar_could_not_load_the
+end
+pool_open
+app = m0 cls mai_nsapplication mai_sharedapplication
+put ui 0 app
+give app mai_setactivationpolicy 1
+tell app mai_finishlaunching
+art = ulong 0
+if gt get ui 20 ulong 0
+art = nsm add ARGP ulong 2000 get ui 20
+end
+edit_menu
+bar_build art
+go S_IDLE
+if eq get practice 0 ulong 1
+pr_build
+end
+o_reset
+o_s mai_tmp_droplets_bar
+o_n ulong getpid
+o_s mai_wav2
+put wav_n 0 o_to WAVP 100
+if ne tell_brain mai_hello ulong 200
+die mai_bar_the_spark_half_is_
+end
+if haspre inb get in_b 0 get in_n 0 mai_voice
+put voice 0 ulong 1
+statust mai_press_talk_or_type_wha
+else
+statust mai_type_what_you_want_don
+end
+bar_front
+if eq get hidden 0 ulong 0
+give app mai_activateignoringothera 1
+give get ui 1 mai_makekeyandorderfront 0
+give get ui 1 mai_makefirstresponder get ui 2
+end
+pump 100
+if eq get once 0 ulong 1
+if eq get from_wav 0 ulong 1
+send_wav SCRIPT get script_n 0
+else
+set_text get ui 2 SCRIPT get script_n 0
+r = m2 get ui 2 mai_sendaction_to m0 get ui 2 mai_action get ui 10
+end
+end
+pool_close
+while true bound 9223372036854775807
+pool_open
+pump 40
+tick
+if eq get once 0 ulong 1
+r = scripted
+if ge r int 0
+ret r
+end
+end
+if not yes get ui 1 mai_isvisible
+rec_stop
+u = unlink mem WAVP get wav_n 0
+ret 0
+end
+pool_close
+end
+ret 0
+end

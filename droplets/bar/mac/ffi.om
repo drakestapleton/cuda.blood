@@ -1,0 +1,367 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note Calls into the Mac's own libraries, on top of the Omega-NOCA helpers.
+
+text ffi_alloc "alloc"
+text ffi_init "init"
+text ffi_nsstring "NSString"
+text ffi_stringwithutf8string "stringWithUTF8String:"
+text ffi_retain "retain"
+text ffi_release "release"
+text ffi_nsnumber "NSNumber"
+text ffi_numberwithinteger "numberWithInteger:"
+text ffi_iskindofclass "isKindOfClass:"
+text ffi_utf8string "UTF8String"
+text ffi_nsautoreleasepool "NSAutoreleasePool"
+text ffi_drain "drain"
+text ffi_system_library_framewo "/System/Library/Frameworks/AppKit.framework/AppKit"
+text ffi_system_library_framewo2 "/System/Library/Frameworks/AVFoundation.framework/AVFoundation"
+text ffi_objc_getclass "objc_getClass"
+text ffi_sel_registername "sel_registerName"
+text ffi_objc_msgsend "objc_msgSend"
+text ffi_objc_allocateclasspair "objc_allocateClassPair"
+text ffi_class_addmethod "class_addMethod"
+text ffi_objc_registerclasspair "objc_registerClassPair"
+text ffi_axuielementcreateappli "AXUIElementCreateApplication"
+text ffi_axuielementcopyattribu "AXUIElementCopyAttributeValue"
+text ffi_axuielementperformacti "AXUIElementPerformAction"
+text ffi_axuielementsetattribut "AXUIElementSetAttributeValue"
+text ffi_axvaluegetvalue "AXValueGetValue"
+text ffi_axuielementsetmessagin "AXUIElementSetMessagingTimeout"
+text ffi_cfgettypeid "CFGetTypeID"
+text ffi_axvaluegettypeid "AXValueGetTypeID"
+text ffi_cgeventsourcecounterfo "CGEventSourceCounterForEventType"
+text ffi_cgeventcreatescrollwhe "CGEventCreateScrollWheelEvent2"
+text ffi_cgwindowlistcopywindow "CGWindowListCopyWindowInfo"
+text ffi_nsobject "NSObject"
+text ffi_v "v@:@"
+
+global pngBuf uchar 4194304
+global pngLen ulong 1
+global ff ulong 48
+global zs uchar 8192
+global cell uchar 64
+global pool ulong 1
+
+const STR ulong 400000
+const KEY ulong 420000
+const GOAL ulong 421000
+const RESP ulong 430000
+const BATCH ulong 450000
+const DID ulong 460000
+const TREE ulong 480000
+const NAMES ulong 560000
+const TMP ulong 640000
+const TMP2 ulong 650000
+const WAVP ulong 660000
+const ARGP ulong 662000
+const MSG ulong 670000
+const HEARD ulong 680000
+
+fn g64 o ulong to ulong
+v = ulong 0
+for i ulong 8
+v = or v shl ulong get rg add o i mul i ulong 8
+end
+ret v
+end
+
+note Call library function f. The answer keeps all 64 bits.
+fn cc4 f ulong a ulong b ulong c ulong d ulong to ulong
+p64 0 a
+p64 8 b
+p64 16 c
+p64 24 d
+r = libcall f rg 0 128
+ret g64 0
+end
+
+fn cc0 f ulong to ulong
+ret cc4 f 0 0 0 0
+end
+fn cc1 f ulong a ulong to ulong
+ret cc4 f a 0 0 0
+end
+fn cc2 f ulong a ulong b ulong to ulong
+ret cc4 f a b 0 0
+end
+fn cc3 f ulong a ulong b ulong c ulong to ulong
+ret cc4 f a b c 0
+end
+
+fn atmost n ulong c ulong to ulong
+if gt n c
+ret c
+end
+ret n
+end
+
+fn set_t dst ulong t view uchar * to ulong
+bcopy dst t ulong 0 len t
+ret len t
+end
+
+fn o_to dst ulong lim ulong to ulong
+n = atmost get on 0 lim
+bcopy dst obuf ulong 0 n
+o_reset
+ret n
+end
+
+fn o_m a ulong n ulong to void
+o_sl mem a n
+end
+
+fn nap ms ulong to void
+r = sleepns long mul ms ulong 1000000
+end
+
+fn say_out to void
+o_b ulong 10
+r = write int 1 obuf ulong 0 get on 0
+o_reset
+end
+
+fn die t view uchar * to void
+r = write int 2 t ulong 0 len t
+exit 1
+end
+
+note ---------- Objective-C
+
+fn cls t view uchar * to ulong
+setNm t
+ret cc1 get ff 0 ulong libptr nm 0 512
+end
+
+fn sel t view uchar * to ulong
+setNm t
+ret cc1 get ff 1 ulong libptr nm 0 512
+end
+
+fn m0 o ulong t view uchar * to ulong
+s = sel t
+ret cc2 get ff 2 o s
+end
+
+fn m1 o ulong t view uchar * a ulong to ulong
+s = sel t
+ret cc3 get ff 2 o s a
+end
+
+fn m2 o ulong t view uchar * a ulong b ulong to ulong
+s = sel t
+ret cc4 get ff 2 o s a b
+end
+
+fn m3 o ulong t view uchar * a ulong b ulong c ulong to ulong
+s = sel t
+p64 32 c
+ret cc4 get ff 2 o s a b
+end
+
+fn m4 o ulong t view uchar * a ulong b ulong c ulong d ulong to ulong
+s = sel t
+p64 32 c
+p64 40 d
+ret cc4 get ff 2 o s a b
+end
+
+fn tell o ulong t view uchar * to void
+r = m0 o t
+end
+
+fn give o ulong t view uchar * a ulong to void
+r = m1 o t a
+end
+
+fn yes o ulong t view uchar * to bool
+ret ne and m0 o t ulong 255 ulong 0
+end
+
+fn mk t view uchar * to ulong
+ret m0 m0 cls t ffi_alloc ffi_init
+end
+
+fn rect x f64 y f64 w f64 h f64 to void
+p64 64 bitcast ulong x
+p64 72 bitcast ulong y
+p64 80 bitcast ulong w
+p64 88 bitcast ulong h
+end
+
+fn zs_end n ulong to ulong
+put zs n uchar 0
+o = m1 cls ffi_nsstring ffi_stringwithutf8string ulong libptr zs 0 8192
+if eq o ulong 0
+o = m1 cls ffi_nsstring ffi_stringwithutf8string add ulong libptr zs 0 8192 n
+end
+ret o
+end
+
+fn ns t view uchar * to ulong
+for i ulong len t
+put zs i get t i
+end
+ret zs_end len t
+end
+
+fn nsm a ulong n0 ulong to ulong
+n = atmost n0 ulong 8000
+for i ulong n
+put zs i get mem add a i
+end
+ret zs_end n
+end
+
+fn keep o ulong to ulong
+ret m0 o ffi_retain
+end
+
+fn letgo o ulong to void
+if ne o ulong 0
+tell o ffi_release
+end
+end
+
+fn num v ulong to ulong
+ret m1 cls ffi_nsnumber ffi_numberwithinteger v
+end
+
+fn kindof o ulong t view uchar * to bool
+if eq o ulong 0
+ret false
+end
+ret ne and m1 o ffi_iskindofclass cls t ulong 255 ulong 0
+end
+
+note Copy an NSString into mem as one line. Returns its length.
+fn fetch o ulong dst ulong lim ulong to ulong
+if not kindof o ffi_nsstring
+ret ulong 0
+end
+p = m0 o ffi_utf8string
+if eq p ulong 0
+ret ulong 0
+end
+n = cc1 get fnT 16 p
+if gt n lim
+n = lim
+end
+r = cc3 get fnT 17 ulong libptr zs 0 8192 p n
+k = ulong 0
+for i ulong n
+c = ulong get zs i
+if lt c ulong 32
+c = ulong 32
+end
+if eq c ulong 124
+c = ulong 47
+end
+if and eq c ulong 32 eq k ulong 0
+continue
+end
+put mem add dst k uchar c
+k = add k ulong 1
+end
+note Do not leave half a character at the end.
+if eq n lim
+while gt k ulong 0 bound 8
+if lt ulong get mem add dst sub k ulong 1 ulong 128
+break
+end
+k = sub k ulong 1
+end
+end
+while gt k ulong 0 bound 8192
+if ne get mem add dst sub k ulong 1 uchar 32
+break
+end
+k = sub k ulong 1
+end
+ret k
+end
+
+fn pool_open to void
+put pool 0 mk ffi_nsautoreleasepool
+end
+
+fn pool_close to void
+tell get pool 0 ffi_drain
+put pool 0 ulong 0
+end
+
+note ---------- cells for answers written through a pointer
+
+fn cell_p to ulong
+for i ulong 64
+put cell i uchar 0
+end
+ret ulong libptr cell 0 64
+end
+
+fn cell_v o ulong to ulong
+v = ulong 0
+for i ulong 8
+v = or v shl ulong get cell add o i mul i ulong 8
+end
+ret v
+end
+
+fn cell_f o ulong to f64
+ret bitcast f64 cell_v o
+end
+
+fn setf i ulong t view uchar * to bool
+v = sym t
+put ff i v
+ret ne v ulong 0
+end
+
+fn lib_init to bool
+if not initDarwinSyms
+ret false
+end
+if eq dlOpenPath ffi_system_library_framewo ulong 0
+ret false
+end
+if eq dlOpenPath ffi_system_library_framewo2 ulong 0
+ret false
+end
+ok = setf 0 ffi_objc_getclass
+ok = and ok setf 1 ffi_sel_registername
+ok = and ok setf 2 ffi_objc_msgsend
+ok = and ok setf 3 ffi_objc_allocateclasspair
+ok = and ok setf 4 ffi_class_addmethod
+ok = and ok setf 5 ffi_objc_registerclasspair
+ok = and ok setf 6 ffi_axuielementcreateappli
+ok = and ok setf 7 ffi_axuielementcopyattribu
+ok = and ok setf 8 ffi_axuielementperformacti
+ok = and ok setf 9 ffi_axuielementsetattribut
+ok = and ok setf 10 ffi_axvaluegetvalue
+ok = and ok setf 11 ffi_axuielementsetmessagin
+ok = and ok setf 12 ffi_cfgettypeid
+ok = and ok setf 13 ffi_axvaluegettypeid
+ok = and ok setf 14 ffi_cgeventsourcecounterfo
+ok = and ok setf 15 ffi_cgeventcreatescrollwhe
+ok = and ok setf 18 ffi_cgwindowlistcopywindow
+ret ok
+end
+
+note A class of our own whose methods come back into this program.
+fn myclass t view uchar * to ulong
+base = cls ffi_nsobject
+setNm t
+ret cc3 get ff 3 base ulong libptr nm 0 512 0
+end
+
+fn method c ulong t view uchar * slot ulong to void
+s = sel t
+setNm ffi_v
+r = cc4 get ff 4 c s ulong libfn int add ulong 2 slot ulong libptr nm 0 512
+end
+
+fn instance c ulong to ulong
+r = cc1 get ff 5 c
+ret m0 m0 c ffi_alloc ffi_init
+end

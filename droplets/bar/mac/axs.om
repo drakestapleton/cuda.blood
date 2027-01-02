@@ -1,0 +1,921 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note Reading the front window as a list of named controls, and working those controls.
+
+text axs_autorelease "autorelease"
+text axs_nsnumber "NSNumber"
+text axs_boolvalue "boolValue"
+text axs_axposition "AXPosition"
+text axs_axsize "AXSize"
+text axs_nsworkspace "NSWorkspace"
+text axs_sharedworkspace "sharedWorkspace"
+text axs_nsrunningapplication "NSRunningApplication"
+text axs_runningapplicationwith "runningApplicationWithProcessIdentifier:"
+text axs_frontmostapplication "frontmostApplication"
+text axs_processidentifier "processIdentifier"
+text axs_count "count"
+text axs_objectatindex "objectAtIndex:"
+text axs_objectforkey "objectForKey:"
+text axs_kcgwindowlayer "kCGWindowLayer"
+text axs_integervalue "integerValue"
+text axs_kcgwindowownerpid "kCGWindowOwnerPID"
+text axs_activationpolicy "activationPolicy"
+text axs_activatewithoptions "activateWithOptions:"
+text axs_axstatictext "AXStaticText"
+text axs_axheading "AXHeading"
+text axs_axbutton "AXButton"
+text axs_axlink "AXLink"
+text axs_axmenubutton "AXMenuButton"
+text axs_axpopupbutton "AXPopUpButton"
+text axs_axmenuitem "AXMenuItem"
+text axs_axtextfield "AXTextField"
+text axs_axtextarea "AXTextArea"
+text axs_axcombobox "AXComboBox"
+text axs_axcheckbox "AXCheckBox"
+text axs_axradiobutton "AXRadioButton"
+text axs_axrow "AXRow"
+text axs_axdisclosuretriangle "AXDisclosureTriangle"
+text axs_text "text "
+text axs_button "button "
+text axs_field "field "
+text axs_check "check "
+text axs_item "item "
+text axs_axchildren "AXChildren"
+text axs_nsarray "NSArray"
+text axs_axvalue "AXValue"
+text axs_axtitle "AXTitle"
+text axs_axdescription "AXDescription"
+text axs_axplaceholdervalue "AXPlaceholderValue"
+text axs_axtitleuielement "AXTitleUIElement"
+text axs_axhelp "AXHelp"
+text axs_unnamed_field "unnamed field"
+text axs_sym " | "
+text axs_empty "(empty)"
+text axs_on " | on"
+text axs_off " | off"
+text axs_axscrollbar "AXScrollBar"
+text axs_axmenubar "AXMenuBar"
+text axs_axsecuretextfield "AXSecureTextField"
+text axs_axvalueindicator "AXValueIndicator"
+text axs_axsubrole "AXSubrole"
+text axs_axclosebutton "AXCloseButton"
+text axs_axminimizebutton "AXMinimizeButton"
+text axs_axzoombutton "AXZoomButton"
+text axs_axfullscreenbutton "AXFullScreenButton"
+text axs_axrole "AXRole"
+text axs_axenabled "AXEnabled"
+text axs_axwindows "AXWindows"
+text axs_practice "Practice"
+text axs_axfocusedwindow "AXFocusedWindow"
+text axs_axmainwindow "AXMainWindow"
+text axs_firstobject "firstObject"
+text axs_localizedname "localizedName"
+text axs_window_none_n "Window: none\n"
+text axs_axmanualaccessibility "AXManualAccessibility"
+text axs_window "Window: "
+text axs_sym2 " ("
+text axs_n ")\n"
+text axs_axpress "AXPress"
+text axs_axfocused "AXFocused"
+text axs_axselected "AXSelected"
+text axs_axselectedtext "AXSelectedText"
+text axs_pageup "pageup"
+text axs_pagedown "pagedown"
+text axs_openfile "openFile:"
+text axs_app ".app"
+text axs_fullpathforapplication "fullPathForApplication:"
+text axs_lastpathcomponent "lastPathComponent"
+text axs_stringbydeletingpathex "stringByDeletingPathExtension"
+text axs_bundleurl "bundleURL"
+text axs_path "path"
+text axs_description "description"
+text axs_press "press"
+text axs_type "type"
+text axs_key "key"
+text axs_scroll "scroll"
+text axs_up "up"
+text axs_open "open"
+text axs_click "click"
+text axs_double "double"
+text axs_wait "wait"
+
+const MAXI ulong 300
+global el ulong 300
+global el_k ulong 300
+global el_n ulong 1
+global el_a ulong 300
+global el_l ulong 300
+global names_n ulong 1
+global tree_n ulong 1
+global visits ulong 1
+global tpid ulong 1
+global practice ulong 1
+global win_x f64 1
+global win_y f64 1
+global win_w f64 1
+global win_h f64 1
+global touch ulong 1
+global walk_end ulong 1
+
+const K_TEXT ulong 1
+const K_BUTTON ulong 2
+const K_FIELD ulong 3
+const K_CHECK ulong 4
+const K_OTHER ulong 5
+
+fn ax_ok r ulong to bool
+ret eq and r ulong 0xffffffff ulong 0
+end
+
+note An attribute the caller must let go of, or 0.
+fn ax_get e ulong t view uchar * to ulong
+a = ns t
+p = cell_p
+if not ax_ok cc3 get ff 7 e a p
+ret ulong 0
+end
+ret cell_v 0
+end
+
+fn ax_auto e ulong t view uchar * to ulong
+ret m0 ax_get e t axs_autorelease
+end
+
+fn ax_str e ulong t view uchar * dst ulong lim ulong to ulong
+ret fetch ax_auto e t dst lim
+end
+
+fn ax_set e ulong t view uchar * v ulong to bool
+a = ns t
+ret ax_ok cc3 get ff 9 e a v
+end
+
+fn ax_do e ulong t view uchar * to bool
+a = ns t
+ret ax_ok cc2 get ff 8 e a
+end
+
+fn ax_flag e ulong t view uchar * dflt bool to bool
+v = ax_auto e t
+if not kindof v axs_nsnumber
+ret dflt
+end
+ret yes v axs_boolvalue
+end
+
+fn ax_pair e ulong t view uchar * kind ulong to bool
+v = ax_auto e t
+if eq v ulong 0
+ret false
+end
+if ne cc1 get ff 12 v cc0 get ff 13
+ret false
+end
+p = cell_p
+ret ne and cc3 get ff 10 v kind p ulong 255 ulong 0
+end
+
+fn ax_frame e ulong to bool
+if not ax_pair e axs_axposition 1
+ret false
+end
+put win_x 0 cell_f 0
+put win_y 0 cell_f 8
+if not ax_pair e axs_axsize 2
+ret false
+end
+put win_w 0 cell_f 0
+put win_h 0 cell_f 8
+ret true
+end
+
+fn ax_app pid ulong to ulong
+e = cc1 get ff 6 pid
+p64 64 ulong 0x3fc00000
+r = cc1 get ff 11 e
+ret e
+end
+
+fn trusted to bool
+ret ne and cc0 get cgT 4 ulong 255 ulong 0
+end
+
+fn can_see to bool
+ret ne and cc0 get cgT 3 ulong 255 ulong 0
+end
+
+note ---------- which app to work in
+
+fn workspace to ulong
+ret m0 cls axs_nsworkspace axs_sharedworkspace
+end
+
+fn app_of pid ulong to ulong
+ret m1 cls axs_nsrunningapplication axs_runningapplicationwith pid
+end
+
+fn front_pid to ulong
+ret and m0 m0 workspace axs_frontmostapplication axs_processidentifier ulong 0xffffffff
+end
+
+note The owner of the topmost ordinary window that is not ours.
+fn below_pid to ulong
+list = m0 cc2 get ff 18 ulong 17 ulong 0 axs_autorelease
+n = atmost m0 list axs_count ulong 200
+for i ulong n
+w = m1 list axs_objectatindex i
+layer = m0 m1 w axs_objectforkey ns axs_kcgwindowlayer axs_integervalue
+pid = m0 m1 w axs_objectforkey ns axs_kcgwindowownerpid axs_integervalue
+if and eq layer ulong 0 ne pid ulong getpid
+if eq m0 app_of pid axs_activationpolicy ulong 0
+ret pid
+end
+end
+end
+ret ulong 0
+end
+
+fn pick_target to void
+if eq get practice 0 ulong 1
+put tpid 0 ulong getpid
+ret
+end
+p = front_pid
+if or eq p ulong getpid eq p ulong 0
+p = below_pid
+end
+put tpid 0 p
+end
+
+note Give the keyboard back to the app we work in.
+fn focus_target to void
+if or eq get practice 0 ulong 1 eq get tpid 0 ulong 0
+ret
+end
+if ne front_pid get tpid 0
+give app_of get tpid 0 axs_activatewithoptions 2
+nap 300
+end
+end
+
+note ---------- the list
+
+fn forget to void
+for i ulong get el_n 0
+letgo get el add i ulong 1
+put el add i ulong 1 ulong 0
+end
+put el_n 0 ulong 0
+put names_n 0 ulong 0
+end
+
+fn role_is n ulong t view uchar * to bool
+ret iseq mem TMP add TMP n t
+end
+
+fn kind_of n ulong to ulong
+if role_is n axs_axstatictext
+ret K_TEXT
+end
+if role_is n axs_axheading
+ret K_TEXT
+end
+if or or role_is n axs_axbutton role_is n axs_axlink role_is n axs_axmenubutton
+ret K_BUTTON
+end
+if or role_is n axs_axpopupbutton role_is n axs_axmenuitem
+ret K_BUTTON
+end
+if or or role_is n axs_axtextfield role_is n axs_axtextarea role_is n axs_axcombobox
+ret K_FIELD
+end
+if or role_is n axs_axcheckbox role_is n axs_axradiobutton
+ret K_CHECK
+end
+if or role_is n axs_axrow role_is n axs_axdisclosuretriangle
+ret K_OTHER
+end
+ret ulong 0
+end
+
+fn o_kind k ulong to void
+if eq k K_TEXT
+o_s axs_text
+end
+if eq k K_BUTTON
+o_s axs_button
+end
+if eq k K_FIELD
+o_s axs_field
+end
+if eq k K_CHECK
+o_s axs_check
+end
+if eq k K_OTHER
+o_s axs_item
+end
+end
+
+note The words inside an element that has no name of its own.
+fn inner e ulong dst ulong depth ulong to ulong
+kids = ax_auto e axs_axchildren
+if not kindof kids axs_nsarray
+ret ulong 0
+end
+n = atmost m0 kids axs_count ulong 8
+for i ulong n
+k = m1 kids axs_objectatindex i
+l = ax_str k axs_axvalue dst 80
+if eq l ulong 0
+l = ax_str k axs_axtitle dst 80
+end
+if eq l ulong 0
+l = ax_str k axs_axdescription dst 80
+end
+if and eq l ulong 0 lt depth ulong 3
+l = inner k dst add depth ulong 1
+end
+if gt l ulong 0
+ret l
+end
+end
+ret ulong 0
+end
+
+note Name of element e into TMP2.
+fn label_of e ulong k ulong to ulong
+if eq k K_TEXT
+l = ax_str e axs_axvalue TMP2 160
+if gt l ulong 0
+ret l
+end
+end
+l = ax_str e axs_axtitle TMP2 100
+if eq l ulong 0
+l = ax_str e axs_axdescription TMP2 100
+end
+if and eq l ulong 0 eq k K_FIELD
+l = ax_str e axs_axplaceholdervalue TMP2 100
+end
+if eq l ulong 0
+t = ax_auto e axs_axtitleuielement
+if ne t ulong 0
+l = ax_str t axs_axvalue TMP2 100
+end
+end
+if and eq l ulong 0 ne k K_FIELD
+l = inner e TMP2 0
+end
+if eq l ulong 0
+l = ax_str e axs_axhelp TMP2 80
+end
+if and eq l ulong 0 eq k K_FIELD
+l = set_t TMP2 axs_unnamed_field
+end
+ret l
+end
+
+fn add_item e ulong k ulong l ulong to void
+i = add get el_n 0 ulong 1
+put el i keep e
+put el_k i k
+put el_a i add NAMES get names_n 0
+put el_l i l
+mcopy get el_a i TMP2 l
+put names_n 0 add get names_n 0 l
+put el_n 0 i
+o_n i
+o_b ulong 32
+o_kind k
+o_m TMP2 l
+if eq k K_FIELD
+o_s axs_sym
+v = ax_str e axs_axvalue TMP2 200
+if eq v ulong 0
+o_s axs_empty
+else
+o_m TMP2 v
+end
+end
+if eq k K_CHECK
+if ax_flag e axs_axvalue false
+o_s axs_on
+else
+o_s axs_off
+end
+end
+o_b ulong 10
+end
+
+fn skip_role n ulong to bool
+if or role_is n axs_axscrollbar role_is n axs_axmenubar
+ret true
+end
+ret or role_is n axs_axsecuretextfield role_is n axs_axvalueindicator
+end
+
+fn chrome_button e ulong to bool
+l = ax_str e axs_axsubrole TMP 60
+if eq l ulong 0
+ret false
+end
+if or role_is l axs_axclosebutton role_is l axs_axminimizebutton
+ret true
+end
+ret or or role_is l axs_axzoombutton role_is l axs_axfullscreenbutton role_is l axs_axsecuretextfield
+end
+
+fn walk e ulong depth ulong to void
+if or or ge get el_n 0 ulong 250 gt depth ulong 40 gt get visits 0 ulong 4000
+ret
+end
+if gt nowms get walk_end 0
+ret
+end
+put visits 0 add get visits 0 ulong 1
+n = ax_str e axs_axrole TMP 60
+if skip_role n
+ret
+end
+k = kind_of n
+if ne k ulong 0
+if chrome_button e
+ret
+end
+if and ne k K_TEXT not ax_flag e axs_axenabled true
+ret
+end
+l = label_of e k
+if gt l ulong 0
+add_item e k l
+ret
+end
+if and ne k K_OTHER ne k K_TEXT
+ret
+end
+end
+kids = ax_auto e axs_axchildren
+if not kindof kids axs_nsarray
+ret
+end
+cnt = atmost m0 kids axs_count ulong 300
+for i ulong cnt
+walk m1 kids axs_objectatindex i add depth ulong 1
+end
+end
+
+fn ax_window app ulong to ulong
+if eq get practice 0 ulong 1
+all = ax_auto app axs_axwindows
+if kindof all axs_nsarray
+for i ulong atmost m0 all axs_count ulong 10
+one = m1 all axs_objectatindex i
+if role_is ax_str one axs_axtitle TMP 60 axs_practice
+ret one
+end
+end
+end
+ret ulong 0
+end
+w = ax_auto app axs_axfocusedwindow
+if eq w ulong 0
+w = ax_auto app axs_axmainwindow
+end
+if eq w ulong 0
+ws = ax_auto app axs_axwindows
+if kindof ws axs_nsarray
+w = m0 ws axs_firstobject
+end
+end
+ret w
+end
+
+fn o_appname to void
+l = fetch m0 app_of get tpid 0 axs_localizedname STR 80
+o_m STR l
+end
+
+note Fill TREE with what the target window holds.
+fn look_tree to void
+forget
+o_reset
+put visits 0 ulong 0
+put walk_end 0 add nowms ulong 4000
+if eq get tpid 0 ulong 0
+o_s axs_window_none_n
+put tree_n 0 o_to TREE ulong 60000
+ret
+end
+app = m0 ax_app get tpid 0 axs_autorelease
+if eq get practice 0 ulong 0
+r = ax_set app axs_axmanualaccessibility num 1
+end
+w = ax_window app
+o_s axs_window
+if ne w ulong 0
+o_m STR ax_str w axs_axtitle STR 120
+end
+o_s axs_sym2
+o_appname
+o_s axs_n
+if ne w ulong 0
+walk w 0
+end
+put tree_n 0 o_to TREE ulong 60000
+end
+
+note ---------- noticing the user's own hands
+
+fn counter t ulong to ulong
+ret and cc2 get ff 14 ulong 1 t ulong 0xffffffff
+end
+
+fn hands to ulong
+v = add counter 10 counter 1
+v = add v counter 3
+ret add v counter 22
+end
+
+fn hands_mark to void
+put touch 0 hands
+end
+
+fn hands_moved to bool
+if eq get practice 0 ulong 1
+ret false
+end
+ret ne hands get touch 0
+end
+
+note Our own key presses count too, so start counting again after them.
+fn hands_settle to void
+nap 120
+hands_mark
+end
+
+note ---------- doing
+
+fn center_x to long
+ret long add get win_x 0 div get win_w 0 2.0f64
+end
+
+fn center_y to long
+ret long add get win_y 0 div get win_h 0 2.0f64
+end
+
+fn click_el e ulong to bool
+if eq get practice 0 ulong 1
+ret false
+end
+if not ax_frame e
+ret false
+end
+macMouseClick center_x center_y false 1
+hands_settle
+ret true
+end
+
+fn type_keys a ulong n ulong to void
+i = ulong 0
+while lt i n bound 4096
+c = ulong get mem add a i
+u = c
+w = ulong 1
+if and ge c ulong 0xf0 lt add i ulong 3 n
+u = or shl and c ulong 7 ulong 18 shl and ulong get mem add a add i ulong 1 ulong 63 ulong 12
+u = or u or shl and ulong get mem add a add i ulong 2 ulong 63 ulong 6 and ulong get mem add a add i ulong 3 ulong 63
+w = ulong 4
+else
+if and ge c ulong 0xe0 lt add i ulong 2 n
+u = or shl and c ulong 15 ulong 12 or shl and ulong get mem add a add i ulong 1 ulong 63 ulong 6 and ulong get mem add a add i ulong 2 ulong 63
+w = ulong 3
+else
+if and ge c ulong 0xc0 lt add i ulong 1 n
+u = or shl and c ulong 31 ulong 6 and ulong get mem add a add i ulong 1 ulong 63
+w = ulong 2
+end
+end
+end
+units = ulong 1
+if ge u ulong 0x10000
+u = sub u ulong 0x10000
+hi = add ulong 0xd800 shr u ulong 10
+lo = add ulong 0xdc00 and u ulong 1023
+put uniTmp 0 uchar and hi ulong 255
+put uniTmp 1 uchar shr hi ulong 8
+put uniTmp 2 uchar and lo ulong 255
+put uniTmp 3 uchar shr lo ulong 8
+units = ulong 2
+else
+put uniTmp 0 uchar and u ulong 255
+put uniTmp 1 uchar and shr u ulong 8 ulong 255
+end
+for d ulong 2
+ev = cc3 get cgT 22 ulong 0 ulong 0 sub ulong 1 d
+if ne ev ulong 0
+r1 = cc2 get cgT 25 ev ulong 0
+r2 = cc3 get cgT 24 ev units ulong libptr uniTmp 0 4
+r3 = cc2 get cgT 27 ulong 0 ev
+r4 = cc1 get cgT 13 ev
+nap 4
+end
+end
+i = add i w
+end
+hands_settle
+end
+
+fn do_press i ulong to bool
+e = get el i
+if ax_do e axs_axpress
+ret true
+end
+if eq get el_k i K_FIELD
+ret ax_set e axs_axfocused num 1
+end
+if eq get el_k i K_OTHER
+if ax_set e axs_axselected num 1
+ret true
+end
+end
+ret click_el e
+end
+
+fn holds_t e ulong a ulong n ulong to bool
+l = ax_str e axs_axvalue TMP2 4000
+i = ulong 0
+while le add i n l bound 5000
+same = true
+for j ulong n
+if ne get mem add add TMP2 i j get mem add a j
+same = false
+break
+end
+end
+if same
+ret true
+end
+i = add i ulong 1
+end
+ret false
+end
+
+fn do_type i ulong a ulong n ulong to bool
+if eq i ulong 0
+if eq get practice 0 ulong 1
+ret false
+end
+type_keys a n
+ret true
+end
+e = get el i
+f = ax_set e axs_axfocused num 1
+role = ax_str e axs_axrole TMP 60
+if role_is role axs_axtextarea
+note Long documents keep what they hold: add at the cursor.
+if ax_set e axs_axselectedtext nsm a n
+if holds_t e a atmost n ulong 100
+ret true
+end
+end
+else
+if ax_set e axs_axvalue nsm a n
+if holds_t e a atmost n ulong 100
+ret true
+end
+end
+end
+if eq get practice 0 ulong 1
+ret false
+end
+if not ax_flag e axs_axfocused false
+if not click_el e
+ret false
+end
+end
+if not role_is role axs_axtextarea
+macPostKeyCode 0 1048576
+end
+type_keys a n
+ret true
+end
+
+fn do_key a ulong e ulong to bool
+if eq get practice 0 ulong 1
+ret false
+end
+ok = true
+if iseq mem a e axs_pageup
+macPostKeyCode 116 0
+else
+if iseq mem a e axs_pagedown
+macPostKeyCode 121 0
+else
+mcopy LN a sub e a
+ok = macHotkey mem sub e a
+end
+end
+hands_settle
+ret ok
+end
+
+fn do_scroll up bool to bool
+if eq get practice 0 ulong 1
+ret false
+end
+app = m0 ax_app get tpid 0 axs_autorelease
+w = ax_window app
+if eq w ulong 0
+ret false
+end
+if not ax_frame w
+ret false
+end
+macMouseMove center_x center_y
+nap 30
+d = ulong 0xfffffff8
+if up
+d = ulong 8
+end
+p64 32 0
+ev = cc4 get ff 15 ulong 0 ulong 1 ulong 1 d
+if eq ev ulong 0
+ret false
+end
+r = cc2 get cgT 27 ulong 0 ev
+r2 = cc1 get cgT 13 ev
+hands_settle
+ret true
+end
+
+note Apps the model may not open: they run commands or hold secrets.
+text banned "terminal|iterm|iterm2|warp|ghostty|kitty|alacritty|script editor|automator|shortcuts|keychain access|keychain|passwords|1password|bitwarden|disk utility|console|activity monitor|"
+
+fn is_banned a ulong e ulong to bool
+w = ulong 0
+while lt w len banned bound 1000
+z = bupto banned w len banned ulong 124
+if eq sub z w sub e a
+same = true
+for j ulong sub z w
+if ne lower ulong get mem add a j ulong get banned add w j
+same = false
+break
+end
+end
+if same
+ret true
+end
+end
+w = add z ulong 1
+end
+ret false
+end
+
+fn yes_open path ulong to bool
+ret ne and m1 workspace axs_openfile path ulong 255 ulong 0
+end
+
+fn do_open a ulong e0 ulong to bool
+e = e0
+if gt sub e a ulong 4
+if iseq mem sub e ulong 4 e axs_app
+e = sub e ulong 4
+end
+end
+n = sub e a
+if or or eq n ulong 0 gt n ulong 60 eq get practice 0 ulong 1
+ret false
+end
+i = a
+while lt i e bound 100
+c = ulong get mem i
+if or or eq c ulong 47 eq c ulong 58 eq c ulong 92
+ret false
+end
+i = add i ulong 1
+end
+if or eq get mem a uchar 45 eq get mem a uchar 46
+ret false
+end
+if is_banned a e
+ret false
+end
+path = m1 workspace axs_fullpathforapplication nsm a n
+if eq path ulong 0
+ret false
+end
+l = fetch m0 m0 path axs_lastpathcomponent axs_stringbydeletingpathex TMP 100
+if is_banned TMP add TMP l
+ret false
+end
+if not yes_open path
+ret false
+end
+for t ulong 40
+nap 150
+p = front_pid
+if and ne p ulong getpid ne p ulong 0
+l2 = fetch m0 m0 m0 app_of p axs_bundleurl axs_path axs_description TMP2 1000
+l3 = fetch path TMP 1000
+if eq l2 l3
+same = true
+for j ulong l2
+if ne get mem add TMP j get mem add TMP2 j
+same = false
+break
+end
+end
+if same
+put tpid 0 p
+nap 700
+ret true
+end
+end
+end
+end
+ret false
+end
+
+fn do_click a ulong e ulong twice bool to bool
+if eq get practice 0 ulong 1
+ret false
+end
+x = atmost bnum mem a e ulong 999
+b = skipsp mem skipdig mem a e e
+y = atmost bnum mem b e ulong 999
+macQueryDisplay
+px = long div mul x get dispW 0 ulong 1000
+py = long div mul y get dispH 0 ulong 1000
+n = ulong 1
+if twice
+n = ulong 2
+end
+macMouseClick px py false n
+hands_settle
+ret true
+end
+
+note Carry out the line mem[a..e).
+fn perform a ulong e ulong to bool
+sp = bupto mem a e ulong 32
+s = skipsp mem sp e
+i = bnum mem s e
+if iseq mem a sp axs_press
+if or eq i ulong 0 gt i get el_n 0
+ret false
+end
+ret do_press i
+end
+if iseq mem a sp axs_type
+bar = bupto mem s e ulong 124
+if or gt i get el_n 0 ge add bar ulong 2 e
+ret false
+end
+ret do_type i add bar ulong 2 sub e add bar ulong 2
+end
+if iseq mem a sp axs_key
+ret do_key s e
+end
+if iseq mem a sp axs_scroll
+ret do_scroll iseq mem s e axs_up
+end
+if iseq mem a sp axs_open
+ret do_open s e
+end
+if iseq mem a sp axs_click
+ret do_click s e false
+end
+if iseq mem a sp axs_double
+ret do_click s e true
+end
+ret iseq mem a sp axs_wait
+end
+
+note A screenshot small enough for the model, in pngBuf.
+fn shoot to ulong
+if or eq get practice 0 ulong 1 not can_see
+ret ulong 0
+end
+macQueryDisplay
+did = cc0 get cgT 0
+w = get dispW 0
+h = get dispH 0
+if or eq w ulong 0 eq h ulong 0
+ret ulong 0
+end
+for t ulong 5
+img = macCaptureScaledImg w h did
+if eq img ulong 0
+ret ulong 0
+end
+n = macEncodeImgToPngBuf img
+r = cc1 get cgT 12 img
+if and gt n ulong 0 le n ulong 400000
+ret n
+end
+w = div mul w ulong 3 ulong 4
+h = div mul h ulong 3 ulong 4
+end
+ret ulong 0
+end

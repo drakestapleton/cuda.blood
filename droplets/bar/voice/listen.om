@@ -1,0 +1,32 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+fn main to int
+  if ne argcnt 3
+    wr_lit 2 usage
+    ret 2
+  end
+  if not modelDir
+    ret 2
+  end
+  n = argread 2 g_wpath 0 sub len g_wpath 1
+  if le n 0
+    ret 2
+  end
+  put g_wpath ulong n 0
+  if not load_wav_file
+    ret 3
+  end
+  if not load_whisper_weights false
+    ret 5
+  end
+  if not load_vocab false
+    ret 5
+  end
+  init_dsp_tables
+  compute_log_mel
+  run_encoder
+  precompute_cross_kv
+  run_decoder
+  detokenize_and_print
+  ret 0
+end
