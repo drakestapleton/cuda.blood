@@ -7,3 +7,4 @@ models/
 seed/out/
 omega_blood
 .DS_Store
+/droplets/out/

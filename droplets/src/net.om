@@ -1,0 +1,148 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note Loopback HTTP client. Requests are built in obuf.
+
+text tn_content_type_applicati "Content-Type: application/json"
+text tn_connection_close "Connection: close"
+text tn_content_length "Content-Length: "
+text tn_http_1_1 " HTTP/1.1"
+text tn_host_127_0_0_1 "Host: 127.0.0.1:"
+
+global nsa uchar 16
+global hdr uchar 4096
+global hdr_n ulong 1
+global inb uchar 2600000
+global in_n ulong 1
+global in_b ulong 1
+
+fn sa_set port ulong to void
+for i ulong 16
+put nsa i uchar 0
+end
+put nsa 0 uchar 2
+put nsa 2 uchar shr port ulong 8
+put nsa 3 uchar and port ulong 255
+put nsa 4 uchar 127
+put nsa 7 uchar 1
+end
+
+fn dial port ulong to int
+fd = socknew int 2 int 524289 int 0
+if lt fd long 0
+ret int -1
+end
+sa_set port
+if ne connect int fd nsa ulong 0 ulong 16 long 0
+c = fclose int fd
+ret int -1
+end
+ret int fd
+end
+
+fn drop_fd fd int to void
+if ge fd int 0
+c = fclose fd
+end
+end
+
+note Keep obuf aside as the header, so obuf can take the body.
+fn hdr_keep to void
+n = get on 0
+if gt n ulong 4000
+n = ulong 4000
+end
+for i ulong n
+put hdr i get obuf i
+end
+put hdr_n 0 n
+o_reset
+end
+
+fn send_req fd int to bool
+body = get on 0
+if not sock_send_all fd hdr ulong 0 get hdr_n 0
+ret false
+end
+o_s tn_content_type_applicati
+o_nl
+o_s tn_connection_close
+o_nl
+o_s tn_content_length
+o_n body
+o_nl
+o_nl
+if not sock_send_all fd obuf body sub get on 0 body
+ret false
+end
+ret sock_send_all fd obuf ulong 0 body
+end
+
+fn req_start verb view uchar * to void
+o_reset
+o_s verb
+end
+
+fn req_host port ulong to void
+o_s tn_http_1_1
+o_nl
+o_s tn_host_127_0_0_1
+o_n port
+o_nl
+end
+
+note Read what is ready. 1 = more may come, 0 = finished, 2 = too big.
+fn in_more fd int to ulong
+n = get in_n 0
+if gt n ulong 2500000
+ret ulong 2
+end
+k = recv fd inb n ulong 65536 int 0
+if le k long 0
+ret ulong 0
+end
+put in_n 0 add n ulong k
+ret ulong 1
+end
+
+note Status code of the reply in inb; sets in_b to the body.
+fn in_status to ulong
+n = get in_n 0
+put in_b 0 n
+if lt n ulong 16
+ret ulong 0
+end
+i = ulong 0
+while lt add i ulong 3 n bound 2600000
+if eq get inb i uchar 13
+if and eq get inb add i ulong 2 uchar 13 eq get inb add i ulong 3 uchar 10
+put in_b 0 add i ulong 4
+ret bnum inb ulong 9 ulong 12
+end
+end
+i = add i ulong 1
+end
+ret ulong 0
+end
+
+fn call_sync port ulong ms ulong to ulong
+fd = dial port
+if lt fd int 0
+ret ulong 0
+end
+put in_n 0 ulong 0
+if not send_req fd
+drop_fd fd
+ret ulong 0
+end
+stop = add nowms ms
+while lt nowms stop bound 2600000
+if le waitio fd int 1 long 500000000 long 0
+continue
+end
+if ne in_more fd ulong 1
+break
+end
+end
+drop_fd fd
+ret in_status
+end

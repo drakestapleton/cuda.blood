@@ -1,0 +1,324 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note Screen capture and a compressed PNG writer (fixed Huffman deflate).
+
+const SW ulong 1024
+const SH ulong 640
+
+global frame uchar 2621440
+global scan uchar 2000000
+global png uchar 2400000
+global png_n ulong 1
+global bit_acc ulong 1
+global bit_n ulong 1
+global crc_t uint 256
+global htab uint 65536
+global img_w ulong 1
+global img_h ulong 1
+
+fn crc_init to void
+for i ulong 256
+c = uint i
+for b ulong 8
+if ne and c uint 1 uint 0
+c = xor shr c uint 1 uint 0xedb88320
+else
+c = shr c uint 1
+end
+end
+put crc_t i c
+end
+end
+
+note Read the whole screen into frame, 64 rows per request.
+fn grab slot ulong to bool
+fd = get s_x_fd slot
+if lt fd int 0
+ret false
+end
+y = ulong 0
+while lt y SH bound 16
+put tmp_xbuf 0 uchar 73
+put tmp_xbuf 1 uchar 2
+xbuf_u16_le ulong 2 ulong 5
+xbuf_u32_le ulong 4 ulong get s_x_root slot
+xbuf_u16_le ulong 8 ulong 0
+xbuf_u16_le ulong 10 y
+xbuf_u16_le ulong 12 SW
+xbuf_u16_le ulong 14 ulong 64
+xbuf_u32_le ulong 16 ulong 0xffffffff
+if not xbuf_send_all fd ulong 20
+ret false
+end
+if not x11_read_reply fd
+ret false
+end
+n = mul xbuf_get_u32_le ulong 4 ulong 4
+if ne n ulong 262144
+ret false
+end
+done = ulong 0
+while lt done n bound 262144
+if le waitio fd int 1 long 4000000000 long 0
+ret false
+end
+k = recv fd frame add mul y ulong 4096 done sub n done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+y = add y ulong 64
+end
+ret true
+end
+
+note One averaged channel of a step x step block.
+fn chan x ulong y ulong step ulong ch ulong to ulong
+sum = ulong 0
+for j ulong step
+o = add mul add mul y step j ulong 4096 add mul mul x step ulong 4 ch
+for i ulong step
+sum = add sum ulong get frame add o mul i ulong 4
+end
+end
+ret div sum mul step step
+end
+
+fn filter_row y ulong step ulong to void
+w = get img_w 0
+base = mul y add mul w ulong 3 ulong 1
+put scan base uchar 1
+pr = ulong 0
+pg = ulong 0
+pb = ulong 0
+for x ulong w
+r = chan x y step ulong 2
+g = chan x y step ulong 1
+b = chan x y step ulong 0
+o = add base add ulong 1 mul x ulong 3
+put scan o uchar and sub r pr ulong 255
+put scan add o ulong 1 uchar and sub g pg ulong 255
+put scan add o ulong 2 uchar and sub b pb ulong 255
+pr = r
+pg = g
+pb = b
+end
+end
+
+fn pb8 v ulong to void
+p = get png_n 0
+put png p uchar and v ulong 255
+put png_n 0 add p ulong 1
+end
+
+fn pb32 v ulong to void
+pb8 shr v ulong 24
+pb8 shr v ulong 16
+pb8 shr v ulong 8
+pb8 v
+end
+
+fn bits v ulong n ulong to void
+a = or get bit_acc 0 shl v get bit_n 0
+c = add get bit_n 0 n
+while ge c ulong 8 bound 8
+pb8 a
+a = shr a ulong 8
+c = sub c ulong 8
+end
+put bit_acc 0 a
+put bit_n 0 c
+end
+
+fn huff code ulong n ulong to void
+r = ulong 0
+for i ulong n
+r = or shl r ulong 1 and shr code i ulong 1
+end
+bits r n
+end
+
+fn dsym v ulong to void
+if lt v ulong 144
+huff add v ulong 0x30 ulong 8
+ret
+end
+if lt v ulong 256
+huff add sub v ulong 144 ulong 0x190 ulong 9
+ret
+end
+if lt v ulong 280
+huff sub v ulong 256 ulong 7
+ret
+end
+huff add sub v ulong 280 ulong 0xc0 ulong 8
+end
+
+fn put_len l ulong to void
+if eq l ulong 258
+dsym ulong 285
+ret
+end
+v = sub l ulong 3
+if lt v ulong 8
+dsym add v ulong 257
+ret
+end
+ex = ulong 1
+while ge shr v ex ulong 8 bound 8
+ex = add ex ulong 1
+end
+dsym add ulong 257 add mul ex ulong 4 shr v ex
+bits and v sub shl ulong 1 ex ulong 1 ex
+end
+
+fn put_dist d ulong to void
+v = sub d ulong 1
+if lt v ulong 4
+huff v ulong 5
+ret
+end
+ex = ulong 1
+while ge shr v ex ulong 4 bound 16
+ex = add ex ulong 1
+end
+huff add mul ex ulong 2 shr v ex ulong 5
+bits and v sub shl ulong 1 ex ulong 1 ex
+end
+
+fn match_len a ulong d ulong n ulong to ulong
+if or eq d ulong 0 gt d a
+ret ulong 0
+end
+lim = sub n a
+if gt lim ulong 258
+lim = ulong 258
+end
+l = ulong 0
+b = sub a d
+while lt l lim bound 259
+if ne get scan add a l get scan add b l
+break
+end
+l = add l ulong 1
+end
+ret l
+end
+
+fn deflate n ulong stride ulong to void
+for i ulong 65536
+put htab i uint 0
+end
+put bit_acc 0 ulong 0
+put bit_n 0 ulong 0
+bits ulong 3 ulong 3
+a = ulong 0
+while lt a n bound 2000001
+best = ulong 0
+dist = ulong 0
+if lt add a ulong 3 n
+key = or or ulong get scan a shl ulong get scan add a ulong 1 ulong 8 shl ulong get scan add a ulong 2 ulong 16
+h = and shr mul key ulong 2654435761 ulong 12 ulong 65535
+prev = ulong get htab h
+put htab h uint add a ulong 1
+best = match_len a ulong 3 n
+dist = ulong 3
+if lt best ulong 258
+l2 = match_len a stride n
+if gt l2 best
+best = l2
+dist = stride
+end
+end
+if and gt prev ulong 0 lt best ulong 258
+d3 = sub add a ulong 1 prev
+if le d3 ulong 32768
+l3 = match_len a d3 n
+if gt l3 best
+best = l3
+dist = d3
+end
+end
+end
+end
+if ge best ulong 4
+put_len best
+put_dist dist
+a = add a best
+else
+dsym ulong get scan a
+a = add a ulong 1
+end
+end
+dsym ulong 256
+if gt get bit_n 0 ulong 0
+bits ulong 0 sub ulong 8 get bit_n 0
+end
+end
+
+fn chunk_end start ulong to void
+stop = get png_n 0
+put png_n 0 start
+pb32 sub sub stop start ulong 8
+put png_n 0 stop
+c = uint 0xffffffff
+i = add start ulong 4
+while lt i stop bound 2400001
+c = xor shr c uint 8 get crc_t ulong and xor c uint get png i uint 255
+i = add i ulong 1
+end
+pb32 ulong xor c uint 0xffffffff
+end
+
+fn ck_open tag view uchar * to ulong
+s = get png_n 0
+pb32 ulong 0
+for i ulong 4
+pb8 ulong get tag i
+end
+ret s
+end
+
+fn adler n ulong to ulong
+s1 = ulong 1
+s2 = ulong 0
+for i ulong n bound 2000001
+s1 = rem add s1 ulong get scan i ulong 65521
+s2 = rem add s2 s1 ulong 65521
+end
+ret or shl s2 ulong 16 s1
+end
+
+note Encode frame into png as PNG, shrunk by step.
+fn encode step ulong to void
+w = div SW step
+h = div SH step
+put img_w 0 w
+put img_h 0 h
+for y ulong h
+filter_row y step
+end
+stride = add mul w ulong 3 ulong 1
+n = mul stride h
+put png_n 0 ulong 0
+pb32 ulong 0x89504e47
+pb32 ulong 0x0d0a1a0a
+c = ck_open t_ihdr
+pb32 w
+pb32 h
+pb8 ulong 8
+pb8 ulong 2
+pb8 ulong 0
+pb8 ulong 0
+pb8 ulong 0
+chunk_end c
+c = ck_open t_idat
+pb8 ulong 0x78
+pb8 ulong 0x01
+deflate n stride
+pb32 adler n
+chunk_end c
+c = ck_open t_iend
+chunk_end c
+end

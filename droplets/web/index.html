@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2027 Drake Stapleton <drake@aienos.com> -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Droplets</title>
+<link rel="icon" href="art/d-cuda.webp">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Droplets</h1>
+  <p class="tag">Say it once. Every screen listens.</p>
+  <div class="grow"></div>
+  <span id="model" class="pill">Connecting</span>
+  <button id="keysbtn" class="ghost" type="button">Your keys</button>
+  <button id="stopall" class="stop" type="button">Stop all</button>
+</header>
+
+<main id="app" hidden>
+  <nav id="crew" aria-label="Your screens"></nav>
+
+  <section id="stage">
+    <div class="screenwrap">
+      <div id="screen" tabindex="0" role="application" aria-label="The selected screen. Click or type here to take over.">
+        <img id="view" alt="Live view of the selected screen" draggable="false">
+        <div id="pointer"><span class="toy"></span></div>
+        <div id="scan"></div>
+      </div>
+    </div>
+    <div id="ask" hidden role="alert">
+      <div><b id="askwho"></b><p id="askwhat"></p></div>
+      <button id="yes" type="button" class="go">Yes, go ahead</button>
+      <button id="no" type="button" class="ghost">No, stop</button>
+    </div>
+    <form id="form">
+      <span id="who"></span>
+      <input id="goal" autocomplete="off" maxlength="600" aria-label="What should be done?" placeholder="What should I do?">
+      <button class="go" type="submit">Do it</button>
+    </form>
+    <div id="ideas"></div>
+  </section>
+
+  <aside>
+    <div class="hero"><span class="toy" id="big"></span><div><h2 id="name"></h2><p id="state"></p></div></div>
+    <p id="msg" aria-live="polite"></p>
+    <div class="row">
+      <button id="hold" type="button">Take over</button>
+      <button id="resume" type="button">Carry on</button>
+      <button id="stop" type="button">Stop</button>
+    </div>
+    <label class="check"><input type="checkbox" id="care"> Ask me before every step</label>
+    <h3>Open an app</h3>
+    <div id="apps" class="row"></div>
+    <h3>What happened</h3>
+    <ol id="log"></ol>
+  </aside>
+</main>
+
+<section id="locked" hidden>
+  <img src="art/d-cuda.webp" alt="" width="160">
+  <h2>This window needs its key</h2>
+  <p>Open the full address that Droplets printed when it started. The key is the part after the # sign, and it changes every time Droplets starts.</p>
+</section>
+
+<dialog id="keys">
+  <h2>Here are the keys</h2>
+  <ul>
+    <li>Each droplet sees and clicks only the screen it was given. It has no way to click on your real desktop.</li>
+    <li>Click or type on a screen and the droplet lets go at once.</li>
+    <li>A droplet opens only the apps on its list. Those apps run as you, so list only apps you trust it with.</li>
+    <li>Before steps that sound like sending, buying or deleting, it asks you. That check reads words and can miss things. Turn on "Ask me before every step" when it matters.</li>
+    <li>Pictures of these screens go only to the model at <code id="mport"></code> on this machine.</li>
+  </ul>
+  <h3>Let another app give orders</h3>
+  <p>Any chat app that accepts an OpenAI-style address can drive your droplets. Through this address it can start a task, and a step that needs a yes waits here. Anyone holding the key itself has full control.</p>
+  <dl>
+    <dt>Address</dt><dd><code id="apiurl"></code></dd>
+    <dt>Model</dt><dd><code>droplets</code></dd>
+    <dt>Key</dt><dd><button id="copykey" type="button">Copy key</button></dd>
+  </dl>
+  <details>
+    <summary>For agents and scripts</summary>
+    <p>Send the key in an <code>X-Key</code> header. <code>GET /api/state</code> shows everything. <code>POST /api/goal?d=0</code> with plain text starts a task. <code>/api/hold</code>, <code>/api/resume</code>, <code>/api/stop</code>, <code>/api/allow</code> and <code>/api/hand</code> do what the buttons do. <code>GET /api/frame?d=0</code> returns the screen as a PNG.</p>
+  </details>
+  <form method="dialog"><button class="go">Close</button></form>
+</dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>

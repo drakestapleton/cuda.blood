@@ -1,0 +1,165 @@
+note omega-seats src/state.om: global state tables, constants, and static texts
+note All globals are declared before any fn so every module accesses them directly.
+
+const MAX_SEATS ulong 32
+const SEAT_NAME_STRIDE ulong 64
+const SEAT_TOK_STRIDE ulong 32
+const SEAT_PATH_STRIDE ulong 128
+const SEAT_TITLE_STRIDE ulong 128
+const SEAT_XAUTH_STRIDE ulong 128
+const SEAT_COOKIE_STRIDE ulong 16
+const MAX_RT_DIR_LEN ulong 90
+const MAX_WL_CLIENTS ulong 32
+const MAX_WL_OBJS ulong 64
+const WL_OBJ_STRIDE ulong 64
+const MAX_WL_POOLS ulong 64
+const MAX_WL_BUFS ulong 64
+const MAX_WL_POOL_BYTES ulong 67108864
+const MAX_HTTP_CONNS ulong 16
+const HTTP_CONN_STRIDE ulong 8192
+const MAX_SEAT_PROCS ulong 64
+const MIN_SAFE_XDISP ulong 90
+const BACKEND_WAYLAND ulong 1
+const BACKEND_X11 ulong 2
+const SEAT_FREE ulong 0
+const SEAT_ACTIVE ulong 1
+
+note Seat table (indexed 0 .. MAX_SEATS-1)
+global s_state ulong 32
+global s_backend ulong 32
+global s_gen ulong 32
+global s_width ulong 32
+global s_height ulong 32
+global s_ptr_x ulong 32
+global s_ptr_y ulong 32
+global s_ptr_btn ulong 32
+global s_key_mods ulong 32
+global s_key_last ulong 32
+global s_frames ulong 32
+global s_events ulong 32
+global s_created_ns ulong 32
+global s_name_len ulong 32
+global s_names uchar 2048
+global s_tokens uchar 1024
+global s_title_len ulong 32
+global s_titles uchar 4096
+
+note Wayland per-seat listener & framebuffer state
+global s_wl_lfd int 32
+global s_wl_sock_len ulong 32
+global s_wl_sock_path uchar 4096
+global s_fb_fd int 32
+global s_fb_path_len ulong 32
+global s_fb_paths uchar 4096
+global s_wl_serial ulong 32
+global s_wl_clients_cnt ulong 32
+
+note X11 per-seat state (Xvfb display number, PID, socket fd, XTEST opcode, root window)
+global s_x_disp ulong 32
+global s_x_pid int 32
+global s_x_fd int 32
+global s_x_root uint 32
+global s_x_xtest_op ulong 32
+global s_x_min_kc ulong 32
+global s_x_max_kc ulong 32
+global s_x_kspk ulong 32
+global s_x_auth_len ulong 32
+global s_x_auth_paths uchar 4096
+global s_x_cookies uchar 512
+note Per-seat ASCII -> (keycode, shift) lookup table: 32 seats * 256 bytes = 8192
+global s_x_kmap_kc uchar 8192
+global s_x_kmap_sh uchar 8192
+global s_x_shift_kc ulong 32
+
+note Non-blocking HTTP/1.1 connection pool (eliminates single-client slowloris blocking)
+global hc_active ulong 16
+global hc_fd int 16
+global hc_len ulong 16
+global hc_start_ns ulong 16
+global hc_buf uchar 131072
+
+note Child process tracking table (host apps launched inside seats)
+global proc_active ulong 64
+global proc_seat ulong 64
+global proc_pid int 64
+
+note Daemon runtime configuration & metrics
+global g_port ulong 1
+global g_ctrl_fd int 1
+global g_next_gen ulong 1
+global g_next_xdisp ulong 1
+global g_auth_denials ulong 1
+global g_guard_blocks ulong 1
+global g_rt_dir_len ulong 1
+global g_rt_dir uchar 256
+global g_home_len ulong 1
+global g_home_env uchar 256
+global g_poll_buf uchar 1024
+global g_poll_kind ulong 128
+global g_poll_slot ulong 128
+global g_poll_cnt ulong 1
+
+note Shared scratch buffers (single-threaded event loop -> zero aliasing)
+global req_buf uchar 65536
+global req_len ulong 1
+global resp_buf uchar 262144
+global resp_len ulong 1
+global mcp_text_buf uchar 131072
+global mcp_text_len ulong 1
+global tmp_path uchar 256
+global tmp_path_len ulong 1
+global tmp_sa uchar 112
+global tmp_cred uchar 16
+global tmp_msg uchar 8192
+global tmp_msg_len ulong 1
+global tmp_xbuf uchar 65536
+global tmp_row uchar 32768
+global tmp_png_chunk uchar 65536
+global tmp_png_hdr uchar 32
+global tmp_fb_scan uchar 32768
+global tmp_exec_argv uchar 4096
+global tmp_exec_argv_len ulong 1
+global tmp_exec_envp uchar 4096
+global tmp_exec_envp_len ulong 1
+global tmp_wst uchar 4
+global tmp_pfd uchar 8
+global tmp_cmd uchar 2048
+global tmp_cmd_len ulong 1
+global tmp_val uchar 1024
+global tmp_val_len ulong 1
+
+note PNG streaming encoder state
+global png_s1 ulong 1
+global png_s2 ulong 1
+global png_crc_tbl uint 256
+global png_crc_ready ulong 1
+
+note Common static texts
+text t_hex_chars "0123456789abcdef"
+text t_nl "\n"
+text t_slash "/"
+text t_colon ":"
+text t_def_rt "/tmp/omega-seats"
+text t_agent_pfx "agent-"
+text t_fb_sfx ".fb"
+text t_xauth_pfx "xauth-"
+text t_xunix_pfx "/tmp/.X11-unix/X"
+text t_xlock_pfx "/tmp/.X"
+text t_xlock_sfx "-lock"
+text t_mit_cookie "MIT-MAGIC-COOKIE-1"
+text t_xtest_name "XTEST"
+text t_xvfb_bin "/usr/bin/Xvfb"
+text t_sh_bin "/bin/sh"
+text t_sh_c "-c"
+text t_env_path "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+text t_env_home_pfx "HOME="
+text t_env_disp_pfx "DISPLAY=:"
+text t_env_xauth_pfx "XAUTHORITY="
+text t_env_wdisp_pfx "WAYLAND_DISPLAY="
+text t_env_xrt_pfx "XDG_RUNTIME_DIR="
+text t_env_seat_pfx "OMEGA_SEAT_ID="
+text t_wayland_0 "wayland-0"
+text t_wayland_1 "wayland-1"
+text t_ihdr "IHDR"
+text t_idat "IDAT"
+text t_iend "IEND"

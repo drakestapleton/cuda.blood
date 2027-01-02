@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2027 Drake Stapleton <drake@aienos.com> -->
+<html lang="en"><head><meta charset="utf-8"><title>Notepad</title>
+<style>
+body{margin:0;height:100vh;display:flex;flex-direction:column;font:28px/1.4 system-ui,sans-serif;background:#f4efe6;color:#1d1a17}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 28px;font-weight:700}
+button{font:inherit;font-size:22px;padding:8px 20px;border:0;border-radius:10px;color:#fff;background:#1f5fbf}
+textarea{flex:1;margin:0 28px 28px;padding:18px;font:inherit;border:3px solid #1d1a17;border-radius:12px;resize:none;background:#fff}
+</style></head><body>
+<header>Notepad <button id="clear">Clear page</button></header>
+<textarea id="page" autofocus placeholder="Start writing" aria-label="Page"></textarea>
+<script src="notepad.js"></script>
+</body></html>

@@ -1,0 +1,370 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note droplets: say what you want, and a droplet does it on its own screen.
+
+text tm_droplets_cannot_read_t "droplets: cannot read that file\n"
+text tm_droplets_could_not_sta "droplets: could not start a screen. Is Xvfb installed?\n"
+text tm_green_red_blue_silver "green  red    blue   silver teal   gold   violet pink   "
+text tm_droplets_eight_droplet "droplets: eight droplets at most\n"
+text tm_get_api_state "GET /api/state"
+text tm_droplets_the_other_mac "droplets: the other machine did not answer, or refused the key\n"
+text tm_apps "\"apps\""
+text tm_peer "--peer"
+text tm_port "--port"
+text tm_model_port "--model-port"
+text tm_model "--model"
+text tm_screens "--screens"
+text tm_droplets_screens_takes "droplets: --screens takes 1 to 8\n"
+text tm_apps2 "--apps"
+text tm_web "--web"
+text tm_run "--run"
+text tm_droplets_no_random_byt "droplets: no random bytes\n"
+text tm_key "/key"
+text tm_droplets_cannot_write "droplets: cannot write the key file\n"
+text tm_droplets_that_port_is "droplets: that port is in use\n"
+text tm_qwen4_35b_a3b_nvfp4 "qwen4-35b-a3b-nvfp4"
+text tm_web2 "web"
+text tm_tmp_droplets "/tmp/droplets-"
+text tm_droplets_app_names_can "droplets: app names cannot hold quotes or backslashes\n"
+text tm_droplets_run_path_is_l "droplets: --run path is longer than 90 bytes\n"
+text tm_droplets_cannot_make_a "droplets: cannot make a private folder in /tmp\n"
+text tm_127_0_0_1 "127.0.0.1:"
+text tm_localhost "localhost:"
+text tm_droplets_is_ready_http "Droplets is ready: http://"
+text tm_sym "/#"
+text tm_sym2 "\n"
+
+const ARG ulong 30000
+const ARG2 ulong 31000
+const RT ulong 29000
+global rt_n ulong 1
+global arg_n ulong 1
+global want ulong 1
+global own_rt ulong 1
+
+text usage "droplets [options]\n  --port N          where the page is served (18700)\n  --model-port N    the model's port on this machine (18091)\n  --model NAME      the model's name\n  --screens N       local screens to open (2)\n  --apps FILE       apps a droplet may open, one name=command per line\n  --peer NAME:PORT:KEY   add screen 0 of another droplets reached through a local tunnel\n  --web DIR         the folder with the page (web)\n  --run DIR         a private folder for keys and locks\n"
+
+fn say t view uchar * to void
+r = write int 1 t ulong 0 len t
+end
+
+fn shut_all to void
+for d ulong get d_n 0
+if eq get d_port d ulong 0
+proc_kill_seat d
+x11_seat_close d
+end
+end
+put d_n 0 ulong 0
+end
+
+fn die t view uchar * to void
+r = write int 2 t ulong 0 len t
+shut_all
+exit 1
+end
+
+fn arg_get i ulong dst ulong to ulong
+if ge i ulong argcnt
+die usage
+end
+k = argread i mem dst ulong 1000
+if lt k long 0
+die usage
+end
+ret ulong k
+end
+
+fn arg_is t view uchar * to bool
+ret iseq mem ARG add ARG get arg_n 0 t
+end
+
+fn arg_port i ulong to ulong
+n = arg_get i ARG2
+v = bnum mem ARG2 add ARG2 n
+if or eq v ulong 0 gt v ulong 65535
+die usage
+end
+ret v
+end
+
+fn file_in a ulong n ulong dst ulong lim ulong to ulong
+f = fopen mem a n int 524288 int 0
+if lt f long 0
+die tm_droplets_cannot_read_t
+end
+got = ulong 0
+while lt got lim bound 100000
+k = read int f mem add dst got sub lim got
+if le k long 0
+break
+end
+got = add got ulong k
+end
+drop_fd int f
+ret got
+end
+
+fn set_name d ulong a ulong n0 ulong to void
+n = atmost n0 ulong 40
+for i ulong n
+c = ulong get mem add a i
+if not is_safe_name_char uchar c
+c = ulong 45
+end
+put mem add f_name d i uchar c
+end
+put d_name d n
+end
+
+fn add_local to void
+d = get d_n 0
+put s_backend d BACKEND_X11
+put s_width d SW
+put s_height d SH
+if not x11_seat_spawn d SW SH
+die tm_droplets_could_not_sta
+end
+put s_state d SEAT_ACTIVE
+bcopy SCR tm_green_red_blue_silver ulong 0 ulong 56
+o = add SCR mul d ulong 7
+set_name d o sub bupto mem o add o ulong 7 ulong 32 o
+put d_n 0 add d ulong 1
+if gt get app_c 0 ulong 0
+r = app_open d ulong 0
+end
+end
+
+fn clean_apps d ulong to void
+for i ulong get d_papps d
+c = ulong get mem add f_papps d i
+if not or is_safe_name_char uchar c or eq c ulong 44 eq c ulong 32
+put mem add f_papps d i uchar 45
+end
+end
+end
+
+fn add_peer n ulong to void
+d = get d_n 0
+if ge d MAXD
+die tm_droplets_eight_droplet
+end
+e = add ARG2 n
+c1 = bupto mem ARG2 e ulong 58
+c2 = bupto mem add c1 ulong 1 e ulong 58
+port = bnum mem add c1 ulong 1 e
+if or or ge c2 e eq c1 ARG2 or eq port ulong 0 gt port ulong 65535
+die usage
+end
+if ne sub e add c2 ulong 1 ulong 32
+die usage
+end
+set_name d ARG2 sub c1 ARG2
+mcopy f_key d add c2 ulong 1 ulong 32
+put d_port d port
+peer_start d tm_get_api_state
+if ne call_sync port ulong 5000 ulong 200
+die tm_droplets_the_other_mac
+end
+q = jval inb bfind inb get in_b 0 get in_n 0 tm_apps ulong 6 get in_n 0
+if ne q NONE
+put d_papps d jstr inb q get in_n 0 f_papps d ulong 1500
+end
+clean_apps d
+put d_n 0 add d ulong 1
+end
+
+fn set_t dst ulong t view uchar * to ulong
+bcopy dst t ulong 0 len t
+ret len t
+end
+
+fn one_arg v ulong second bool to void
+if arg_is tm_peer
+n = arg_get v ARG2
+if second
+add_peer n
+end
+ret
+end
+if second
+ret
+end
+if arg_is tm_port
+put my_port 0 arg_port v
+ret
+end
+if arg_is tm_model_port
+put m_port 0 arg_port v
+ret
+end
+if arg_is tm_model
+put m_name 0 atmost arg_get v ARG2 ulong 200
+mcopy MNAME ARG2 get m_name 0
+ret
+end
+if arg_is tm_screens
+n = arg_get v ARG2
+w = bnum mem ARG2 add ARG2 n
+if or eq w ulong 0 gt w MAXD
+die tm_droplets_screens_takes
+end
+put want 0 w
+ret
+end
+if arg_is tm_apps2
+n = arg_get v ARG2
+put apps_n 0 file_in ARG2 n APPS ulong 16000
+apps_parse
+ret
+end
+if arg_is tm_web
+put root_n 0 arg_get v ROOT
+ret
+end
+if arg_is tm_run
+put rt_n 0 arg_get v RT
+put own_rt 0 ulong 0
+ret
+end
+die usage
+end
+
+fn args_pass second bool to void
+i = ulong 1
+while lt i ulong argcnt bound 100
+put arg_n 0 arg_get i ARG
+one_arg add i ulong 1 second
+i = add i ulong 2
+end
+end
+
+fn o_to dst ulong to ulong
+bcopy dst obuf ulong 0 get on 0
+ret get on 0
+end
+
+fn make_key to void
+r = new uchar 16 0
+if ne random r ulong 0 ulong 16 int 0 long 16
+die tm_droplets_no_random_byt
+end
+for i ulong 16
+b = ulong get r i
+put mem add KEY mul i ulong 2 get t_hex_chars shr b ulong 4
+put mem add KEY add mul i ulong 2 ulong 1 get t_hex_chars and b ulong 15
+end
+o_reset
+o_sl mem RT get rt_n 0
+o_s tm_key
+n = o_to SCR
+u = unlink mem SCR n
+f = fopen mem SCR n int 524481 int 384
+if lt f long 0
+die tm_droplets_cannot_write
+end
+w = write int f mem KEY ulong 32
+drop_fd int f
+end
+
+fn open_port to int
+fd = socknew int 2 int 524289 int 0
+one = new uchar 4 0
+put one 0 uchar 1
+r = sockopt int fd int 1 int 2 one ulong 0 ulong 4
+sa_set get my_port 0
+if ne bind int fd nsa ulong 0 ulong 16 long 0
+die tm_droplets_that_port_is
+end
+l = listen int fd int 32
+ret int fd
+end
+
+fn setup to void
+seats_init
+crc_init
+for c ulong 16
+put c_fd c int -1
+end
+put m_fd 0 int -1
+put m_port 0 ulong 18091
+put m_up 0 ulong 2
+put my_port 0 ulong 18700
+put want 0 ulong 2
+put m_name 0 set_t MNAME tm_qwen4_35b_a3b_nvfp4
+put root_n 0 set_t ROOT tm_web2
+put own_rt 0 ulong 1
+o_reset
+o_s tm_tmp_droplets
+o_n ulong getpid
+put rt_n 0 o_to RT
+end
+
+fn main to int
+setup
+args_pass false
+for i ulong get apps_n 0
+c = get mem add APPS i
+if or eq c uchar 34 eq c uchar 92
+for j ulong get app_c 0
+if and ge add APPS i get app_a j lt add APPS i get app_m j
+die tm_droplets_app_names_can
+end
+end
+end
+end
+lfd = open_port
+loc = new uchar 128 0
+if gt get rt_n 0 ulong 90
+die tm_droplets_run_path_is_l
+end
+for i ulong get rt_n 0
+put loc i get mem add RT i
+end
+if eq get own_rt 0 ulong 1
+if ne makedir loc ulong 0 get rt_n 0 int 448 long 0
+die tm_droplets_cannot_make_a
+end
+end
+if not seats_set_rtdir loc get rt_n 0
+die usage
+end
+make_key
+o_reset
+o_s tm_127_0_0_1
+o_n get my_port 0
+put host_n 0 o_to HOSTA
+o_reset
+o_s tm_localhost
+o_n get my_port 0
+h = o_to HOSTB
+sig = sigfd ulong 16387 int 0
+for i ulong get want 0
+add_local
+end
+args_pass true
+o_reset
+o_s tm_droplets_is_ready_http
+o_sl mem HOSTA get host_n 0
+o_s tm_sym
+o_sl mem KEY ulong 32
+o_s tm_sym2
+w = write int 1 obuf ulong 0 get on 0
+o_reset
+while le waitio int sig int 1 long 0 long 0 bound 9223372036854775807
+proc_reap_all
+if gt waitio lfd int 1 long 20000000 long 0
+c_accept lfd
+end
+for c ulong 16
+c_tick c
+end
+pilot_tick
+end
+shut_all
+o_reset
+o_sl mem RT get rt_n 0
+o_s tm_key
+u = unlink obuf ulong 0 get on 0
+ret 0
+end
