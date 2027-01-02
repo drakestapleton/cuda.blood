@@ -53,6 +53,7 @@ pub fn Workspace.bytes(ws: Workspace) -> u64 {
 
 /// Free every buffer. Each free is attempted; the first failure is reported.
 pub fn Workspace.release(mut ws: Workspace, d: std.gpu.Device) fails { std.gpu.Error } {
+    check_device(d, ws)?
     let first: Option<std.gpu.Error> = .None
     drain<f64>(d, mut ws.partials, mut first)
     drain<f64>(d, mut ws.sums, mut first)
@@ -82,15 +83,20 @@ priv fn refuse(reason: str) fails { std.gpu.Error } {
     fail std.gpu.Error.InvalidArg { reason: reason.clone() }
 }
 
+priv fn check_device(d: std.gpu.Device, ws: Workspace) fails { std.gpu.Error } {
+    let held = ws.partials.len() + ws.sums.len() + ws.places.len() + ws.outside.len()
+    if held != 0 && ws.device != d.ordinal() {
+        refuse("the Workspace holds buffers of another device")?
+    }
+}
+
 priv fn check_input(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>)
     fails { std.gpu.Error } {
     if x.len == 0 { refuse("input length is zero")? }
     if x.len > MAX_LEN { refuse("input is longer than bloodgpu.MAX_LEN")? }
     if x.ptr.addr == 0 { refuse("input has no device memory")? }
-    let held = ws.partials.len() + ws.sums.len() + ws.places.len() + ws.outside.len()
-    if held != 0 && ws.device != d.ordinal() {
-        refuse("the Workspace holds buffers of another device")?
-    }
+    if x.bytes != x.len * 8 { refuse("input byte count differs from length")? }
+    check_device(d, ws)?
     ws.device = d.ordinal()
 }
 

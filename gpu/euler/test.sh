@@ -8,6 +8,18 @@ mode=$1
 run=$2
 src=$(cd "$(dirname "$0")" && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
+different() {
+    rc=0
+    cmp -s "$@" || rc=$?
+    test "$rc" -eq 1
+}
+reject() {
+    expected=$1
+    shift
+    rc=0
+    "$oracle" "$@" || rc=$?
+    test "$rc" -eq "$expected"
+}
 : "${BLOOD:?}" "${OMC:?}" "${ARCH:?}" "${HOST_TARGET:?}"
 
 mkdir -p "$(dirname "$run")"
@@ -43,6 +55,7 @@ ptx_ok() {
 host_checks() {
     for ptx in "$run/euler.ptx" "$run/embedded.ptx"; do
         ptx_ok "$ptx" || fail "arithmetic contract in $ptx"
+        grep -Fq 'atom.relaxed.gpu.global.cas.b64' "$ptx" || fail "missing atomic failure tag"
         for k in primitives stage_first stage_second; do
             grep -Fq ".entry $k(" "$ptx" || fail "no entry $k in $ptx"
         done
@@ -76,6 +89,8 @@ host_checks() {
     grep -Eq 'code for sm_90a$' "$run/h100.sass" || fail "no sm_90a machine code"
 
     "$oracle" selfcheck || fail "exact Sod star state"
+    reject 64 ref 0 0 1 1 1 100 0 || fail "reference accepted an empty grid"
+    reject 64 ref 0 1 1 1 0 100 0 || fail "reference accepted zero DT"
 
     # Refusals happen before the device is opened, so no device is visible here.
     refuse() {
@@ -136,15 +151,16 @@ gpu() {
 }
 
 xid_start() {
-    journalctl -k -n 1 --show-cursor | sed -n 's/^-- cursor: //p' > "$run/xid.cursor"
+    journalctl -k -n 1 --show-cursor > "$run/start.log"
+    sed -n 's/^-- cursor: //p' "$run/start.log" > "$run/xid.cursor"
     test -s "$run/xid.cursor" || fail "cannot read the kernel log"
 }
 
 xid_end() {
     journalctl -k --after-cursor="$(cat "$run/xid.cursor")" > "$run/kernel.log"
-    n=$(grep -c 'Xid' "$run/kernel.log" || true)
+    n=$(grep -c 'Xid' "$run/kernel.log") || test "$?" -eq 1 || fail "cannot count Xid lines"
     echo "XID_DELTA=$n"
-    test "$n" -eq 0 || fail "new Xid lines in $run/kernel.log"
+    test "$n" -eq 0 || { grep Xid "$run/kernel.log" >&2; fail "new Xid lines in $run/kernel.log"; }
 }
 
 # Solver and reference on the same case must give the same file.
@@ -182,11 +198,13 @@ reference_checks() {
 uniform_checks() {
     out u0.bin uniform 17 9 5 0.01 0
     out u40.bin uniform 17 9 5 0.01 40
+    "$oracle" valid < "$run/u0.bin"
+    "$oracle" valid < "$run/u40.bin"
     cmp -i 40 "$run/u0.bin" "$run/u40.bin" || fail "uniform state changed"
     # Control: the same comparison on a state that moves.
     out s0.bin smooth 17 9 5 0.01 0
     out s40.bin smooth 17 9 5 0.01 40
-    ! cmp -s -i 40 "$run/s0.bin" "$run/s40.bin" || fail "comparison cannot see a change"
+    different -i 40 "$run/s0.bin" "$run/s40.bin" || fail "comparison cannot see a change"
     echo "PASS uniform moving state preserved bit for bit over 40 steps"
 }
 
@@ -208,8 +226,8 @@ symmetry_checks() {
     "$oracle" perm 102 < "$run/ba.bin" 3< "$run/bb.bin" || fail "non-cubic ball permutation"
     "$oracle" mirror < "$run/ba.bin" || fail "non-cubic ball mirror symmetry"
     # Controls: a wrong permutation and a state that is not symmetric.
-    ! "$oracle" perm 102 < "$run/px.bin" 3< "$run/pz.bin" 2> /dev/null || fail "accepted a wrong permutation"
-    ! "$oracle" mirror < "$run/px.bin" 2> /dev/null || fail "accepted Sod as mirror symmetric"
+    reject 6 perm 102 < "$run/px.bin" 3< "$run/pz.bin" || fail "wrong permutation control"
+    reject 6 mirror < "$run/px.bin" || fail "Sod mirror control"
     echo "PASS Sod x, y, z and pressure ball mirror and axis-permutation symmetry"
 }
 
@@ -218,7 +236,7 @@ failure_checks() {
     out v.bin uniform 4 4 4 0.01 0
     "$oracle" valid < "$run/v.bin" || fail "valid state refused"
     printf '\277' | dd of="$run/v.bin" bs=1 seek=47 conv=notrunc status=none
-    ! "$oracle" valid < "$run/v.bin" 2> /dev/null || fail "accepted a negative density"
+    reject 3 valid < "$run/v.bin" || fail "negative density control"
 
     # dt, dt as a fraction, steps, reference report, solver report.
     while read -r dt num den steps stage step cell; do
@@ -261,7 +279,7 @@ mutant() {
     mkdir "$m"
     cp "$src/package.blood" "$src/main.blood" "$m/"
     sed "$2" "$src/kernels.blood" > "$m/kernels.blood"
-    ! cmp -s "$src/kernels.blood" "$m/kernels.blood" || fail "mutant $1 changed nothing"
+    different "$src/kernels.blood" "$m/kernels.blood" || fail "mutant $1 changed nothing"
     build_solver "$m" "$m"
 }
 
@@ -271,7 +289,8 @@ differs() {
     rm -f "$run/gpu.bin" "$run/ref.bin"
     gpu "$run/mutant-$name/euler" "$2" "$4" "$5" "$6" "$7" "${10}" "$run/gpu.bin" || { cat "$run/gpu.err"; fail "mutant $name did not run"; }
     "$oracle" ref "$3" "$4" "$5" "$6" "$8" "$9" "${10}" > "$run/ref.bin" || fail "reference"
-    ! cmp -s "$run/gpu.bin" "$run/ref.bin" || fail "mutant $name matches the reference on $2"
+    "$oracle" valid < "$run/gpu.bin" || fail "invalid mutant output: $name"
+    different "$run/gpu.bin" "$run/ref.bin" || fail "mutant $name matches the reference on $2"
     echo "caught: mutant $name differs from the reference on $2 $4x$5x$6"
 }
 
@@ -292,14 +311,14 @@ mutant_checks() {
     differs swapped-momentum smooth 3 17 9 5 0.01 1 100 6
     differs first-order sod-x 0 64 1 1 0.003125 3125 1000000 64
     differs first-order smooth 3 17 9 5 0.01 1 100 6
-    sod_series "$run/mutant-first-order/euler" first > "$run/convergence-first-order.txt" || true
+    sod_series "$run/mutant-first-order/euler" first > "$run/convergence-first-order.txt" || fail "first-order series"
     echo "first-order variant, same series:"
     cat "$run/convergence-first-order.txt"
 
     # Without the second pass of the sum, mirroring is no longer exact.
     rm -f "$run/m.bin"
     gpu "$run/mutant-one-sided-sum/euler" ball 17 17 17 0.005 7 "$run/m.bin" || fail "mutant one-sided-sum did not run"
-    ! "$oracle" mirror < "$run/m.bin" 2> /dev/null || fail "mirror check missed the one-sided sum"
+    reject 6 mirror < "$run/m.bin" || fail "one-sided sum mirror control"
     echo "caught: mutant one-sided-sum breaks mirror symmetry of the pressure ball"
     echo "PASS all mutants caught"
 }
@@ -321,6 +340,9 @@ sanitize() {
             grep -F 'RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)' "$run/$mode-$1.log" || fail "$mode: $c"
         else
             grep -F 'ERROR SUMMARY: 0 errors' "$run/$mode-$1.log" || fail "$mode: $c"
+        fi
+        if test "$mode" = memcheck; then
+            grep -F 'LEAK SUMMARY: 0 bytes leaked' "$run/$mode-$1.log" || fail "leak check: $c"
         fi
         ! grep -Eq 'LEAK SUMMARY: [1-9]|Leaked [0-9]' "$run/$mode-$1.log" || fail "leak: $c"
     done

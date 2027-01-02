@@ -31,7 +31,7 @@ ws.release(d)?
 | `inclusive_scan`, `exclusive_scan` | `f64` prefix sums in your buffer |
 | `histogram` | `u64` counts in your buffer, `counts.len` bins; returns `Outside { below, above, nan }` |
 
-Each call returns after the GPU has finished. A `Workspace` keeps the temporary device buffers and allocates again only when a call needs more. `ws.allocations()` and `ws.bytes()` report what it holds. A failed operation releases those buffers before it returns the `std.gpu.Error`.
+Each call returns after the GPU has finished. A `Workspace` keeps the temporary device buffers and allocates again only when a call needs more. `ws.allocations()` counts allocations since creation and `ws.bytes()` reports current holdings. Invalid arguments leave the buffers intact. A failure during computation attempts to release them before returning the original `std.gpu.Error`. Release on the same device that owns the buffers.
 
 These are refused with `InvalidArg` before anything is launched: a zero length, a length over `MAX_LEN` (0xffffff00, because kernels index with `u32`), a null buffer, different lengths, a scan output that partly overlaps its input, zero bins, bounds that are not finite with `lo < hi`, a range wider than `f64`, counts over the input and a Workspace holding another device's buffers.
 
@@ -62,13 +62,13 @@ The two groupings differ. For 256 elements that are zero except `2^54, 1` at pos
 From the repository root, with the compiler that has the atomic add and with `OMC` set to a verified Omega compiler:
 
 ```sh
-M="make -C gpu BLOOD=$BLOOD OMC=$OMC"
-$M primitives-check        # host only: generated code and input refusals
-$M primitives-test         # GPU: results, refusals and the controls
-$M primitives-memcheck
-$M primitives-racecheck
-$M primitives-synccheck
-$M primitives-check ARCH=sm_90a   # code generation only
+export BLOOD OMC
+make -C gpu primitives-check        # host only: generated code and input refusals
+make -C gpu primitives-test         # GPU: results, refusals and the controls
+make -C gpu primitives-memcheck
+make -C gpu primitives-racecheck
+make -C gpu primitives-synccheck
+make -C gpu primitives-check ARCH=sm_90a   # code generation only
 ```
 
 The cases cover lengths 1, 2, 3, 255, 256, 257, 600, 1000, 65536, 65537 and 16777217 (four passes), repeated extrema in different blocks, signed zeros, NaN and infinities, cancellation, histogram edges and a histogram where almost every value lands in one bin. All files run in one process with one Workspace, sizes going up and down, and every case runs twice: the second run must return the same bytes without allocating. The sanitizers and controls leave out the 16,777,217 case.

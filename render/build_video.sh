@@ -5,67 +5,90 @@
 # and procedural 48 kHz stereo SFX track in 100% pure seeded Omega (.om) + ffmpeg.
 #
 # Usage:
-#   sh examples/macos/omega-vs-blood/render/build_video.sh \
+#   sh render/build_video.sh \
 #       [--metrics path/to/metrics.tsv] \
 #       [--demo path/to/demo_capture.txt] \
 #       [--out path/to/omega_vs_blood.mp4] \
-#       [--workers 12] \
+#       [--workers 10] \
 #       [--keyframes path/to/keyframes_dir] \
-#       [--work /tmp/omega-vs-blood-render]
-set -eu
+#       [--omc path/to/trusted/omc] [--work path/to/scratch-parent]
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+set -euo pipefail
+unset CDPATH
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$DIR/../../../.." && pwd)"
-PARENT="$(cd "$DIR/.." && pwd)"
-OMC="$ROOT/seed/out/omc"
+ROOT="$(cd "$DIR/.." && pwd)"
+INPUTS="$ROOT/receipts"
+OMC=""
 
 METRICS=""
 DEMO=""
-OUT_MP4="$PARENT/omega_vs_blood.mp4"
-WORK="/tmp/omega-vs-blood-render"
-WORKERS=12
+OUT_MP4="$ROOT/omega_vs_blood.mp4"
+WORK_BASE="${TMPDIR:-/tmp}"
+WORKERS=10
 KEYFRAMES=""
 
 while [ "$#" -gt 0 ]; do
+  case "${2:-}" in ""|--*) echo "Missing value for $1" >&2; exit 2 ;; esac
   case "$1" in
     --metrics) METRICS="$2"; shift 2 ;;
     --demo) DEMO="$2"; shift 2 ;;
     --out) OUT_MP4="$2"; shift 2 ;;
-    --work) WORK="$2"; shift 2 ;;
+    --work) WORK_BASE="$2"; shift 2 ;;
     --workers) WORKERS="$2"; shift 2 ;;
     --keyframes) KEYFRAMES="$2"; shift 2 ;;
     --omc) OMC="$2"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+case "$WORKERS" in
+  [1-9]|1[0-9]|20) ;;
+  *) echo "ERROR: --workers must be 1 to 20" >&2; exit 2 ;;
+esac
 
 if [ -z "$METRICS" ]; then
-  if [ -f "$PARENT/metrics.tsv" ]; then
-    METRICS="$PARENT/metrics.tsv"
+  if [ -f "$INPUTS/metrics.tsv" ]; then
+    METRICS="$INPUTS/metrics.tsv"
     echo "[build_video] Using live metrics: $METRICS"
   else
     METRICS="$DIR/placeholder_metrics.tsv"
-    echo "[build_video] NOTICE: $PARENT/metrics.tsv not found; using PLACEHOLDER metrics: $METRICS"
+    echo "[build_video] NOTICE: $INPUTS/metrics.tsv not found; using PLACEHOLDER metrics: $METRICS"
   fi
 fi
 
 if [ -z "$DEMO" ]; then
-  if [ -f "$PARENT/demo_capture.txt" ]; then
-    DEMO="$PARENT/demo_capture.txt"
+  if [ -f "$INPUTS/demo_capture.txt" ]; then
+    DEMO="$INPUTS/demo_capture.txt"
     echo "[build_video] Using live demo capture: $DEMO"
   else
     DEMO="$DIR/placeholder_demo_capture.txt"
-    echo "[build_video] NOTICE: $PARENT/demo_capture.txt not found; using PLACEHOLDER demo capture: $DEMO"
+    echo "[build_video] NOTICE: $INPUTS/demo_capture.txt not found; using PLACEHOLDER demo capture: $DEMO"
   fi
 fi
 
-[ -x "$OMC" ] || { echo "ERROR: omc not executable at $OMC" >&2; exit 2; }
 [ -f "$METRICS" ] || { echo "ERROR: metrics file not found: $METRICS" >&2; exit 2; }
 [ -f "$DEMO" ] || { echo "ERROR: demo capture file not found: $DEMO" >&2; exit 2; }
 command -v ffmpeg >/dev/null 2>&1 || { echo "ERROR: ffmpeg not found on PATH" >&2; exit 2; }
 command -v ffprobe >/dev/null 2>&1 || { echo "ERROR: ffprobe not found on PATH" >&2; exit 2; }
 
-mkdir -p "$WORK" "$(dirname "$OUT_MP4")"
+mkdir -p -- "$WORK_BASE" "$(dirname -- "$OUT_MP4")"
+WORK=$(mktemp -d -- "$WORK_BASE/render.XXXXXXXX")
+trap 'rm -rf -- "${WORK:?}"' EXIT
+if [ -z "$OMC" ]; then
+  # Read only the Linux digest from the repository's existing release pin.
+  pin=$(sed -n 's/^EXPECTED_SEED_OMC_LINUX_SHA="\([0-9a-f]\{64\}\)"$/\1/p' "$ROOT/repro.sh")
+  OMC="$WORK/omc"
+  cp -- "$ROOT/seed/out/omc" "$OMC"
+  actual=$(sha256sum < "$OMC")
+  [ "${actual%% *}" = "$pin" ] || { echo "ERROR: omc SHA-256 mismatch" >&2; exit 2; }
+fi
+case "$OMC" in */*) ;; *) OMC="./$OMC" ;; esac
+[ -f "$OMC" ] && [ -x "$OMC" ] || { echo "ERROR: omc not executable at $OMC" >&2; exit 2; }
+if [ "$DEMO" -ef "$DIR/placeholder_demo_capture.txt" ] && ! grep -q '^data_badge[[:space:]]' "$METRICS"; then
+  cat -- "$METRICS" > "$WORK/preview.tsv"
+  printf '\ndata_badge\tPREVIEW: SAMPLE CAPTURE\n' >> "$WORK/preview.tsv"
+  METRICS="$WORK/preview.tsv"
+fi
 
 t_start=$(date +%s%3N)
 
@@ -94,10 +117,10 @@ echo "      Compiled both binaries in $((t_compiled - t_start)) ms"
 echo "[3/4] Synthesizing 38.0s 48 kHz stereo WAV SFX track ..."
 "$WORK/synth_sfx" "$METRICS" > "$WORK/sfx.wav"
 t_sfx=$(date +%s%3N)
-echo "      WAV synthesized in $((t_sfx - t_compiled)) ms ($(ls -lh "$WORK/sfx.wav" | awk '{print $5}'))"
+echo "      WAV synthesized in $((t_sfx - t_compiled)) ms ($(wc -c < "$WORK/sfx.wav") bytes)"
 
-# 4. Render 2,280 frames (1920x1080 RGB24 @ 60fps) across 10 balanced parallel pipelines -> lossless concat + AAC mux
-echo "[4/4] Rendering 2,280 frames (1920x1080 @ 60fps, 10 parallel pipelines) -> $OUT_MP4 ..."
+# 4. Split at whole seconds so MP4 segment durations remain exact.
+echo "[4/4] Rendering 2,280 frames (1920x1080 @ 60fps, $WORKERS parallel pipelines) -> $OUT_MP4 ..."
 SEG_LIST="$WORK/segments.txt"
 : > "$SEG_LIST"
 render_seg() {
@@ -114,38 +137,37 @@ render_seg() {
         "$seg_mp4"
 }
 
-render_seg 0 0 300 & p0=$!
-render_seg 1 300 540 & p1=$!
-render_seg 2 540 780 & p2=$!
-render_seg 3 780 1020 & p3=$!
-render_seg 4 1020 1260 & p4=$!
-render_seg 5 1260 1500 & p5=$!
-render_seg 6 1500 1680 & p6=$!
-render_seg 7 1680 1860 & p7=$!
-render_seg 8 1860 2070 & p8=$!
-render_seg 9 2070 2280 & p9=$!
-
-wait "$p0" "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7" "$p8" "$p9"
-
-for i in 0 1 2 3 4 5 6 7 8 9; do
-  printf "file '%s/seg_%s.mp4'\n" "$WORK" "$i" >> "$SEG_LIST"
+pids=""
+i=0
+while [ "$i" -lt "$WORKERS" ]; do
+  printf 'file seg_%s.mp4\n' "$i" >> "$SEG_LIST"
+  render_seg "$i" "$((38*i/WORKERS*60))" "$((38*(i+1)/WORKERS*60))" &
+  pids="$pids $!"
+  i=$((i+1))
 done
+failed=0
+for pid in $pids; do
+  wait "$pid" || failed=1
+done
+[ "$failed" = 0 ] || { echo "ERROR: segment render failed" >&2; exit 1; }
 
 ffmpeg -y -loglevel error \
-  -f concat -safe 0 -i "$SEG_LIST" \
+  -f concat -i "$SEG_LIST" \
   -i "$WORK/sfx.wav" \
   -map 0:v:0 -map 1:a:0 \
   -c:v copy \
   -c:a aac -b:a 192k \
   -movflags +faststart \
-  -shortest \
-  "$OUT_MP4"
+  "$WORK/movie.mp4"
+
+frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$WORK/movie.mp4")
+[ "$frames" = 2280 ] || { echo "ERROR: expected 2280 frames, got $frames" >&2; exit 1; }
+mv -fT -- "$WORK/movie.mp4" "$OUT_MP4"
 
 t_end=$(date +%s%3N)
 render_ms=$((t_end - t_sfx))
 total_ms=$((t_end - t_start))
 
-echo "[DONE] Render+encode: ${render_ms} ms | Total pipeline: ${total_ms} ms"
 ls -lh "$OUT_MP4"
 ffprobe -v error -show_entries format=duration,size,bit_rate -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,sample_rate,channels -of compact "$OUT_MP4"
 
@@ -175,3 +197,4 @@ if [ -n "$KEYFRAMES" ]; then
   done
   ls -lh "$KEYFRAMES"/beat*.png
 fi
+echo "[DONE] Render+encode: ${render_ms} ms | Total pipeline: ${total_ms} ms"

@@ -150,6 +150,9 @@ priv fn report(cfg: Config, fields: [f64], when: str)
     let ny = cfg.ny.to_u64()
     for i in 0..n {
         let r = fields[i]
+        if r == 0.0 || !std.f64.is_finite(r) {
+            refuse("nonphysical state $when at cell x=${i % nx} y=${(i / nx) % ny} z=${i / (nx * ny)} index $i: density $r pressure undefined")?
+        }
         let mx = fields[n + i]
         let my = fields[2 * n + i]
         let mz = fields[3 * n + i]
@@ -190,6 +193,8 @@ priv fn solve(d: std.gpu.Device, cfg: Config) -> Vec<f64>
         d.upload<f64>(start.view_of())?
     }
     let u1 = d.alloc<f64>(count)?
+    // A skipped first stage must still leave defined input for primitives.
+    d.zero(u1)?
     let w = d.alloc<f64>(count)?
     let clear: Vec<u64> = Vec.filled(1, 0u64)
     let bad = d.upload<u64>(clear.view_of())?

@@ -4,13 +4,14 @@
 # Run COMMAND with its error output in LOG. On a shared GPU the driver can be
 # out of memory for a new context. That failure happens before anything runs, so
 # only that one is waited out. Every other result is passed on unchanged.
+[ "$#" -ge 2 ] || { echo "usage: gpu-run.sh LOG COMMAND..." >&2; exit 64; }
 log=$1
 shift
 waited=0
 while :; do
     "$@" 2> "$log"
     status=$?
-    if [ "$status" -eq 0 ] || ! grep -Fq 'cuDevicePrimaryCtxRetain failed with error 2' "$log"; then
+    if [ "$status" -eq 0 ] || ! grep -Eq 'cuDevicePrimaryCtxRetain failed with error 2([^0-9]|$)' "$log"; then
         exit "$status"
     fi
     waited=$((waited + 1))

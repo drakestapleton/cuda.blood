@@ -19,7 +19,7 @@ note WAV output chunk buffer (4096 stereo i16 frames = 16384 bytes)
 global wbuf uchar 16384
 global hdr uchar 44
 global pbuf uchar 512
-global mbuf uchar 16384
+global mbuf uchar 32769
 
 note Parsed metrics (in hundredths): 0=attn_omega, 1=attn_blood, 2=compile_omega, 3=compile_blood
 global mval ulong 8
@@ -43,8 +43,6 @@ global key_t ulong 64
 
 text tk_ao "attn_omega_ms"
 text tk_ab "attn_blood_ms"
-text tk_to "ttft_omega_ms"
-text tk_tb "ttft_blood_ms"
 text tk_co "compile_omega_ms"
 text tk_cb "compile_blood_ms"
 
@@ -267,19 +265,28 @@ fn init_tables to void
 end
 
 fn parse_dec_100 pos ulong n ulong to ulong
+  if or eq pos n gt sub n pos 126
+    exit 11
+  end
   val = ulong 0
   frac = ulong 0
   fdig = ulong 0
   seen_dot = false
   i = pos
-  while lt i n bound 64
+  while lt i n bound 126
     c = get mbuf i
     if eq c 46
+      if or seen_dot or eq i pos eq add i 1 n
+        exit 11
+      end
       seen_dot = true
     else
       if and ge c 48 le c 57
         d = ulong sub c 48
         if not seen_dot
+          if gt val 922337203685476
+            exit 11
+          end
           val = add mul val 10 d
         else
           if lt fdig 2
@@ -288,7 +295,7 @@ fn parse_dec_100 pos ulong n ulong to ulong
           end
         end
       else
-        break
+        exit 11
       end
     end
     i = add i 1
@@ -313,36 +320,45 @@ fn match_key pos ulong klen ulong k view uchar * to bool
   ret true
 end
 
-fn load_metrics to void
-  put mval 0 ulong 479
-  put mval 1 ulong 949
-  put mval 2 ulong 6800
-  put mval 3 ulong 270200
+fn read_sfx_metrics to void
   ac = argcnt
   if lt ac 2
+    put mval 0 ulong 295
+    put mval 1 ulong 840
+    put mval 2 ulong 7900
+    put mval 3 ulong 458200
     ret
+  end
+  if ne ac 2
+    exit 2
   end
   pn = argread 1 pbuf 0 512
   if le pn 0
-    ret
+    exit 11
   end
   fd = fopen pbuf 0 ulong pn O_RDONLY 0
   if lt fd 0
-    ret
+    exit 11
   end
   tot = ulong 0
-  while lt tot 16384 bound 256
-    k = read int fd mbuf tot sub 16384 tot
-    if le k 0
+  while lt tot len mbuf bound 32769
+    k = read int fd mbuf tot sub len mbuf tot
+    if lt k 0
+      exit 11
+    end
+    if eq k 0
       break
     end
     tot = add tot ulong k
   end
   cl = fclose int fd
+  if or ne cl 0 gt tot 32768
+    exit 11
+  end
   pos = ulong 0
-  while lt pos tot bound 16384
+  while lt pos tot bound 32768
     ls = pos
-    while lt pos tot bound 16384
+    while lt pos tot bound 32768
       if eq get mbuf pos 10
         break
       end
@@ -352,9 +368,15 @@ fn load_metrics to void
     if lt pos tot
       pos = add pos 1
     end
+    if eq ls le_p
+      continue
+    end
+    if eq get mbuf sub le_p 1 13
+      le_p = sub le_p 1
+    end
     if and lt ls le_p ne get mbuf ls 35
       tab = ls
-      while lt tab le_p bound 1024
+      while lt tab le_p bound 32768
         if eq get mbuf tab 9
           break
         end
@@ -363,23 +385,42 @@ fn load_metrics to void
       if lt tab le_p
         klen = sub tab ls
         vs = add tab 1
-        v = parse_dec_100 vs le_p
+        slot = ulong 4
         if match_key ls klen view tk_ao
-          put mval 0 v
+          slot = 0
         end
         if match_key ls klen view tk_ab
-          put mval 1 v
+          slot = 1
         end
-        if or match_key ls klen view tk_co match_key ls klen view tk_to
-          put mval 2 v
+        if match_key ls klen view tk_co
+          slot = 2
         end
-        if or match_key ls klen view tk_cb match_key ls klen view tk_tb
-          put mval 3 v
+        if match_key ls klen view tk_cb
+          slot = 3
+        end
+        if lt slot 4
+          if ne get mval slot 0
+            exit 11
+          end
+          v = parse_dec_100 vs le_p
+          if eq v 0
+            exit 11
+          end
+          put mval slot v
         end
       end
     end
   end
 
+end
+
+fn load_metrics to void
+  read_sfx_metrics
+  for j ulong 4
+    if eq get mval j 0
+      exit 11
+    end
+  end
   ao = get mval 0
   ab = get mval 1
   if and gt ao 0 gt ab 0

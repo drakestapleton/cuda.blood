@@ -76,9 +76,11 @@ global gl_adv ulong 768
 global st_cap ulong 16
 
 note TrueType font loader + outline rasterizer scratch (startup only)
-global ttf_buf uchar 1048576
+global ttf_buf uchar 1048577
 note ttf_tbl: 0=head, 1=maxp, 2=loca, 3=glyf, 4=cmap, 5=hhea, 6=hmtx, 7=upem, 8=loca_fmt, 9=num_hmtx, 10=cmap4, 11=len
 global ttf_tbl ulong 16
+note ttf_tbl 12=glyph count, 13=format 4 end, 14=current glyph end
+global ttf_size ulong 7
 global pt_x f64 2048
 global pt_y f64 2048
 global pt_on uchar 2048
@@ -95,7 +97,8 @@ global row_cov ulong 1024
 global tmp_bmp uchar 262144
 
 note Metrics input & parsed values
-global m_in uchar 32768
+note One extra byte distinguishes exact capacity from a truncated input.
+global m_in uchar 32769
 note m_num: 0=blood_kb_100, 1=omega_kb_100, 2=attn_blood_100, 3=attn_omega_100
 note        4=ttft_blood_100, 5=ttft_omega_100, 6=toks_blood_100, 7=toks_omega_100
 note        8=demo_toks_100, 9=demo_ms_100
@@ -109,7 +112,9 @@ global m_str uchar 2048
 global m_slen ulong 16
 
 note Demo capture (8 agents x 8192 bytes each = 65536 bytes)
-global d_raw uchar 65536
+global d_raw uchar 65537
+text demo_pattern "--- agent K ---"
+text preview_defaults "PREVIEW: DEFAULT METRICS"
 global d_txt uchar 65536
 global d_len ulong 8
 note Terminal wrapped line indices (start/end per line, up to 256 lines)
@@ -150,8 +155,6 @@ text mk_blood_kb "blood_kb"
 text mk_omega_kb "omega_kb"
 text mk_attn_b "attn_blood_ms"
 text mk_attn_o "attn_omega_ms"
-text mk_ttft_b "ttft_blood_ms"
-text mk_ttft_o "ttft_omega_ms"
 text mk_comp_b "compile_blood_ms"
 text mk_comp_o "compile_omega_ms"
 text mk_toks_b "toks_blood"
@@ -203,12 +206,12 @@ text tx_agent_sp "agent "
 text tx_ms " ms"
 text tx_vs " vs "
 text tx_attn_sub_tail " · 8 agents × 3,072 KV · "
-text tx_attn_foot "slowed 40× · Metal compute · 100% greedy parity"
+text tx_attn_foot "scaled playback · Metal compute · 100% greedy parity"
 text tx_warm_ttft "COLD COMPILE"
 text tx_ttft_top "22 .blood files → arm64 Mach-O"
 text tx_loading "building"
 text tx_first_tok "built"
-text tx_ttft_foot "1 tick = 0.10 s · real time"
+text tx_ttft_foot "cold compile · scaled playback"
 text tx_ttft_sub_tail " · same .blood source · Omega 2.1"
 text tx_sec " s"
 text tx_16_agents "16 CONCURRENT AGENTS"

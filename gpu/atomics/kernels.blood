@@ -21,7 +21,7 @@ priv fn atomic_u32(op: u32, a: u64, v: u32, arg: u32) -> u32 {
     if op == 2 { return std.gpu.atomic_max_g_u32(a, v) }
     if op == 3 { return std.gpu.atomic_xchg_g_u32(a, v) }
     if op == 4 { return std.gpu.atomic_cas_g_u32(a, arg, v) }
-    let old = std.gpu.ld_g_u32(a)
+    let old = std.gpu.atomic_cas_g_u32(a, 0, 0)
     let stored = false
     while !stored {
         let seen = std.gpu.atomic_cas_g_u32(a, old, old + v)
@@ -103,7 +103,7 @@ priv fn atomic_u64(op: u32, a: u64, v: u64, arg: u64) -> u64 {
     if op == 2 { return std.gpu.atomic_max_g_u64(a, v) }
     if op == 3 { return std.gpu.atomic_xchg_g_u64(a, v) }
     if op == 4 { return std.gpu.atomic_cas_g_u64(a, arg, v) }
-    let old = std.gpu.ld_g_u64(a)
+    let old = std.gpu.atomic_cas_g_u64(a, 0, 0)
     let stored = false
     while !stored {
         let seen = std.gpu.atomic_cas_g_u64(a, old, old + v)
@@ -185,7 +185,7 @@ priv fn atomic_f64(op: u32, a: u64, v: f64, arg: f64) -> f64 {
     if op == 2 { return std.gpu.atomic_max_g_f64(a, v) }
     if op == 3 { return std.gpu.atomic_xchg_g_f64(a, v) }
     if op == 4 { return std.gpu.atomic_cas_g_f64(a, arg, v) }
-    let old = std.gpu.ld_g_f64(a)
+    let old = std.gpu.atomic_cas_g_f64(a, 0.0, 0.0)
     let stored = false
     while !stored {
         let seen = std.gpu.atomic_cas_g_f64(a, old, old + v)

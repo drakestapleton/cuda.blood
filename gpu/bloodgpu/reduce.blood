@@ -155,6 +155,6 @@ pub fn dot_product(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
                    y: std.gpu.Buf<f64>) -> f64 fails { std.gpu.Error } {
     check_input(d, mut ws, x)?
     if y.len != x.len { refuse("dot_product inputs have different lengths")? }
-    if y.ptr.addr == 0 { refuse("input has no device memory")? }
+    check_input(d, mut ws, y)?
     settled(fold(d, mut ws, x, y, Fold.Dot)?)
 }

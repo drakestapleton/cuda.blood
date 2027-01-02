@@ -15,9 +15,12 @@ prim_sanitizers := primitives-memcheck primitives-racecheck primitives-synccheck
 prim_gpu := sh "$(CURDIR)/mk/gpu-run.sh"
 
 # New NVIDIA Xid lines in the kernel log between the two steps fail the run.
-xid_start = journalctl -k -n 1 --show-cursor | sed -n 's/^-- cursor: //p' > "$(run)/xid.cursor" && test -s "$(run)/xid.cursor"
-xid_end = journalctl -k --after-cursor="$$(cat "$(run)/xid.cursor")" > "$(run)/kernel.log" && \
-	{ delta=$$(grep -c 'Xid' "$(run)/kernel.log"); echo "XID_DELTA=$$delta"; test "$$delta" -eq 0; }
+xid_start = journalctl -k -n 1 --show-cursor > "$(run)/start.log" && \
+	sed -n 's/^-- cursor: //p' "$(run)/start.log" > "$(run)/xid.cursor" && test -s "$(run)/xid.cursor"
+xid_end = cursor=$$(cat "$(run)/xid.cursor") && test -n "$$cursor" && \
+	journalctl -k --after-cursor="$$cursor" > "$(run)/kernel.log" && \
+	{ delta=$$(grep -c 'Xid' "$(run)/kernel.log") || test $$? -eq 1 || exit 1; \
+	  echo "XID_DELTA=$$delta"; test "$$delta" -eq 0 || { grep Xid "$(run)/kernel.log" >&2; exit 1; }; }
 
 .PHONY: primitives-build primitives-check primitives-test primitives-controls $(prim_sanitizers)
 
@@ -79,7 +82,7 @@ primitives-check: primitives-build
 	head -c 32 "$(run)/3.in" > "$(run)/truncated"
 	head -c 24 /dev/zero > "$(run)/zero"
 	set -e; cd "$(run)"; for f in truncated zero; do \
-	  ! ./primitives $$f > $$f.out 2> $$f.log; test ! -s $$f.out; \
+	  if ./primitives $$f > $$f.out 2> $$f.log; then exit 1; fi; test ! -s $$f.out; \
 	  grep -F 'invalid array length or bin count' $$f.log; \
 	done
 	@echo "primitives host checks passed for $(ARCH). Artifacts in $(run)"
@@ -125,15 +128,16 @@ primitives-control-%:
 	mkdir "$(run)/control-$*"
 	cp -R workspace.blood bloodgpu grid primitives "$(run)/control-$*/"
 	sed -i '$(control_sed.$*)' "$(run)/control-$*/$(control_file.$*)"
-	! cmp -s "$(control_file.$*)" "$(run)/control-$*/$(control_file.$*)"
+	cmp -s "$(control_file.$*)" "$(run)/control-$*/$(control_file.$*)"; test $$? -eq 1
 	cd "$(run)/control-$*/primitives" && "$(BLOOD)" build primitives.main -o "$(run)/control-$*/broken" > "$(run)/control-$*/build.log" 2>&1
 	cd "$(run)" && if $(prim_gpu) control-$*/run.log ./control-$*/broken $(or $(control_args.$*),$(addsuffix .in,$(prim_small))) \
 	  > control-$*/out.bin; then status=0; else status=1; fi; \
 	if test -n '$(control_says.$*)'; then \
 	  test $$status -eq 1 && grep -F '$(control_says.$*)' control-$*/run.log; \
 	else \
-	  test "$$(wc -c < control-$*/out.bin)" -eq "$$(wc -c < expected.small.bin)" && \
-	  ! cmp -s expected.small.bin control-$*/out.bin; \
+	  if test $$status -ne 0; then grep -Fq 'a repeated call changed the result' control-$*/run.log || exit 1; fi; \
+	  test -s expected.small.bin && test "$$(wc -c < control-$*/out.bin)" -eq "$$(wc -c < expected.small.bin)" || exit 1; \
+	  cmp -s expected.small.bin control-$*/out.bin; test $$? -eq 1; \
 	fi
 	@echo "control $*: caught"
 

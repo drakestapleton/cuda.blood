@@ -11,10 +11,23 @@ S=media/brand/src
 O=media/brand
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-case "$(uname -m)" in
-  aarch64) T=a64linux; OMC=${OMC:-../omega-mv/seed/out/omc} ;;
-  *) T=x86linux; OMC=${OMC:-../omega-mv/seed/out/omc-x86_64} ;;
+# omega-mv ded69d01e56a919eb21bc9f11da165d6b136d594, seed/out/*.sha256
+case "$(uname -s):$(uname -m)" in
+  Linux:aarch64)
+    T=a64linux; OMC=${OMC:-../omega-mv/seed/out/omc}
+    pin=d459d32ddf26cc98a3f7402f525a0a16d65ce8184adda2c4f519be47a423a374 ;;
+  Linux:x86_64)
+    T=x86linux; OMC=${OMC:-../omega-mv/seed/out/omc-x86_64}
+    pin=8364b5de1610772698da89736368ca61ee89505e72c5a37eefc8d0b913ee2390 ;;
+  *) echo "FAIL: brand build requires Linux aarch64 or x86_64" >&2; exit 1 ;;
 esac
+case "$OMC" in /*) ;; *) OMC="$PWD/$OMC" ;; esac
+if command -v sha256sum >/dev/null 2>&1; then
+  digest=$(sha256sum < "$OMC")
+else
+  digest=$(shasum -a 256 < "$OMC")
+fi
+[ "${digest%% *}" = "$pin" ] || { echo "FAIL: compiler SHA-256 mismatch" >&2; exit 1; }
 build() {
   cat render/01_state.om render/02_math_gfx.om render/03_ttf.om $S/mascot.om $S/lib.om "$S/$1.om" > "$W/$1.om"
   "$OMC" --target $T < "$W/$1.om" > "$W/$1"

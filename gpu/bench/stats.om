@@ -355,7 +355,7 @@ fn median n ulong to ulong
   if eq rem n 2 0
     lo = get tmp sub div n 2 1
   end
-  ret div add lo hi 2
+  ret add lo div sub hi lo 2
 end
 
 fn copyRange from ulong n ulong to void
@@ -379,6 +379,12 @@ fn processMedian i ulong r ulong p ulong to ulong
   ret median n
 end
 
+fn written actual long expected ulong to void
+  if ne actual long expected
+    exit 6
+  end
+end
+
 fn digits v ulong width ulong to void
   n = ulong 0
   x = v
@@ -389,33 +395,33 @@ fn digits v ulong width ulong to void
     n = add n 1
     going = or gt x 0 lt n width
   end
-  k = write 1 msg sub 128 n n
+  written write 1 msg sub 128 n n n
 end
 
 note Nanoseconds printed as milliseconds with three decimals.
 fn millis ns ulong to void
   digits div ns 1000000 1
   put msg 0 46
-  k = write 1 msg 0 1
+  written write 1 msg 0 1 1
   digits rem div ns 1000 1000 3
 end
 
 fn thousandths v ulong to void
   digits div v 1000 1
   put msg 0 46
-  k = write 1 msg 0 1
+  written write 1 msg 0 1 1
   digits rem v 1000 3
 end
 
 fn echo a ulong n ulong to void
   for i ulong n bound 1000000000
     put msg 0 get raw add a i
-    k = write 1 msg 0 1
+    written write 1 msg 0 1 1
   end
 end
 
 fn space to void
-  k = write 1 sep 0 len sep
+  written write 1 sep 0 len sep len sep
 end
 
 fn allMedian i ulong to ulong
@@ -442,12 +448,12 @@ fn printPlan i ulong to void
   per = mul get passes i get batches i
   for r ulong get rounds i bound 1000000000
     if gt r 0
-      k = write 1 sSlash 1 1
+      written write 1 sSlash 1 1 1
     end
     copyRange add get base i mul r per per
     millis median per
   end
-  k = write 1 nl 0 len nl
+  written write 1 nl 0 len nl len nl
 end
 
 fn spreadOf i ulong to ulong
@@ -455,6 +461,23 @@ fn spreadOf i ulong to ulong
   copyRange get base i n
   z = median n
   ret sub get tmp sub n 1 get tmp 0
+end
+
+note Scale the quotient a digit at a time. Input times are at most 18 digits,
+note so ten times a remainder fits even when 1000 times the numerator does not.
+fn ratio x ulong y ulong to ulong
+  q = div x y
+  r = rem x y
+  for i ulong 3
+    r = mul r 10
+    digit = div r y
+    if gt q div sub ulong 18446744073709551615 digit 10
+      die 2
+    end
+    q = add mul q 10 digit
+    r = rem r y
+  end
+  ret q
 end
 
 note Ratios of process medians that ran next to each other in one pass.
@@ -471,7 +494,7 @@ fn printRatio j ulong to void
     for p ulong get passes a bound 1000000000
       x = processMedian a r p
       y = processMedian b r p
-      put global_ add mul r get passes a p div mul x 1000 y
+      put global_ add mul r get passes a p ratio x y
       if lt x y
         lower = add lower 1
       end
@@ -487,25 +510,25 @@ fn printRatio j ulong to void
   pm = median pairs
   pmin = get tmp 0
   pmax = get tmp sub pairs 1
-  k = write 1 sRatio 0 len sRatio
+  written write 1 sRatio 0 len sRatio len sRatio
   echo get rowAt a get rowLen a
   space
   echo get sideAt a get sideLen a
-  k = write 1 sSlash 0 len sSlash
+  written write 1 sSlash 0 len sSlash len sSlash
   echo get sideAt b get sideLen b
   ma = allMedian a
   mb = allMedian b
-  k = write 1 sMed 0 len sMed
-  thousandths div mul ma 1000 mb
-  k = write 1 sPaired 0 len sPaired
+  written write 1 sMed 0 len sMed len sMed
+  thousandths ratio ma mb
+  written write 1 sPaired 0 len sPaired len sPaired
   thousandths pm
-  k = write 1 sRange 0 len sRange
+  written write 1 sRange 0 len sRange len sRange
   thousandths pmin
-  k = write 1 sHigh 0 len sHigh
+  written write 1 sHigh 0 len sHigh len sHigh
   thousandths pmax
-  k = write 1 sLess 0 len sLess
+  written write 1 sLess 0 len sLess len sLess
   digits lower 1
-  k = write 1 sOf 0 len sOf
+  written write 1 sOf 0 len sOf len sOf
   digits pairs 1
   diff = sub ma mb
   if lt ma mb
@@ -516,24 +539,24 @@ fn printRatio j ulong to void
   if gt sb spread
     spread = sb
   end
-  k = write 1 sDiff 0 len sDiff
+  written write 1 sDiff 0 len sDiff len sDiff
   millis diff
-  k = write 1 sSpread 0 len sSpread
+  written write 1 sSpread 0 len sSpread len sSpread
   millis spread
-  if gt spread diff
-    k = write 1 sInc 0 len sInc
+  if ge spread diff
+    written write 1 sInc 0 len sInc len sInc
   else
     if lt ma mb
-      k = write 1 sFast 0 len sFast
+      written write 1 sFast 0 len sFast len sFast
     else
-      k = write 1 sSlow 0 len sSlow
+      written write 1 sSlow 0 len sSlow len sSlow
     end
   end
 end
 
 fn main to int
   readAll
-  k = write 1 head 0 len head
+  written write 1 head 0 len head len head
   for i ulong get plans 0 bound 1000000000
     printPlan i
   end

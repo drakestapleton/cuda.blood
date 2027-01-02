@@ -58,6 +58,7 @@ pub fn histogram(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>, lo: 
     if counts.len == 0 { refuse("histogram has zero bins")? }
     if counts.len > 0xffff_ffff { refuse("histogram has more than u32 bins")? }
     if counts.ptr.addr == 0 { refuse("counts have no device memory")? }
+    if counts.bytes != counts.len * 8 { refuse("counts byte count differs from length")? }
     // Rejects NaN bounds too, since every comparison with NaN is false.
     if !(lo < hi) { refuse("histogram range needs lo < hi")? }
     let width = hi - lo

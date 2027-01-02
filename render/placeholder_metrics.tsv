@@ -1,6 +1,6 @@
 # Omega 2.1 vs blood.cpp Video Metrics (KEY<TAB>VALUE)
 # blood_* = verified Apple M2 blood.cpp baseline (#11); omega_* = PLACEHOLDER TEST TARGETS until Milestone 5 M2 final lock!
-# Drop real Apple M2 results into examples/macos/omega-vs-blood/metrics.tsv (without data_badge) to re-render in ~10s.
+# Pass a separate metrics file with --metrics. Do not edit the recorded measurements in receipts/.
 blood_kb	667
 omega_kb	330
 attn_blood_ms	9.51

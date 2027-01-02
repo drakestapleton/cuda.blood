@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# run.sh check|time|facts|sanitize DIR. DIR holds the programs built by ../mk/bench.mk.
+# run.sh stats|check|time|facts|sanitize DIR. DIR holds the programs built by ../mk/bench.mk.
 set -eu
 mode=$1
 cd "$2"
@@ -38,34 +38,49 @@ run_side() { # side row steps batches out
   esac
 }
 
-xid_cursor() { journalctl -k -n 0 --show-cursor | sed -n 's/^-- cursor: //p'; }
-xid_delta() { echo "XID_DELTA=$(journalctl -k --after-cursor "$1" | grep -c 'NVRM: Xid' || true)"; }
+xid_cursor() {
+  journalctl -k -n 1 --show-cursor > start.log || fail "cannot read the kernel log"
+  sed -n 's/^-- cursor: //p' start.log
+}
+xid_delta() {
+  [ -n "$1" ] || fail "missing kernel cursor"
+  journalctl -k --after-cursor "$1" > kernel.log || fail "cannot read the kernel log"
+  delta=$(grep -c Xid kernel.log) || [ "$?" -eq 1 ] || fail "cannot count Xid lines"
+  echo "XID_DELTA=$delta"
+  [ "$delta" -eq 0 ] || { grep Xid kernel.log >&2; fail "new Xid lines in kernel.log"; }
+}
 
 state() { # label
   echo "== $1 $(date -u +%FT%TZ)"
   nvidia-smi --query-gpu=utilization.gpu,clocks.sm,clocks.max.sm,temperature.gpu,power.draw --format=csv
   echo "compute processes: pid, memory, program"
-  nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv,noheader | sed 's|, /.*/|, |'
+  apps=$(nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv,noheader)
+  printf '%s\n' "$apps" | sed 's|, /.*/|, |'
 }
 
 check_outputs() {
   : > retries.log
   ./gen field "$N" > field.bin
   ./gen heat "$N" "$CHECK_STEPS" > heat.ref
+  [ "$(wc -c < heat.ref)" -eq "$((8 * N * N * N))" ] || fail "wrong heat reference size"
   for side in blood cuda_sep; do
     run_side "$side" heat_step "$CHECK_STEPS" 1 "heat.$side"
     cmp heat.ref "heat.$side" || fail "heat_step: $side differs from the Omega reference"
     echo "PASS heat_step $side: byte-identical to the Omega reference, $N cubed, $CHECK_STEPS steps"
   done
   run_side cuda_bad heat_step "$CHECK_STEPS" 1 heat.cuda_bad
-  if cmp -s heat.blood heat.cuda_bad; then fail "control: the changed coefficient was not detected"; fi
+  [ "$(wc -c < heat.cuda_bad)" -eq "$(wc -c < heat.ref)" ] || fail "wrong control size"
+  status=0
+  cmp -s heat.blood heat.cuda_bad || status=$?
+  [ "$status" -eq 1 ] || fail "coefficient control: cmp status $status"
   echo "PASS control: the twin with one changed coefficient is rejected by cmp"
   run_side cuda_fused heat_step "$CHECK_STEPS" 1 heat.cuda_fused
+  ./gen near heat.ref heat.cuda_fused || fail "heat_step: invalid fused output or tolerance exceeded"
   if cmp -s heat.ref heat.cuda_fused; then
     echo "NOTE heat_step cuda_fused: byte-identical to the separate result"
   else
-    ./gen near heat.ref heat.cuda_fused || fail "heat_step: cuda_fused is further than 1e-12 from the reference"
-    echo "PASS heat_step cuda_fused: differs in bits (fused rounding), all values within 1e-12 relative"
+    [ "$?" -eq 1 ] || fail "cannot compare fused output"
+    echo "PASS heat_step cuda_fused: differs in bits, all values within 1e-12 * max(1, abs(reference))"
   fi
   ./gen reduce "$N" > reduce.ref
   offset=0
@@ -86,6 +101,17 @@ check_stats() {
     echo "s k a 1 1 2 1 7"
   } > good.samples
   ./stats < good.samples > /dev/null || fail "stats rejects a complete file"
+  {
+    cat good.samples
+    echo "plan k b 1 1 1"
+    echo "s k b 1 1 1 1 8"
+    echo "ratio k a b"
+  } > equal.samples
+  ./stats < equal.samples > equal.results
+  grep -q 'verdict=inconclusive$' equal.results || fail "stats chose a winner at the spread boundary"
+  sed 's/ [578]$/ 999999999999999999/' equal.samples > tie.samples
+  ./stats < tie.samples > tie.results
+  grep -q 'medians=1.000 paired_median=1.000 .*verdict=inconclusive$' tie.results || fail "stats misreported a tie"
   sed '$d' good.samples > missing.samples
   status=0
   ./stats < missing.samples > /dev/null 2>&1 || status=$?
@@ -104,6 +130,7 @@ sample() { # side row steps round pass
   run_side "$1" "$2" "$3" "$((BATCHES + 1))" -
   got=0
   while read -r batch steps ns; do
+    [ "$steps" = "$3" ] && [ "$batch" = "$got" ] || fail "unexpected batch or step count"
     echo "s $2 $1 $4 $5 $batch $steps $ns" >> samples.txt
     got=$((got + 1))
   done < process.out
@@ -158,9 +185,12 @@ facts() {
       regs=$(echo "$log" | sed -n 's/.*Used \([0-9]*\) registers.*/\1/p')
       stores=$(echo "$log" | sed -n 's/.* \([0-9]*\) bytes spill stores.*/\1/p')
       loads=$(echo "$log" | sed -n 's/.* \([0-9]*\) bytes spill loads.*/\1/p')
-      size=$(readelf -SW "$build.cubin" 2>/dev/null | sed -n "s/.* \.text\.$k  *PROGBITS  *[0-9a-f]*  *[0-9a-f]*  *\([0-9a-f]*\) .*/\1/p")
+      readelf -SW "$build.cubin" > "$build.sections"
+      size=$(sed -n "s/.* \.text\.$k  *PROGBITS  *[0-9a-f]*  *[0-9a-f]*  *\([0-9a-f]*\) .*/\1/p" "$build.sections")
       count=$(sed -n "/Function : $k\$/,/Function : /p" "$build.sass" | grep -E '/\* *[0-9a-f]{4} *\*/ ' | grep -vcw NOP)
-      echo "$build $k $regs $stores $loads $(printf '%d' "0x$size") $count"
+      [ -n "$regs" ] && [ -n "$stores" ] && [ -n "$loads" ] && [ -n "$size" ] || fail "missing facts for $build $k"
+      bytes=$(printf '%d' "0x$size")
+      echo "$build $k $regs $stores $loads $bytes $count"
     done
   done
 }
@@ -178,7 +208,7 @@ sanitize() {
       gpu process.out compute-sanitizer --tool "$tool" $extra --error-exitcode 93 --log-file "$log" "$@" small.bin 32 2 1 -
       grep -E 'LEAK SUMMARY|ERROR SUMMARY|RACECHECK SUMMARY' "$log" | sed "s|^|$tool $job: |"
       case $tool in
-        memcheck) grep -q 'ERROR SUMMARY: 0 errors' "$log" || fail "$tool $job" ;;
+        memcheck) grep -q 'ERROR SUMMARY: 0 errors' "$log" && grep -q 'LEAK SUMMARY: 0 bytes leaked' "$log" || fail "$tool $job" ;;
         racecheck) grep -q 'RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)' "$log" || fail "$tool $job" ;;
         synccheck) grep -q 'ERROR SUMMARY: 0 errors' "$log" || fail "$tool $job" ;;
       esac
@@ -187,6 +217,7 @@ sanitize() {
 }
 
 case $mode in
+  stats) check_stats ;;
   check)
     cursor=$(xid_cursor)
     [ -n "$cursor" ] || fail "cannot read the kernel log"

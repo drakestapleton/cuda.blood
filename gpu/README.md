@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # GPU programs and a GPU library in Blood
 
-Everything here runs on the GPU from Blood source, in double precision, and is compared with a CPU reference written in Omega.
+The Blood programs exercise double precision and integer GPU operations. Omega programs supply CPU references. The guarded examples check generated code only.
 
 | Part | What it is |
 |---|---|
@@ -31,7 +31,9 @@ These programs use the Blood compiler from [PR 11844](https://github.com/anomaly
 
 **To run a finished program** you need Linux, a matching NVIDIA GPU and its normal driver. Nothing else.
 
-**To build or check these programs from source** you need more today: GNU Make, Clang with the NVPTX backend, NVIDIA's `ptxas` and `cuobjdump`, and a native Omega compiler for the CPU checks. Only `bench` compiles CUDA C++. No model weights or network service is involved.
+**To build or check these programs from source** use Linux, GNU Make, Clang with the NVPTX backend, NVIDIA's `ptxas` and `cuobjdump` on `PATH`, and a native Omega compiler for the CPU checks. Only `bench` compiles CUDA C++. `verify` also needs `nvcc`, Compute Sanitizer, `/usr/bin/time` and read access to the kernel journal. No model weights or network service is involved.
+
+With just GNU Make, GNU coreutils, a POSIX shell, grep, sed and a native Omega compiler, run `make -C gpu oracle-check OMC="$OMC"` to exercise CPU fixtures and negative controls. This does not test the GPU.
 
 Omega is taking over that build step. Its Blood kernel compiler (`gpu/blood` in `https://omegese.com/git/omega-mv.git`) already compiles the three kernels in [kernels.blood](grid/kernels.blood) for the GB10 without Clang or NVIDIA's build tools, and the results match the CPU reference bit for bit. The Makefile here does not use it yet. The other kernels, and the H100, still need the tools above.
 
@@ -48,14 +50,21 @@ make -C gpu test  ARCH=sm_90a BLOOD="$BLOOD" OMC="$OMC"
 
 ## Build the compiler for DGX Spark
 
-`bootstrap` applies four patches to the PR at `324484f4`, in this order. See the [upstream license](LICENSE.blood).
+`bootstrap` applies four patches to a separate Blood PR workspace at `324484f4`, in this order. They do not target the Omega compiler in `../seed/`. See the [upstream license](LICENSE.blood).
 
 * [sm121.patch](sm121.patch): the PR stops at `sm_120a` for the 12.x family. This adds a distinct architecture bit, compiler detection and runtime image selection for compute capability 12.1. The codec tests move their invalid-bit control to the next unused bit.
 * [atomics.patch](atomics.patch): the [atomic operations](atomics/README.md). The library needs them.
 * [lookup.patch](lookup.patch): a program that uses a library holds one GPU image per package. The runtime tried them in turn, and each wrong guess was a failed driver call. It now asks the image that lists the kernel first.
 * [branch.patch](branch.patch): keeps an `f64` division inside the `if` that guards it. Clang computed the division in every thread and then selected the result. The patch passes Clang three LLVM options for GPU code. They do not cover a guarded square root, which LLVM prices as a cheap instruction. `make -C gpu guarded-check` compiles [three small kernels](guarded/kernels.blood) and fails if a branch is lost. See the [effect on speed](bench/README.md#effect-of-branchpatch).
 
-Set `ARCHIVE` to the local [PR source archive](https://codeload.github.com/anomalyco/blood/tar.gz/324484f4f9f714a41b69c97c3ae98d7ad7ae6d0f), `SEED` to an existing Blood 0.0.26 executable for your host, and `OMC` to a verified native Omega compiler. These commands assume Clang 18 and CUDA Toolkit 13.0 on Linux ARM64.
+Set `ARCHIVE` to the local [PR source archive](https://codeload.github.com/anomalyco/blood/tar.gz/324484f4f9f714a41b69c97c3ae98d7ad7ae6d0f), `SEED` to the extracted `blood` executable from the [official 0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26), and `OMC` to a verified native Omega compiler. Check the archive against the release checksums before extraction. `bootstrap` checks the executable itself against these SHA-256 values before running it:
+
+| Linux host | Release archive | SHA-256 of `blood` |
+|---|---|---|
+| aarch64 | `blood-0.0.26-linux-arm64.tar.gz` | `8d0df82d3051b200ef1c2b041ec62920c60455dab84893e99ebab2fb51ef47a0` |
+| x86_64 | `blood-0.0.26-linux-x86_64.tar.gz` | `f6f1c44da629d35f7fc79dfb3fe16bbc4ed8aaeaba0877659229b579e2413f40` |
+
+These commands assume Clang 18 and CUDA Toolkit 13.0 on Linux ARM64.
 
 ```sh
 export BLOOD_CC="$(command -v clang-18)"

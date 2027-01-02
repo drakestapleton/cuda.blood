@@ -209,19 +209,20 @@ priv fn divergence(w: std.gpu.Ptr<f64>, nx: u32, ny: u32, nz: u32, i: u32) -> Fi
 
 // Conserved to primitive for every cell. A cell with a density or pressure that
 // is not finite and positive stores tag, the number of this launch, in bad[0].
-// Every writer in one launch stores the same value. Once an earlier launch has
-// failed, later launches leave the state alone, so the host can read back the
-// exact state that failed after a single synchronization at the end.
+// Only failures touch the flag. CAS preserves the earliest failing launch.
+// Later stages skip updates, so recomputing scratch cannot change that state.
 @kernel("primitives")
 pub fn primitives(u: std.gpu.Ptr<f64>, w: std.gpu.Ptr<f64>,
                   bad: std.gpu.Ptr<u64>, cells: u32, tag: u64) {
     let lane = std.gpu.global_id_x()
     if lane >= cells { return }
-    let seen = bad[0]
-    if seen != 0 && seen != tag { return }
     let i = lane.to_u64()
     let n = cells.to_u64()
     let r = u[i]
+    if !(r > 0.0 && r - r == 0.0) {
+        let _ = std.gpu.atomic_cas_g_u64(bad.addr, 0, tag)
+        return
+    }
     let mx = u[n + i]
     let my = u[2 * n + i]
     let mz = u[3 * n + i]
@@ -235,7 +236,9 @@ pub fn primitives(u: std.gpu.Ptr<f64>, w: std.gpu.Ptr<f64>,
     w[2 * n + i] = vy
     w[3 * n + i] = vz
     w[4 * n + i] = p
-    if !(r > 0.0 && r - r == 0.0 && p > 0.0 && p - p == 0.0) { bad[0] = tag }
+    if !(p > 0.0 && p - p == 0.0) {
+        let _ = std.gpu.atomic_cas_g_u64(bad.addr, 0, tag)
+    }
 }
 
 // First Runge-Kutta stage: u1 = u - lambda * D(w), with w from u.

@@ -1,3 +1,9 @@
+CUDA.blood
+Copyright (c) 2026 Drake Stapleton. License: MIT (see LICENSE).
+The following Omega Systems Core notice is retained for imported sources.
+Its paths and component inventory refer to omega-mv, not to the set of
+files distributed here. CUDA.blood-specific notices follow it below.
+
 Omega Systems Core (omega-mv)
 Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 Repository: https://github.com/drakestapleton/omega-mv

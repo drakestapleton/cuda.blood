@@ -1,14 +1,16 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # omega.blood: Unmodified `blood.cpp` Compiled by Omega 2.1 on Apple Silicon
 
 The Apple Silicon study from this repository. [Back to the front page](../README.md): LLM serving on NVIDIA GPUs.
 
 ![omega.blood vs blood.cpp Apple Silicon M2 highlight montage](../media/omega-blood-hero.gif)
 
-Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`, **0 lines changed**) directly into a self-signed 330,432 B Apple Silicon ARM64 Mach-O binary (`omega_blood`) using **Omega 2.1** (`omc --mode blood`): a standalone seeded compiler binary with an embedded pure-Omega Metal bridge linked directly to `/usr/lib/libSystem.B.dylib` (`1` dylib, `0` undefined symbols).
+Verify 18 unmodified `.blood` files from [`Heman10x-NGU/blood.cpp`](https://github.com/Heman10x-NGU/blood.cpp) (commit `b725c792`) and 4 from `anomalyco/blood` `pkg/gguf` v0.0.22. **Omega 2.1** (`omc --mode blood`) compiles the 18 plus `gguf.blood` and `gguf_kv.blood` into a signed 330,432 B Apple Silicon ARM64 Mach-O binary (`omega_blood`). Its pure-Omega Metal bridge links to `/usr/lib/libSystem.B.dylib` (`1` dylib, `0` undefined symbols).
 
 The Metal shaders in [kernels/](../kernels/) are Omega's tuned versions of upstream's (MIT, Copyright (c) 2026 Hemant), so the GPU speed rows compare the tuned shaders with the originals.
 
-- **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](../render/)):** [media/omega_vs_blood.mp4](../media/omega_vs_blood.mp4) (`7.0 MiB`)
+- **38-second 1080p60 showcase video ([renderer](../render/)):** [media/omega_vs_blood.mp4](../media/omega_vs_blood.mp4) (`6,747,879 bytes`)
 - **Full verified receipts (physical Apple M2, 8 GB RAM, macOS 26.6.2):** [receipts/run.txt](../receipts/run.txt), [receipts/results.json](../receipts/results.json), [receipts/metrics.tsv](../receipts/metrics.tsv), [receipts/baseline.json](../receipts/baseline.json), [receipts/demo_capture.txt](../receipts/demo_capture.txt)
 - **Agent runbook:** [AGENTS.md](../AGENTS.md)
 
@@ -16,28 +18,32 @@ The Metal shaders in [kernels/](../kernels/) are Omega's tuned versions of upstr
 
 ## Reproduce on Your Own Machine (One POSIX Shell Command)
 
-Runs directly under macOS default `zsh` or `/bin/sh` (and Linux `aarch64` for cross-compile verification) using the standalone Omega 2.1 compiler binary (`omc`) and standard OS tools.
+Run from `zsh` or `/bin/sh` with Git, curl and `shasum` or `sha256sum`. On macOS install the Command Line Tools for `otool` and `nm`. Linux `aarch64` verifies the cross-compile only. For offline use, supply `--omc` and `--blood-dir` with the pinned compiler and Git checkout. Use `--out omega_blood` to keep the binary.
 
 ```sh
 git clone https://github.com/drakestapleton/CUDA.blood && cd CUDA.blood
 
-# 1. Verify all 22 unmodified blood.cpp source hashes, compile omega_blood natively,
-#    verify exact 330,432 B Mach-O SHA-256 + 0 network symbols, and run Metal selfcheck (~5 seconds):
+# 1. Verify 22 hashes and the 330,432 B Mach-O digest. On Mac also check linkage and Metal:
 ./repro.sh
 
-# 2. Run the full Apple Silicon Llama-3.2-3B Q4_0 benchmark (8 & 16 concurrent agents + bit-exact parity):
+# 2. Apple Silicon only, Python 3 required. Token parity also requires the blood compiler:
 ./repro.sh --bench --download-model
 ```
 
-*Already have `Llama-3.2-3B-Instruct-Q4_0.gguf` locally? Pass `--model /path/to/l32-3b-q4_0.gguf`. If `blood` (`0.0.22`) is also installed on your Mac, `./repro.sh --bench` automatically builds `blood_cpp` and verifies bit-exact token-for-token parity side by side.*
+Already have the pinned `Llama-3.2-3B-Instruct-Q4_0.gguf`? Run `./repro.sh --bench --model /path/to/l32-3b-q4_0.gguf`. With `blood` installed (study version `0.0.22`), this builds `blood_cpp` and compares tokens side by side. Otherwise parity is `NOT_RUN`.
 
 ### Cold Bootstrap From the 408-Byte Seed (Optional)
 
-Every line of the Omega 2.1 compiler, including the Blood `0.0.22` frontend ([seed/omc/uni/uni_blood.om](../seed/omc/uni/uni_blood.om)) and pure-Omega macOS Metal bridge ([seed/uncol/blood_metal_macos.om](../seed/uncol/blood_metal_macos.om)), is included as plain text under [seed/](../seed/). On Linux `aarch64` or `x86_64` (or a Linux container on Mac), you can ignore the GitHub Release binary and cold-bootstrap `omc-macos` from the 408-byte / 328-byte hex seed yourself:
+The published Omega 2.1 binaries predate fixes for silent loss of Blood code past fixed limits and incorrect signed arithmetic. The [seed build](../seed/) includes both fixes. Both compilers must produce the same 330,432-byte study executable. `repro.sh` accepts either host pin locally or through `OMC`, but only the published pin for downloads and only the seed pin for a fresh bootstrap.
+
+The seed build also fixes a CUDA scheduling bug in the published compiler. Missing waits between GPU instructions could produce wrong results on the NVIDIA GB10 (`sm121`). The compiler now checks the final instructions of each CUDA kernel and refuses an unsafe schedule with exit code 61. Testing on one GB10 covered signed and unsigned 32-bit integer vector addition and multiplication, and FP32 fused multiply-add (`1.5 * a[i] + b[i]`), at lengths 1, 65, 4079 and 4096 and at up to 16,777,216 elements in one launch.
+
+Build the [Blood frontend](../seed/omc/uni/uni_blood.om) and [Metal bridge](../seed/uncol/blood_metal_macos.om) on Linux `aarch64` (408-byte seed) or `x86_64` (328-byte seed), including in a Linux container on Mac. Copy `seed/out/omc-macos` to the same location on the Mac before running `./repro.sh`.
 
 ```sh
-sh seed/omega-from-seed.sh --cross-macos
-# Produces bit-exact seed/out/omc-macos (SHA-256: 45650adbf0f81c2b1c3b28a7130e57d1db5382ba46a2acaf2d15e698e6bdf364)
+sha256sum -c SHA256SUMS.txt && sh seed/omega-from-seed.sh --cross-macos
+# Compare seed/out/omc-macos with EXPECTED_SEED_OMC_MACOS_SHA in repro.sh
+sha256sum seed/out/omc-macos
 ```
 
 ---
@@ -49,7 +55,7 @@ Measured on a fanless **MacBook Air M2** (`Mac14,2`, 8-core CPU, 10-core GPU, 8 
 | Metric | `omega_blood` (Omega 2.1) | `blood_cpp` (`blood 0.0.22 + clang`) | Ratio / Parity |
 | --- | ---: | ---: | --- |
 | **Binary size (`arm64` Mach-O)** | **330,432 B (`330 KB`)** | 667,030 B (`667 KB`) | **2.02x smaller** (`1` dylib, `0` `nm -u` symbols) |
-| **Cold compile (same M2 CPU, 22 `.blood` files)** | **68.1 ms** (3x med) | 2,701.9 ms (warm: 156.0 ms) | **39.7x faster** (`2.29x` faster than blood warm) |
+| **Cold compile (same M2 CPU)** | **68.1 ms** (3x med) | 2,701.9 ms (warm: 156.0 ms) | **39.7x faster** (`2.29x` faster than blood warm) |
 | **Shared-prefix attention (`8 agents x 3,072 KV x 28L`)** | **4.790 ms** (`73.5 GB/s`) | 9.490 ms (`37.1 GB/s`) | **1.98x faster** (`max_abs_err = 5.22e-8`) |
 | **Shared-prefix attention (`16 agents x 3,072 KV x 28L`)** | **8.647 ms** (`40.7 GB/s`) | 14.806 ms (`23.8 GB/s`) | **1.71x faster** |
 | **8 concurrent agents (`3,072` shared KV, `-n 64`)** | **227.71 tok/s** (`35.13 ms/step`) | 186.60 tok/s (`42.87 ms/step`) | **1.22x faster**, `512/512` tokens EXACT |
@@ -74,7 +80,7 @@ On a 2-token prompt (`generate -n 1 --ignore-eos` on `"Hello there"`, 5 alternat
   - Size: `330,432` bytes
   - SHA-256: `62267f746e3a47a4a5b4a85faae059cc26faa99472dcc36723748225a68aeb93`
   - `otool -L omega_blood`: `/usr/lib/libSystem.B.dylib` only (`1` dylib vs `4` on `blood_cpp`)
-  - `nm -u omega_blood`: `0` undefined symbols (`0` network symbols, vs `75` on `blood_cpp`)
+  - `nm -u omega_blood`: `0` undefined symbols vs `75` on `blood_cpp`. The receipt reports `0` network symbols for both.
 
 ## High-Resolution Stills (`1920x1080`)
 

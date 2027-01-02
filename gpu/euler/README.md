@@ -18,7 +18,7 @@ euler SCENARIO NX NY NZ DT STEPS OUTPUT
 | `SCENARIO` | `sod-x`, `sod-y`, `sod-z`, `smooth`, `ball` or `uniform` |
 | `NX NY NZ` | cells along each axis, each at least 1, at most 4294967040 cells in all |
 | `DT` | time step, a finite number above zero |
-| `STEPS` | number of time steps, zero or more |
+| `STEPS` | number of time steps, 0 to 9223372036854775806 |
 | `OUTPUT` | file to write |
 
 For example, `euler sod-x 256 1 1 0.00078125 256 sod.bin` takes the Sod shock tube to time 0.2.
@@ -100,7 +100,7 @@ The square root is `std.f64.sqrt`. In the generated PTX it is `sqrt.rn.f64`, the
 
 ### Detecting a bad state
 
-The kernel that computes primitive values also checks density and pressure. A failing cell stores the number of that launch in a flag, and later launches then leave the state untouched. The host synchronizes once, after the last step, reads the flag and, if set, downloads the state that failed and reports its first bad cell. No synchronization is needed inside the time loop.
+The kernel that computes primitive values also checks density and pressure. Failing cells use atomic compare-and-swap to replace a zero flag with the launch number. Later launches can recompute scratch values but cannot overwrite the flag or advance the state. The host synchronizes once, after the last step, reads the flag and, if set, downloads the state that failed and reports its first bad cell. No synchronization is needed inside the time loop.
 
 ## Test it
 

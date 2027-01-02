@@ -2,11 +2,13 @@
 <!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 # `omega_vs_blood.mp4` Pure Seeded Omega Renderer & SFX Synthesizer
 
-Generates the 38.0-second, `1920x1080 @ 60 fps` (2,280 frames, H.264 + 48 kHz Stereo AAC) Electric Cyan (`#00E5FF`) mirror video and synchronized procedural soundtrack in **100% pure seeded OM-2** compiled directly by `seed/out/omc`, using a native pure-Omega TrueType rasterizer, procedural WAV synthesizer, and `ffmpeg` for H.264/AAC muxing.
+The OM-2 renderer draws 2,280 frames and synthesizes a 38-second stereo WAV. FFmpeg encodes the result as 1920x1080 H.264 at 60 fps with 48 kHz AAC audio.
 
-## What This Unlocks
+## Inputs
 
-Drop real Apple M2 measurements into `examples/macos/omega-vs-blood/metrics.tsv` and captured 8-agent terminal output into `examples/macos/omega-vs-blood/demo_capture.txt`, run one shell command, and get a broadcast-grade 1080p60 H.264+AAC showcase MP4 in under 15 seconds.
+The build reads [Apple M2 metrics](../receipts/metrics.tsv) and the [eight-agent capture](../receipts/demo_capture.txt). Leave these receipts unchanged. Pass your own files with `--metrics` and `--demo`. If either default is missing, the build uses the corresponding placeholder and adds a preview badge.
+
+The compile scenes show cold compilation, not warm time to first token. On the recorded short prompt, warm TTFT was 380.9 ms for `blood_cpp` and 479.4 ms for `omega_blood` due to CPU tokenizer initialization.
 
 ## Architecture
 
@@ -25,22 +27,26 @@ Drop real Apple M2 measurements into `examples/macos/omega-vs-blood/metrics.tsv`
 
 ## Quick Run
 
+Run from the repository root on Linux ARM64 with Bash, GNU coreutils, GNU sed, FFmpeg (libx264 and AAC), ffprobe and `fonts-dejavu-core`. `fonts-lato` is optional. Both scripts check `seed/out/omc` against `EXPECTED_SEED_OMC_LINUX_SHA` in `repro.sh`. Only use `--omc PATH` to select a compiler you have verified independently. The scripts ignore the `OMC` environment variable.
+
 ```sh
-# Render with real metrics (auto-detects ../metrics.tsv and ../demo_capture.txt;
-# falls back to placeholder_* with a visible PREVIEW badge if absent):
-sh examples/macos/omega-vs-blood/render/build_video.sh
+# With a matching seed/out/omc:
+sh render/test_render.sh
+sh render/build_video.sh
 
 # Explicit paths + extract 15 PNG keyframes:
-sh examples/macos/omega-vs-blood/render/build_video.sh \
-  --metrics examples/macos/omega-vs-blood/metrics.tsv \
-  --demo examples/macos/omega-vs-blood/demo_capture.txt \
-  --out /tmp/omega_vs_blood.mp4 \
-  --keyframes /tmp/keyframes
+sh render/build_video.sh \
+  --metrics receipts/metrics.tsv \
+  --demo receipts/demo_capture.txt \
+  --out omega_vs_blood.mp4 \
+  --keyframes keyframes
 ```
+
+`--workers` selects 1 to 20 segment pipelines (default 10). `--work DIR` selects the parent for a temporary subdirectory. The build removes only its own temporary subdirectory. The capture must contain sections `--- agent 0 ---` through `--- agent 7 ---` with text, up to 8,188 stored bytes per agent and 65,536 input bytes total.
 
 ## `metrics.tsv` Schema (`KEY<TAB>VALUE`)
 
-All ratios (`size_ratio`, `attn_ratio`, `ttft_ratio`, `toks_ratio`) are auto-computed to 1 decimal place from these live inputs:
+All fields below are required. Use positive decimal values without thousands separators. The renderer computes ratios to one decimal place from hundredths. The fixed "smaller" and "faster" scenes require lower Omega size, attention and compile time, and higher Omega throughput. The renderer rejects contrary data rather than inventing a win. The file limit is 32,768 bytes, with up to 126 bytes per recognized value. These example numbers are placeholders:
 
 ```tsv
 blood_kb	667

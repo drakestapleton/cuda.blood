@@ -52,7 +52,7 @@ atomics-check: atomics-build
 	grep -F 'usage: atomics' "$(run)/usage.log"
 	# An empty or truncated result must not pass the checker.
 	set -e; for c in 00 13 21; do \
-	  if "$(run)/oracle" c $$c < /dev/null > /dev/null 2>&1; then exit 1; fi; \
+	  status=0; "$(run)/oracle" c $$c < /dev/null > /dev/null 2>&1 || status=$$?; test $$status -eq 3; \
 	done
 	# Wrong value types and types without an atomic are compile errors.
 	set -e; n=0; for bad in 'atomic_add_g_u32(p.addr, 1u64)' 'atomic_add_g_f64(p.addr, 1u64)' \
@@ -70,7 +70,7 @@ atomics-check: atomics-build
 # tried again, at most 30 times, and every attempt is printed.
 atomic_run = tries=0; until $(1) ./atomics $$args 2> gpu.stderr; do \
 	  cat gpu.stderr >&2; tries=$$((tries + 1)); test $$tries -lt 30 || exit 1; \
-	  grep -q 'cuDevicePrimaryCtxRetain failed with error 2' gpu.stderr || exit 1; \
+	  grep -Eq 'cuDevicePrimaryCtxRetain failed with error 2([^0-9]|$$)' gpu.stderr || exit 1; \
 	  sleep 10; \
 	done; cat gpu.stderr >&2
 

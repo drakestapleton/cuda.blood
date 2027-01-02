@@ -19,6 +19,7 @@ text uu_e_evp "omc: --emit-evp requires Lean 4 theorem input\n"
 text uu_e_evp_tgt "omc: Lean 4 theorem output (.evp) cannot be combined with --target, --emit-om2, --emit-ir, --sem-id, or --cubin\n"
 text uu_e_cuda_gpu "omc: unsupported GPU --target for CUDA kernel (supported: sm121, wgsl, spirv)\n"
 text uu_e_cuda_desc "omc: CUDA SM121 kernel descriptor invalid or unsupported\n"
+text uu_e_cuda_sched "omc: unsafe CUDA SM121 instruction schedule\n"
 text uu_t_emit_om2 "emit-om2"
 text uu_t_emit_ir "emit-ir"
 text uu_t_sem_id "sem-id"
@@ -414,30 +415,37 @@ fn uu_cuda_layout_params u_pc ulong to bool
   ret true
 end
 
+note S2R, LDC, LDCU and tm_ldg all produce on B0. Leave four cycles
+note before even an immediately following consumer can test the barrier.
+fn uu_cuda_wb0 to ulong
+  ret tm_qcw 4 0 7 0 1
+end
+
 fn uu_emit_cuda_prologue u_gm ulong u_gn ulong to void
   put tm_ninst 0 0
+  put tm_nbytes 0 0
   put tm_max_reg 0 0
   put tm_mut_mode 0 0
   put tm_alu_ctl 0 tm_qcw 6 7 7 0 0
   put uu_st 0 TM_NONE
   u_k = tm_emit 4 1 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE 892 1040896 0
+  tm_set_extra u_k TM_NONE 892 uu_cuda_wb0 0
   u_k = tm_emit 3 9 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE TM_SR_CTAID_X 926208 0
+  tm_set_extra u_k TM_NONE TM_SR_CTAID_X uu_cuda_wb0 0
   u_k = tm_emit 6 4 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE 864 926208 1
+  tm_set_extra u_k TM_NONE 864 uu_cuda_wb0 1
   u_k = tm_emit 3 0 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE TM_SR_TID_X 926208 0
+  tm_set_extra u_k TM_NONE TM_SR_TID_X uu_cuda_wb0 0
   if ne u_gm 0
     u_k = tm_emit 4 8 TM_NONE TM_NONE TM_NONE
-    tm_set_extra u_k TM_NONE get uu_poff u_gn 1040896 0
+    tm_set_extra u_k TM_NONE get uu_poff u_gn uu_cuda_wb0 0
   end
   u_k = tm_emit 8 9 9 TM_NONE 0
-  tm_set_extra u_k 4 0 2083328 1
+  tm_set_extra u_k 4 0 tm_qcw 6 7 7 1 0 1
   if ne u_gm 0
     u_k = tm_emit 28 TM_NONE 9 8 TM_NONE
     put uu_st 0 u_k
-    tm_set_extra u_k TM_NONE 0 2087424 0
+    tm_set_extra u_k TM_NONE 0 tm_qcw 14 7 7 0 0 0
     u_pf = ulong 2
     if eq u_gm 2
       u_pf = ulong 6
@@ -446,20 +454,20 @@ fn uu_emit_cuda_prologue u_gm ulong u_gn ulong to void
     tm_set_extra u_k TM_NONE 0 1042944 u_pf
   end
   u_k = tm_emit 7 4 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE 856 945664 1
+  tm_set_extra u_k TM_NONE 856 uu_cuda_wb0 1
 end
 
 fn uu_emit_cuda_load u_pidx ulong u_isp ulong u_areg ulong u_vreg ulong to void
   u_off = get uu_poff u_pidx
   if ne u_isp 0
     u_k = tm_emit 5 u_areg TM_NONE TM_NONE TM_NONE
-    tm_set_extra u_k TM_NONE u_off 926208 0
+    tm_set_extra u_k TM_NONE u_off uu_cuda_wb0 0
     u_k = tm_emit 9 u_areg 9 TM_NONE u_areg
-    tm_set_extra u_k TM_NONE 4 2083840 0
+    tm_set_extra u_k TM_NONE 4 tm_qcw 6 7 7 1 0 0
     tm_ldg u_vreg u_areg 0
   else
     u_k = tm_emit 4 u_vreg TM_NONE TM_NONE TM_NONE
-    tm_set_extra u_k TM_NONE u_off 1040896 0
+    tm_set_extra u_k TM_NONE u_off uu_cuda_wb0 0
   end
 end
 
@@ -576,6 +584,261 @@ fn uu_patch_sm121_s32 u_nb ulong to void
   end
 end
 
+note Replay the actual, post-patch SASS, not just the requested tm_ins controls.
+note Closed subset: R0..15, UR4:5 (16:17), P0 (18), store read (19).
+note 0 = undefined; 1 = first definition; 2 = replacement (index, address,
+note descriptor, consumed guard or completed store). Bit 7 = pending on B0.
+note Require the right version, not just a ready physical register. In
+note particular, a ready base pointer is NOT an indexed store address.
+fn uu_sm_def u_r edit ulong 20 u_d ulong u_old ulong u_new ulong to bool
+  if ne get u_r u_d u_old
+    ret false
+  end
+  put u_r u_d u_new
+  ret true
+end
+
+fn uu_sm_pair u_r view ulong 20 u_d ulong u_v ulong to bool
+  ret and eq get u_r u_d u_v eq get u_r add u_d 1 u_v
+end
+
+note Check both halves and the parameter slot, including FMA scalar operands.
+fn uu_sm_ldc u_r edit ulong 20 u_d ulong u_b ulong u_c ulong to bool
+  if eq u_c 0x800
+    if eq u_d 1
+      ret and eq u_b shl ulong 892 6 uu_sm_def u_r 1 0 129
+    end
+    if and eq u_d 8 ne get uf_cd_meta 1 0
+      if ne u_b shl get uu_poff get uf_cd_meta 2 6
+        ret false
+      end
+      ret uu_sm_def u_r 8 0 129
+    end
+  end
+  for u_j ulong 4
+    note Output and up to three operands, in descriptor order.
+    if and eq u_j 3 ne get uf_cd_meta 0 UF_CDOP_FMA
+      break
+    end
+    if eq u_b shl get uu_poff get uf_cd_meta add u_j 4 6
+      u_base = ulong 6
+      if ne u_j 0
+        if eq get uf_cd_meta add 7 u_j 0
+          if and eq u_c 0x800 eq u_d add 9 u_j
+            ret uu_sm_def u_r u_d 0 129
+          end
+          continue
+        end
+        u_base = mul 2 u_j
+        if eq u_j 3
+          u_base = ulong 14
+        end
+      end
+      if and eq u_c 0xa00 eq u_d u_base
+        if not uu_sm_pair u_r u_d 0
+          ret false
+        end
+        put u_r u_d 129
+        put u_r add u_d 1 129
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+note All variable-latency producers in this schedule share write barrier 0.
+fn uu_sm_async u_r edit ulong 20 u_a ulong u_b ulong u_c ulong to bool
+  if and eq u_a 0x00097919 and eq u_b 0 eq u_c 0x2500
+    ret uu_sm_def u_r 9 0 129
+  end
+  if and eq u_a 0x00007919 and eq u_b 0 eq u_c 0x2100
+    ret uu_sm_def u_r 0 0 129
+  end
+  if eq u_a 0xff0477ac
+    if and eq u_b shl ulong 864 5 eq u_c 0x08000800
+      ret uu_sm_def u_r 16 0 129
+    end
+    if and eq u_b shl ulong 856 5 eq u_c 0x08000a00
+      if or ne get u_r 9 2 ne get u_r 17 0
+        ret false
+      end
+      put u_r 17 130
+      ret uu_sm_def u_r 16 1 130
+    end
+    ret false
+  end
+  u_d = and shr u_a 16 255
+  if eq and u_a 0xff00ffff 0xff007b82
+    ret uu_sm_ldc u_r u_d u_b u_c
+  end
+  note LDG.E R10/11/12, desc[UR4][R2/4/14.64]. No address reuse.
+  if or ne u_b 4 ne u_c 0x0c1e1900
+    ret false
+  end
+  if not or eq u_a 0x020a7981 or eq u_a 0x040b7981 eq u_a 0x0e0c7981
+    ret false
+  end
+  if not and uu_sm_pair u_r 16 2 uu_sm_pair u_r shr u_a 24 2
+    ret false
+  end
+  ret uu_sm_def u_r u_d 0 129
+end
+
+fn uu_sm_alu u_r edit ulong 20 u_a ulong u_b ulong u_c ulong to bool
+  if eq u_a 0x09097c24
+    note IMAD R9, R9, UR4, R0
+    if or ne u_b 4 ne u_c 0x0f8e0200
+      ret false
+    end
+    if or ne get u_r 16 1 ne get u_r 0 1
+      ret false
+    end
+    ret uu_sm_def u_r 9 1 2
+  end
+  if eq and u_a 0xff00ffff 0x09007825
+    note IMAD.WIDE.U32 Rd, R9, 4, Rd
+    u_d = and shr u_a 16 255
+    if not or or eq u_d 2 eq u_d 4 or eq u_d 6 eq u_d 14
+      ret false
+    end
+    if or ne u_b 4 ne u_c or 0x078e0000 u_d
+      ret false
+    end
+    if or ne get u_r 9 2 not uu_sm_pair u_r u_d 1
+      ret false
+    end
+    put u_r u_d 2
+    put u_r add u_d 1 2
+    ret true
+  end
+  if eq u_a 0x0900720c
+    if or ne u_b 8 ne u_c or 0x03f06070 shl get uf_cd_meta 12 9
+      ret false
+    end
+    if or ne get u_r 9 2 ne get u_r 8 1
+      ret false
+    end
+    ret uu_sm_def u_r 18 0 1
+  end
+  note R13 = op(R10,R11[,R12]); RZ has no dependency.
+  if not uu_sm_pair u_r 10 1
+    ret false
+  end
+  u_ok = and eq u_a 0x0a0d7221 and eq u_c 0 or eq u_b 11 eq u_b 0x8000000b
+  if eq u_b 11
+    if and eq u_a 0x0a0d7223 eq u_c 12
+      u_ok = eq get u_r 12 1
+    end
+    u_ok = or u_ok and eq u_a 0x0a0d7220 eq u_c 0x00400000
+    u_ok = or u_ok and eq u_a 0x0a0d7210 eq u_c 0x07ffe0ff
+    u_ok = or u_ok and eq u_a 0x0a0d7224 eq u_c 0x078e02ff
+  end
+  if not u_ok
+    ret false
+  end
+  ret uu_sm_def u_r 13 0 1
+end
+
+note Mesa NAK sm70_encode.rs:set_instr_deps, calc_instr_deps.rs:process_instr,
+note sm120_instr_latencies.rs and latencies/sm100/{reg,pred}_raw.csv.
+note Conservative local floors, not measured SM121 minima: 4 on signals
+note (NAK signal-to-wait >=2), 6 on ALU, 14 on ISETP -> guard. A fixed
+note delay never retires a variable producer. B1 is only the STG read.
+fn uu_sm_step u_r edit ulong 20 u_pc ulong to bool
+  u_a = taWord u_pc 0
+  u_b = taWord u_pc 4
+  u_c = taWord u_pc 8
+  u_ctl = taWord u_pc 12
+  u_stall = and shr u_ctl 9 15
+  u_tags = and shr u_ctl 14 63
+  u_wait = shr u_ctl 20
+  if or gt u_wait 3 ne and u_ctl 511 0
+    ret false
+  end
+  if ne and u_wait 1 0
+    for u_i ulong 18
+      put u_r u_i and get u_r u_i 127
+    end
+  end
+  if ne and u_wait 2 0
+    if not uu_sm_def u_r 19 1 2
+      ret false
+    end
+  end
+  if eq u_a 0x0000794d
+    if or ne u_tags 63 or ne u_b 0 ne u_c 0x03800000
+      ret false
+    end
+    ret uu_sm_def u_r 19 2 3
+  end
+  if eq u_a 0x00fc7947
+    ret and eq u_tags 63 and eq get u_r 19 3 eq add u_pc 1 get tm_ninst 0
+  end
+  if lt u_stall 4
+    ret false
+  end
+  if eq u_a 0x7918
+    ret and eq u_tags 63 and eq u_b 0 eq u_c 0
+  end
+  if ne get u_r 19 0
+    ret false
+  end
+  if or eq u_a 0x094d eq u_a 0x894d
+    if or ne u_tags 63 or ne u_b 0 ne u_c 0x03800000
+      ret false
+    end
+    if ne get uf_cd_meta 1 add 1 shr u_a 15
+      ret false
+    end
+    ret uu_sm_def u_r 18 1 2
+  end
+  if and ne get uf_cd_meta 1 0 ne get u_r 18 2
+    if or eq and u_a 4095 0x981 eq and u_a 4095 0x986
+      ret false
+    end
+  end
+  if eq u_a 0x06007986
+    if or ne u_tags 15 or ne u_b 13 ne u_c 0x0c101904
+      ret false
+    end
+    if not and uu_sm_pair u_r 6 2 uu_sm_pair u_r 16 2
+      ret false
+    end
+    put u_r 19 1
+    ret eq get u_r 13 1
+  end
+  if eq u_tags 56
+    ret uu_sm_async u_r u_a u_b u_c
+  end
+  if or ne u_tags 63 lt u_stall 6
+    ret false
+  end
+  if and eq u_a 0x0900720c lt u_stall 14
+    ret false
+  end
+  ret uu_sm_alu u_r u_a u_b u_c
+end
+
+fn uu_sm_schedule u_nb ulong to bool
+  u_r = new ulong 20 0
+  if or gt u_nb len sh_dat gt mul get tm_ninst 0 16 u_nb
+    ret false
+  end
+  for u_i ulong u_nb bound 65536
+    put sh_dat u_i get tm_code u_i
+  end
+  if ne taCheck u_nb 0
+    ret false
+  end
+  for u_pc ulong get tm_ninst 0 bound 4096
+    if not uu_sm_step u_r u_pc
+      ret false
+    end
+  end
+  ret and eq get u_r 19 3 ne tmStallsValid 0
+end
+
 fn uu_dispatch_cuda_desc u_tgt ulong to int
   if ne u_tgt UC_TGT_SM121
     u_w0 = write 2 uu_e_cuda_gpu 0 len uu_e_cuda_gpu
@@ -590,17 +853,16 @@ fn uu_dispatch_cuda_desc u_tgt ulong to int
     ret int UF_RC_REFUSE
   end
   uu_emit_cuda_prologue get uf_cd_meta 1 get uf_cd_meta 2
-  u_out = get uf_cd_meta 4
-  u_k = tm_emit 5 6 TM_NONE TM_NONE TM_NONE
-  tm_set_extra u_k TM_NONE get uu_poff u_out 926208 0
-  u_k = tm_emit 9 6 9 TM_NONE 6
-  tm_set_extra u_k TM_NONE 4 2083840 0
   uu_emit_cuda_load get uf_cd_meta 5 get uf_cd_meta 8 2 10
   uu_emit_cuda_load get uf_cd_meta 6 get uf_cd_meta 9 4 11
   if eq get uf_cd_meta 0 UF_CDOP_FMA
     uu_emit_cuda_load get uf_cd_meta 7 get uf_cd_meta 10 14 12
   end
+  note Drain the last inputs and BOTH output pointer words before IMAD.
+  u_k = tm_emit 5 6 TM_NONE TM_NONE TM_NONE
+  tm_set_extra u_k TM_NONE get uu_poff get uf_cd_meta 4 uu_cuda_wb0 0
   tm_wait_b0
+  tm_imad_wide 6 9 4 6
   if not uu_emit_cuda_alu get uf_cd_meta 0 get uf_cd_meta 3
     u_w3 = write 2 uu_e_cuda_desc 0 len uu_e_cuda_desc
     ret int UF_RC_REFUSE
@@ -617,6 +879,10 @@ fn uu_dispatch_cuda_desc u_tgt ulong to int
     ret int UF_RC_REFUSE
   end
   uu_patch_sm121_s32 u_nb
+  if not uu_sm_schedule u_nb
+    u_w5 = write 2 uu_e_cuda_sched 0 len uu_e_cuda_sched
+    ret int UF_RC_REFUSE
+  end
   put tm_nbytes 0 u_nb
   if ne get uc_st 36 0
     ret uu_pack_cuda_cubin u_nb

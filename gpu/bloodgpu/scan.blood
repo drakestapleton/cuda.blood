@@ -111,7 +111,7 @@ priv fn check_scan(d: std.gpu.Device, mut ws: Workspace, x: std.gpu.Buf<f64>,
                    out: std.gpu.Buf<f64>) fails { std.gpu.Error } {
     check_input(d, mut ws, x)?
     if out.len != x.len { refuse("scan output length differs from the input")? }
-    if out.ptr.addr == 0 { refuse("output has no device memory")? }
+    check_input(d, mut ws, out)?
     if out.ptr.addr != x.ptr.addr && overlaps(x.ptr.addr, x.len * 8, out.ptr.addr, out.len * 8) {
         refuse("scan output partly overlaps the input")?
     }

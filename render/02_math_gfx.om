@@ -607,7 +607,7 @@ fn draw_ttft_dial cx f64 cy f64 prog f64 done bool is_cyan bool to void
     ang = add -1.5707963267948966 mul div f64 i 48.0 TAU
     ca = fcos ang
     sa = fsin ang
-    if le div f64 i 48.0 prog
+    if lt div f64 i 48.0 prog
       if is_cyan
         set_pen 0 229 255 255
       else

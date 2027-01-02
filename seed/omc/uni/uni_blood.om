@@ -38,6 +38,8 @@ const BF_TK_QMARKQMARK ulong 24
 const BF_TK_QMARK ulong 25
 const BF_TK_AT ulong 26
 const BF_TK_PIPE ulong 27
+const BF_TK_SHLEQ ulong 28
+const BF_TK_SHREQ ulong 29
 const BF_TK_ASSIGN ulong 30
 const BF_TK_PLUSEQ ulong 31
 const BF_TK_MINUSEQ ulong 32
@@ -192,9 +194,9 @@ global bf_fcnt ulong 1
 note Package manifest temp buffer
 global bf_pkg uchar *
 global bf_pkg_len ulong 1
-global bf_entry_ns uchar 64
+global bf_entry_ns uchar *
 global bf_entry_nsl ulong 1
-global bf_entry_nm uchar 64
+global bf_entry_nm uchar *
 global bf_entry_nml ulong 1
 
 note Token pools
@@ -216,6 +218,8 @@ global bf_ntok_i ulong *
 global bf_nnode ulong 1
 global bf_ch ulong *
 global bf_nch ulong 1
+global bf_pending ulong *
+global bf_npending ulong 1
 
 note Interned compound type table (indices >= 32 stored at idx - 32)
 global bf_ty_k uchar *
@@ -292,10 +296,10 @@ global bf_fn_n1 ulong 512
 global bf_fn_live uchar 512
 global bf_nfn ulong 1
 
-global bf_esc_off ulong 64
-global bf_esc_len ulong 64
+global bf_esc_off ulong *
+global bf_esc_len ulong *
 global bf_nesc ulong 1
-global bf_pro uchar 32768
+global bf_pro uchar *
 global bf_pro_len ulong 1
 const BF_SLOT_VOID ulong 999999
 
@@ -314,15 +318,15 @@ global bf_lv_mut ulong 256
 global bf_lv_depth ulong 256
 global bf_nlv ulong 1
 global bf_scope_depth ulong 1
-global bf_defers ulong 32
-global bf_defer_dep ulong 32
+global bf_defers ulong *
+global bf_defer_dep ulong *
 
 note Output buffers: bf_hdr (globals+texts) and bf_out (functions)
 global bf_hdr uchar *
 global bf_hlen ulong 1
 global bf_out uchar *
 global bf_olen ulong 1
-global bf_tmp uchar 4096
+global bf_tmp uchar *
 global bf_dig uchar 32
 
 note String literal table (deduplicated text literals)
@@ -367,14 +371,15 @@ global bf_vm_talias uchar 4
 global bf_vb_k uchar 64
 
 note Live runtime helper pruning buffer
-global bf_rt_buf uchar 131072
+global bf_scan_stack uchar *
+global bf_rt_buf uchar *
 global bf_rt_len ulong 1
-global bf_rtf_st ulong 256
-global bf_rtf_en ulong 256
-global bf_rtf_ns ulong 256
-global bf_rtf_nl ulong 256
-global bf_rtf_grp uchar 256
-global bf_rtf_live uchar 256
+global bf_rtf_st ulong *
+global bf_rtf_en ulong *
+global bf_rtf_ns ulong *
+global bf_rtf_nl ulong *
+global bf_rtf_grp uchar *
+global bf_rtf_live uchar *
 global bf_nrtf ulong 1
 global bf_vb_p ulong 64
 global bf_vb_dep ulong 1
@@ -800,6 +805,18 @@ text bf_t_add "add "
 text bf_t_sub "sub "
 text bf_t_mul "mul "
 text bf_t_div "div "
+text bf_t_rem "rem "
+text bf_t_ulong "ulong "
+text bf_t_sdiv "br_sdiv "
+text bf_t_irem "br_srem "
+text bf_t_sshr "br_sshr "
+note Blood scalar slots are ulong bit patterns. Keep signed operations typed, including
+note the operand of a conversion. Helpers absent from the bytecode table use native OM-2.
+text bf_cg_div "fn br_sdiv a ulong b ulong mn ulong to ulong\n  if and eq a mn eq b 18446744073709551615\n    trap 1\n  end\n  ret bitcast ulong div bitcast long a bitcast long b\nend\nfn br_srem a ulong b ulong mn ulong to ulong\n  if and eq a mn eq b 18446744073709551615\n    trap 1\n  end\n  ret bitcast ulong rem bitcast long a bitcast long b\nend\n"
+text bf_cg_num "fn br_sshr a ulong b ulong to ulong\n  ret bitcast ulong shr bitcast long a bitcast long b\nend\nfn br_s2f32 a ulong to ulong\n  ret ulong bitcast uint f32 bitcast long a\nend\nfn br_u2f32 a ulong to ulong\n  ret ulong bitcast uint f32 a\nend\nfn br_s2f64 a ulong to ulong\n  ret bitcast ulong f64 bitcast long a\nend\n"
+text bf_t_s2f32 "br_s2f32 "
+text bf_t_u2f32 "br_u2f32 "
+text bf_t_s2f64 "br_s2f64 "
 text bf_t_and "and "
 text bf_t_or "or "
 text bf_t_xor "xor "
@@ -1344,14 +1361,35 @@ fn bf_mk_node b_k ulong b_a ulong b_b ulong b_c ulong b_d ulong b_ti ulong to ul
   ret b_id
 end
 
-fn bf_push_ch b_nid ulong to ulong
-  b_idx = get bf_nch 0
-  if not bf_ens_ch add b_idx 1
-    ret 0
+note A parser frame owns the suffix after its mark. Nested frames append after it,
+note copy their children to the permanent pool, and rewind just their own suffix.
+fn bf_stage b_nid ulong to void
+  b_i = get bf_npending 0
+  if ge b_i len bf_pending
+    b_r = enlarge bf_pending add 64 mul b_i 2
+    if lt b_r 0
+      bf_fail_tok bf_cur bf_t_err_oom
+      ret
+    end
   end
-  put bf_ch b_idx b_nid
-  put bf_nch 0 add b_idx 1
-  ret b_idx
+  put bf_pending b_i b_nid
+  put bf_npending 0 add b_i 1
+end
+
+fn bf_commit_children b_mark ulong to ulong
+  b_base = get bf_nch 0
+  b_cnt = sub get bf_npending 0 b_mark
+  put bf_npending 0 b_mark
+  if gt b_cnt 0
+    if not bf_ens_ch add b_base b_cnt
+      ret b_base
+    end
+    for b_i ulong b_cnt bound 9223372036854775807
+      put bf_ch add b_base b_i get bf_pending add b_mark b_i
+    end
+    put bf_nch 0 add b_base b_cnt
+  end
+  ret b_base
 end
 
 fn bf_ty_intern b_k ulong b_a ulong b_b ulong to ulong
@@ -1453,6 +1491,7 @@ fn bf_reset to void
   put bf_ntok 0 0
   put bf_nnode 0 1
   put bf_nch 0 0
+  put bf_npending 0 0
   put bf_nty_cnt 0 0
   put bf_nns 0 1
   put bf_ns_off 0 0
@@ -1666,7 +1705,7 @@ fn bf_parse_pkg to void
           b_j = add b_j 1
           b_s0 = b_j
           b_dot = ulong 0
-          while lt b_j b_n bound 256
+          while lt b_j b_n bound 9223372036854775807
             b_ch = ulong get bf_pkg b_j
             if eq b_ch 34
               break
@@ -1678,27 +1717,39 @@ fn bf_parse_pkg to void
           end
           if gt b_dot 0
             b_nsl = sub sub b_dot 1 b_s0
-            if gt b_nsl 63
-              b_nsl = ulong 63
+            if gt b_nsl len bf_entry_ns
+              b_r = enlarge bf_entry_ns b_nsl
+              if lt b_r 0
+                bf_fail 0 bf_t_err_oom
+                ret
+              end
             end
-            for b_k ulong b_nsl bound 64
+            for b_k ulong b_nsl bound 9223372036854775807
               put bf_entry_ns b_k get bf_pkg add b_s0 b_k
             end
             put bf_entry_nsl 0 b_nsl
             b_nml = sub b_j b_dot
-            if gt b_nml 63
-              b_nml = ulong 63
+            if gt b_nml len bf_entry_nm
+              b_r = enlarge bf_entry_nm b_nml
+              if lt b_r 0
+                bf_fail 0 bf_t_err_oom
+                ret
+              end
             end
-            for b_k ulong b_nml bound 64
+            for b_k ulong b_nml bound 9223372036854775807
               put bf_entry_nm b_k get bf_pkg add b_dot b_k
             end
             put bf_entry_nml 0 b_nml
           else
             b_nml = sub b_j b_s0
-            if gt b_nml 63
-              b_nml = ulong 63
+            if gt b_nml len bf_entry_nm
+              b_r = enlarge bf_entry_nm b_nml
+              if lt b_r 0
+                bf_fail 0 bf_t_err_oom
+                ret
+              end
             end
-            for b_k ulong b_nml bound 64
+            for b_k ulong b_nml bound 9223372036854775807
               put bf_entry_nm b_k get bf_pkg add b_s0 b_k
             end
             put bf_entry_nml 0 b_nml
@@ -2058,10 +2109,18 @@ fn bf_lex_op b_p ulong b_end ulong b_ln ulong b_fi ulong to ulong
     ret add b_p 2
   end
   if and eq b_c 60 eq b_c2 60
+    if eq b_c3 61
+      bf_push_tok BF_TK_SHLEQ b_p 3 b_ln b_fi
+      ret add b_p 3
+    end
     bf_push_tok BF_TK_SHL b_p 2 b_ln b_fi
     ret add b_p 2
   end
   if and eq b_c 62 eq b_c2 62
+    if eq b_c3 61
+      bf_push_tok BF_TK_SHREQ b_p 3 b_ln b_fi
+      ret add b_p 3
+    end
     bf_push_tok BF_TK_SHR b_p 2 b_ln b_fi
     ret add b_p 2
   end
@@ -3051,8 +3110,15 @@ fn bf_parse_enum_body b_ns ulong b_eid ulong b_t0 ulong b_t1 ulong to void
         put bf_ev_pflen b_vi get bf_tl b_pf
         put bf_ev_pty b_vi b_pt
       end
-      while and bf_ok ne bf_pk 0 BF_TK_RBRACE bound 64
+      bf_skip_nl
+      if eq bf_pk 0 BF_TK_COMMA
         bf_set_cur add bf_cur 1
+        bf_skip_nl
+      end
+      if ne bf_pk 0 BF_TK_RBRACE
+        note The runtime's tag/payload pair cannot represent another field.
+        bf_fail_tok bf_cur bf_t_err_oom
+        ret
       end
       b_tr = bf_expect BF_TK_RBRACE
     end
@@ -3116,7 +3182,8 @@ fn bf_parse_fn_sig b_ns ulong b_fid ulong b_t0 ulong b_t1 ulong b_is_ext ulong t
     b_tc = bf_expect_nl BF_TK_COLON
     b_pt = bf_parse_type b_ns
     b_pi = get bf_nfp 0
-    if ge b_pi 4096
+    note br_args in the generated runtime has 32 slots including a method receiver.
+    if or ge b_pi 4096 ge b_pc 32
       bf_fail_tok b_pn bf_t_err_oom
       ret
     end
@@ -3247,19 +3314,19 @@ fn bf_bin_prec b_k ulong to ulong
   if eq b_k BF_TK_QMARKQMARK
     ret 4
   end
-  if eq b_k BF_TK_PIPE
+  if or eq b_k BF_TK_EQ eq b_k BF_TK_NE
     ret 5
   end
-  if eq b_k BF_TK_CARET
+  if or eq b_k BF_TK_LT or eq b_k BF_TK_LE or eq b_k BF_TK_GT eq b_k BF_TK_GE
     ret 6
   end
-  if eq b_k BF_TK_AMP
+  if eq b_k BF_TK_PIPE
     ret 7
   end
-  if or eq b_k BF_TK_EQ eq b_k BF_TK_NE
+  if eq b_k BF_TK_CARET
     ret 8
   end
-  if or eq b_k BF_TK_LT or eq b_k BF_TK_LE or eq b_k BF_TK_GT eq b_k BF_TK_GE
+  if eq b_k BF_TK_AMP
     ret 9
   end
   if or eq b_k BF_TK_SHL eq b_k BF_TK_SHR
@@ -3302,7 +3369,7 @@ fn bf_str_has_interp b_ti ulong to bool
   b_s = add get bf_ts b_ti 1
   b_end = sub add get bf_ts b_ti get bf_tl b_ti 1
   b_i = b_s
-  while lt b_i b_end bound 65536
+  while lt b_i b_end bound 9223372036854775807
     b_c = ulong get bf_src b_i
     if eq b_c 92
       b_i = add b_i 2
@@ -3340,11 +3407,10 @@ fn bf_parse_interp b_ti ulong to ulong
   b_end = sub add get bf_ts b_ti get bf_tl b_ti 1
   b_ln = get bf_tline b_ti
   b_fi = get bf_tfile b_ti
-  b_parts = new ulong 64 0
-  b_np = ulong 0
+  b_mark = get bf_npending 0
   b_seg = b_s
   b_i = b_s
-  while and lt b_i b_end bf_ok bound 65536
+  while and lt b_i b_end bf_ok bound 9223372036854775807
     b_c = ulong get bf_src b_i
     if eq b_c 92
       b_i = add b_i 2
@@ -3354,10 +3420,7 @@ fn bf_parse_interp b_ti ulong to ulong
       b_nx = ulong get bf_src add b_i 1
       if or eq b_nx 123 bf_is_alpha b_nx
         if gt b_i b_seg
-          if lt b_np 64
-            put b_parts b_np bf_mk_node BF_N_STR b_seg sub b_i b_seg 1 0 b_ti
-            b_np = add b_np 1
-          end
+          bf_stage bf_mk_node BF_N_STR b_seg sub b_i b_seg 1 0 b_ti
         end
         if eq b_nx 123
           b_es = add b_i 2
@@ -3399,10 +3462,7 @@ fn bf_parse_interp b_ti ulong to ulong
           bf_set_cur b_tstart
           b_en = bf_parse_expr false
           bf_set_cur b_saved_cur
-          if lt b_np 64
-            put b_parts b_np b_en
-            b_np = add b_np 1
-          end
+          bf_stage b_en
           b_i = add b_ee 1
           b_seg = b_i
           continue
@@ -3421,10 +3481,7 @@ fn bf_parse_interp b_ti ulong to ulong
           bf_set_cur b_tstart
           b_vn = bf_mk_node BF_N_IDENT b_tstart 0 0 0 b_tstart
           bf_set_cur b_saved_cur
-          if lt b_np 64
-            put b_parts b_np b_vn
-            b_np = add b_np 1
-          end
+          bf_stage b_vn
           b_i = b_j
           b_seg = b_i
           continue
@@ -3434,16 +3491,10 @@ fn bf_parse_interp b_ti ulong to ulong
     b_i = add b_i 1
   end
   if gt b_end b_seg
-    if lt b_np 64
-      put b_parts b_np bf_mk_node BF_N_STR b_seg sub b_end b_seg 1 0 b_ti
-      b_np = add b_np 1
-    end
+    bf_stage bf_mk_node BF_N_STR b_seg sub b_end b_seg 1 0 b_ti
   end
-  b_ch0 = get bf_nch 0
-  for b_k ulong b_np bound 64
-    b_ci = bf_push_ch get b_parts b_k
-  end
-  ret bf_mk_node BF_N_INTERP b_ch0 b_np 0 0 b_ti
+  b_ch0 = bf_commit_children b_mark
+  ret bf_mk_node BF_N_INTERP b_ch0 sub get bf_nch 0 b_ch0 0 0 b_ti
 end
 
 note Parse pattern for match / catch arm
@@ -3533,29 +3584,19 @@ end
 
 note Parse { arm1, arm2, ... } for match or catch
 fn bf_parse_arms b_ch0_out edit ulong 1 b_cnt_out edit ulong 1 to void
-  b_arms = new ulong 64 0
-  b_pats = new ulong 16 0
+  b_mark = get bf_npending 0
   b_lb = bf_expect_nl BF_TK_LBRACE
-  b_na = ulong 0
-  while bf_ok bound 128
+  while bf_ok bound 9223372036854775807
     bf_skip_nl
     if eq bf_pk 0 BF_TK_RBRACE
       break
     end
-    b_np = ulong 0
+    b_pm = get bf_npending 0
     b_ti = bf_cur
-    b_p0 = bf_parse_pat
-    if lt b_np 16
-      put b_pats b_np b_p0
-      b_np = add b_np 1
-    end
-    while eq bf_pk 0 BF_TK_PIPE bound 16
+    bf_stage bf_parse_pat
+    while and bf_ok eq bf_pk 0 BF_TK_PIPE bound 9223372036854775807
       bf_set_cur add bf_cur 1
-      b_px = bf_parse_pat
-      if lt b_np 16
-        put b_pats b_np b_px
-        b_np = add b_np 1
-      end
+      bf_stage bf_parse_pat
     end
     b_fa = bf_expect_nl BF_TK_FATARROW
     bf_skip_nl
@@ -3565,32 +3606,22 @@ fn bf_parse_arms b_ch0_out edit ulong 1 b_cnt_out edit ulong 1 to void
     else
       b_body = bf_parse_stmt_or_expr
     end
-    b_pch0 = get bf_nch 0
-    for b_k ulong b_np bound 16
-      b_ci = bf_push_ch get b_pats b_k
-    end
-    if lt b_na 64
-      put b_arms b_na bf_mk_node BF_N_ARM b_pch0 b_np b_body 0 b_ti
-      b_na = add b_na 1
-    end
+    b_pch0 = bf_commit_children b_pm
+    bf_stage bf_mk_node BF_N_ARM b_pch0 sub get bf_nch 0 b_pch0 b_body 0 b_ti
     if eq bf_pk 0 BF_TK_COMMA
       bf_set_cur add bf_cur 1
     end
   end
   b_rb = bf_expect_nl BF_TK_RBRACE
-  b_ach0 = get bf_nch 0
-  for b_j ulong b_na bound 64
-    b_ci = bf_push_ch get b_arms b_j
-  end
+  b_ach0 = bf_commit_children b_mark
   put b_ch0_out 0 b_ach0
-  put b_cnt_out 0 b_na
+  put b_cnt_out 0 sub get bf_nch 0 b_ach0
 end
 
 fn bf_parse_struct_lit b_ty_nd ulong b_ti ulong to ulong
   b_lb = bf_expect BF_TK_LBRACE
-  b_inits = new ulong 64 0
-  b_ni = ulong 0
-  while bf_ok bound 128
+  b_mark = get bf_npending 0
+  while bf_ok bound 9223372036854775807
     bf_skip_nl
     if eq bf_pk 0 BF_TK_RBRACE
       break
@@ -3604,25 +3635,18 @@ fn bf_parse_struct_lit b_ty_nd ulong b_ti ulong to ulong
     else
       b_val = bf_mk_node BF_N_IDENT b_ft 0 0 0 b_ft
     end
-    if lt b_ni 64
-      put b_inits b_ni bf_mk_node BF_N_FINIT b_ft b_val 0 0 b_ft
-      b_ni = add b_ni 1
-    end
+    bf_stage bf_mk_node BF_N_FINIT b_ft b_val 0 0 b_ft
     bf_skip_nl
     if eq bf_pk 0 BF_TK_COMMA
       bf_set_cur add bf_cur 1
     end
   end
   b_rb = bf_expect_nl BF_TK_RBRACE
-  b_ch0 = get bf_nch 0
-  for b_k ulong b_ni bound 64
-    b_ci = bf_push_ch get b_inits b_k
-  end
-  ret bf_mk_node BF_N_STRLIT b_ty_nd b_ch0 b_ni 0 b_ti
+  b_ch0 = bf_commit_children b_mark
+  ret bf_mk_node BF_N_STRLIT b_ty_nd b_ch0 sub get bf_nch 0 b_ch0 0 b_ti
 end
 
 fn bf_parse_array_lit b_ti ulong to ulong
-  b_ch_tmp = new ulong 1024 0
   bf_skip_nl
   if eq bf_pk 0 BF_TK_RBRACK
     bf_set_cur add bf_cur 1
@@ -3645,11 +3669,9 @@ fn bf_parse_array_lit b_ti ulong to ulong
     b_rb = bf_expect_nl BF_TK_RBRACK
     ret bf_mk_node BF_N_COMP b_e0 b_vt b_iter 0 b_ti
   end
-  note Support up to 1024 elements (LETTER_RANGES has 660 pairs!)
-  b_ne = ulong 0
-  put b_ch_tmp 0 b_e0
-  b_ne = ulong 1
-  while bf_ok bound 2048
+  b_mark = get bf_npending 0
+  bf_stage b_e0
+  while bf_ok bound 9223372036854775807
     bf_skip_nl
     if eq bf_pk 0 BF_TK_RBRACK
       break
@@ -3661,18 +3683,11 @@ fn bf_parse_array_lit b_ti ulong to ulong
         break
       end
     end
-    b_ex = bf_parse_expr false
-    if lt b_ne 1024
-      put b_ch_tmp b_ne b_ex
-      b_ne = add b_ne 1
-    end
+    bf_stage bf_parse_expr false
   end
   b_rb = bf_expect_nl BF_TK_RBRACK
-  b_ch0 = get bf_nch 0
-  for b_k ulong b_ne bound 1024
-    b_ci = bf_push_ch get b_ch_tmp b_k
-  end
-  ret bf_mk_node BF_N_ARRAY b_ch0 b_ne 0 0 b_ti
+  b_ch0 = bf_commit_children b_mark
+  ret bf_mk_node BF_N_ARRAY b_ch0 sub get bf_nch 0 b_ch0 0 0 b_ti
 end
 
 fn bf_parse_if b_ti ulong to ulong
@@ -3697,7 +3712,6 @@ end
 
 fn bf_parse_primary b_nostruct bool to ulong
   b_to = new ulong 1 0
-  b_inits = new ulong 8 0
   b_a0 = new ulong 1 0
   b_ac = new ulong 1 0
   b_ti = bf_cur
@@ -3779,8 +3793,8 @@ fn bf_parse_primary b_nostruct bool to ulong
     end
     if and not b_nostruct eq bf_pk 0 BF_TK_LBRACE
       b_lb = bf_expect BF_TK_LBRACE
-      b_ni = ulong 0
-      while bf_ok bound 16
+      b_mark = get bf_npending 0
+      while bf_ok bound 9223372036854775807
         bf_skip_nl
         if eq bf_pk 0 BF_TK_RBRACE
           break
@@ -3794,21 +3808,20 @@ fn bf_parse_primary b_nostruct bool to ulong
         else
           b_val = bf_mk_node BF_N_IDENT b_ft 0 0 0 b_ft
         end
-        if lt b_ni 8
-          put b_inits b_ni bf_mk_node BF_N_FINIT b_ft b_val 0 0 b_ft
-          b_ni = add b_ni 1
+        note br_pair stores the variant tag and a single payload, not a field list.
+        if gt get bf_npending 0 b_mark
+          bf_fail_tok b_ft bf_t_err_oom
+          break
         end
+        bf_stage bf_mk_node BF_N_FINIT b_ft b_val 0 0 b_ft
         bf_skip_nl
         if eq bf_pk 0 BF_TK_COMMA
           bf_set_cur add bf_cur 1
         end
       end
       b_rb = bf_expect_nl BF_TK_RBRACE
-      b_ch0 = get bf_nch 0
-      for b_j ulong b_ni bound 8
-        b_ci = bf_push_ch get b_inits b_j
-      end
-      ret bf_mk_node BF_N_DOTVAR b_vn b_ch0 2 b_ni b_ti
+      b_ch0 = bf_commit_children b_mark
+      ret bf_mk_node BF_N_DOTVAR b_vn b_ch0 2 sub get bf_nch 0 b_ch0 b_ti
     end
     ret bf_mk_node BF_N_DOTVAR b_vn 0 0 0 b_ti
   end
@@ -3903,7 +3916,6 @@ fn bf_ends_upper b_nd ulong to bool
 end
 
 fn bf_parse_postfix b_nostruct bool to ulong
-  b_args = new ulong 32 0
   b_a0 = new ulong 1 0
   b_ac = new ulong 1 0
   b_nd = bf_parse_primary b_nostruct
@@ -3925,28 +3937,25 @@ fn bf_parse_postfix b_nostruct bool to ulong
         b_gt = bf_expect BF_TK_GT
       end
       b_lp = bf_expect BF_TK_LPAREN
-      b_na = ulong 0
+      b_mark = get bf_npending 0
       while bf_ok bound 64
         bf_skip_nl
         if eq bf_pk 0 BF_TK_RPAREN
           break
         end
-        b_arg = bf_parse_expr false
-        if lt b_na 32
-          put b_args b_na b_arg
-          b_na = add b_na 1
+        if ge sub get bf_npending 0 b_mark 32
+          bf_fail_tok bf_cur bf_t_err_oom
+          break
         end
+        bf_stage bf_parse_expr false
         bf_skip_nl
         if eq bf_pk 0 BF_TK_COMMA
           bf_set_cur add bf_cur 1
         end
       end
       b_rp = bf_expect_nl BF_TK_RPAREN
-      b_ch0 = get bf_nch 0
-      for b_j ulong b_na bound 32
-        b_ci = bf_push_ch get b_args b_j
-      end
-      b_nd = bf_mk_node BF_N_CALL b_nd b_ch0 b_na b_gtok b_ti
+      b_ch0 = bf_commit_children b_mark
+      b_nd = bf_mk_node BF_N_CALL b_nd b_ch0 sub get bf_nch 0 b_ch0 b_gtok b_ti
       continue
     end
     if eq b_k BF_TK_LBRACK
@@ -4082,7 +4091,7 @@ fn bf_parse_expr b_nostruct bool to ulong
 end
 
 fn bf_is_assign_op b_k ulong to bool
-  ret and ge b_k BF_TK_ASSIGN le b_k BF_TK_CARETEQ
+  ret and ge b_k BF_TK_SHLEQ le b_k BF_TK_CARETEQ
 end
 
 fn bf_parse_stmt_or_expr to ulong
@@ -4191,9 +4200,8 @@ end
 
 fn bf_parse_block to ulong
   b_ti = bf_expect_nl BF_TK_LBRACE
-  b_stmts = new ulong 256 0
-  b_ns = ulong 0
-  while bf_ok bound 2048
+  b_mark = get bf_npending 0
+  while bf_ok bound 9223372036854775807
     bf_skip_nl_semi
     if eq bf_pk 0 BF_TK_RBRACE
       break
@@ -4202,21 +4210,14 @@ fn bf_parse_block to ulong
       bf_fail_tok bf_cur bf_t_err_eof
       break
     end
-    b_s = bf_parse_stmt_or_expr
-    if lt b_ns 256
-      put b_stmts b_ns b_s
-      b_ns = add b_ns 1
-    end
+    bf_stage bf_parse_stmt_or_expr
     if eq bf_pk 0 BF_TK_SEMI
       bf_set_cur add bf_cur 1
     end
   end
   b_rb = bf_expect_nl BF_TK_RBRACE
-  b_ch0 = get bf_nch 0
-  for b_i ulong b_ns bound 256
-    b_ci = bf_push_ch get b_stmts b_i
-  end
-  ret bf_mk_node BF_N_BLOCK b_ch0 b_ns 0 0 b_ti
+  b_ch0 = bf_commit_children b_mark
+  ret bf_mk_node BF_N_BLOCK b_ch0 sub get bf_nch 0 b_ch0 0 0 b_ti
 end
 
 fn bf_pass2 to void
@@ -4406,7 +4407,7 @@ end
 
 fn bf_is_escaped b_off ulong b_ln ulong to bool
   b_n = get bf_nesc 0
-  for b_i ulong b_n bound 64
+  for b_i ulong b_n bound 9223372036854775807
     if bf_span_eq2 get bf_esc_off b_i get bf_esc_len b_i b_off b_ln
       ret true
     end
@@ -4419,11 +4420,18 @@ fn bf_add_escaped b_off ulong b_ln ulong to void
     ret
   end
   b_n = get bf_nesc 0
-  if lt b_n 64
-    put bf_esc_off b_n b_off
-    put bf_esc_len b_n b_ln
-    put bf_nesc 0 add b_n 1
+  if or ge b_n len bf_esc_off ge b_n len bf_esc_len
+    b_nc = add 64 mul b_n 2
+    b_r0 = enlarge bf_esc_off b_nc
+    b_r1 = enlarge bf_esc_len b_nc
+    if or lt b_r0 0 lt b_r1 0
+      bf_fail 0 bf_t_err_oom
+      ret
+    end
   end
+  put bf_esc_off b_n b_off
+  put bf_esc_len b_n b_ln
+  put bf_nesc 0 add b_n 1
 end
 
 fn bf_any_mut_method b_off ulong b_ln ulong to bool
@@ -4773,7 +4781,7 @@ fn bf_resolve_entry to void
       if and eq get bf_fn_ext b_i 0 eq get bf_fn_rty b_i 0
         b_ok_nm = eq get bf_fn_nlen b_i b_enml
         if b_ok_nm
-          for b_k ulong b_enml bound 64
+          for b_k ulong b_enml bound 9223372036854775807
             if ne get bf_src add get bf_fn_noff b_i b_k get bf_entry_nm b_k
               b_ok_nm = false
               break
@@ -4788,7 +4796,7 @@ fn bf_resolve_entry to void
           b_ns = get bf_fn_ns b_i
           if and gt b_ns 0 eq get bf_ns_len b_ns b_ensl
             b_ok_ns = true
-            for b_k2 ulong b_ensl bound 64
+            for b_k2 ulong b_ensl bound 9223372036854775807
               if ne get bf_src add get bf_ns_off b_ns b_k2 get bf_entry_ns b_k2
                 b_ok_ns = false
                 break
@@ -5023,6 +5031,9 @@ fn bf_infer_std_call b_cal ulong b_a0 ulong b_ac ulong b_exp ulong to ulong
 end
 
 fn bf_infer_method_ty b_rt ulong b_mt ulong b_exp ulong to ulong
+  if and eq b_rt BF_T_F64 bf_tok_eq b_mt bf_m_to_bits
+    ret BF_T_U64
+  end
   if or bf_tok_eq b_mt bf_m_len or bf_tok_eq b_mt bf_m_pos bf_tok_eq b_mt bf_m_remaining
     ret BF_T_U64
   end
@@ -5171,6 +5182,45 @@ fn bf_infer_call_ty b_nd ulong b_exp ulong to ulong
     ret bf_infer_method_ty b_rt b_mt b_exp
   end
   ret b_exp
+end
+
+note A tree of unsuffixed literals has no declared width. Do not let its
+note fallback u64 type override the other operand or an integer annotation.
+fn bf_bare_int b_nd ulong to bool
+  b_k = ulong get bf_nk b_nd
+  if eq b_k BF_N_INT
+    ret eq get bf_nb b_nd BF_T_UNK
+  end
+  if and eq b_k BF_N_UNOP eq get bf_na b_nd BF_U_NEG
+    ret bf_bare_int get bf_nb b_nd
+  end
+  if and eq b_k BF_N_BINOP lt get bf_na b_nd BF_TK_EQ
+    ret and bf_bare_int get bf_nb b_nd bf_bare_int get bf_nc b_nd
+  end
+  ret false
+end
+
+fn bf_binary_ty b_lnd ulong b_rnd ulong b_exp ulong to ulong
+  if not bf_bare_int b_lnd
+    b_lt = bf_infer_ty b_lnd BF_T_UNK
+    if ne b_lt BF_T_UNK
+      ret b_lt
+    end
+  end
+  if bf_bare_int b_rnd
+    if bf_is_int_ty b_exp
+      ret b_exp
+    end
+    ret BF_T_U64
+  end
+  b_rt = bf_infer_ty b_rnd BF_T_UNK
+  if ne b_rt BF_T_UNK
+    ret b_rt
+  end
+  if ne b_exp BF_T_UNK
+    ret b_exp
+  end
+  ret BF_T_U64
 end
 
 fn bf_infer_ty b_nd ulong b_exp ulong to ulong
@@ -5387,7 +5437,7 @@ fn bf_infer_ty b_nd ulong b_exp ulong to ulong
     end
     put bf_scope_depth 0 add get bf_scope_depth 0 1
     b_bi = ulong 0
-    while lt add b_bi 1 b_cnt bound 256
+    while lt add b_bi 1 b_cnt bound 9223372036854775807
       b_st = get bf_ch add b_c0 b_bi
       b_sk = ulong get bf_nk b_st
       if eq b_sk BF_N_LET
@@ -5436,7 +5486,7 @@ fn bf_infer_ty b_nd ulong b_exp ulong to ulong
     b_sty = bf_infer_ty get bf_na b_nd BF_T_UNK
     b_ac = get bf_nc b_nd
     b_a0 = get bf_nb b_nd
-    for b_i ulong b_ac bound 64
+    for b_i ulong b_ac bound 9223372036854775807
       b_arm = get bf_ch add b_a0 b_i
       b_p0 = get bf_na b_arm
       b_pc = get bf_nb b_arm
@@ -5505,18 +5555,7 @@ fn bf_infer_ty b_nd ulong b_exp ulong to ulong
     if or and ge b_op BF_TK_EQ le b_op BF_TK_GE or eq b_op BF_TK_ANDAND eq b_op BF_TK_OROR
       ret BF_T_BOOL
     end
-    b_lt = bf_infer_ty get bf_nb b_nd BF_T_UNK
-    if and ne ulong get bf_nk get bf_nb b_nd BF_N_INT ne b_lt BF_T_UNK
-      ret b_lt
-    end
-    if and eq ulong get bf_nk get bf_nb b_nd BF_N_INT ne get bf_nb get bf_nb b_nd BF_T_UNK
-      ret get bf_nb get bf_nb b_nd
-    end
-    b_rt = bf_infer_ty get bf_nc b_nd b_exp
-    if ne b_rt BF_T_UNK
-      ret b_rt
-    end
-    ret b_lt
+    ret bf_binary_ty get bf_nb b_nd get bf_nc b_nd b_exp
   end
   if or eq b_k BF_N_RETURN or eq b_k BF_N_FAIL or eq b_k BF_N_BREAK eq b_k BF_N_CONT
     ret BF_T_VOID
@@ -5529,9 +5568,18 @@ note ==== PART 5: Literal Pool & Pure-OM-2 Runtime Emitter =====================
 note Decode a Blood string literal slice [b_s..b_end) into bf_tmp (returning decoded byte len)
 note Handles \n \r \t \\ \" \$ \u{HEX} and raw UTF-8 bytes
 fn bf_decode_str_bytes b_s ulong b_end ulong to ulong
+  note Every decoded escape consumes at least as many source bytes as it emits.
+  b_need = sub b_end b_s
+  if gt b_need len bf_tmp
+    b_r = enlarge bf_tmp b_need
+    if lt b_r 0
+      bf_fail 0 bf_t_err_oom
+      ret 0
+    end
+  end
   b_out = ulong 0
   b_i = b_s
-  while and lt b_i b_end lt b_out 4090 bound 65536
+  while lt b_i b_end bound 9223372036854775807
     b_c = ulong get bf_src b_i
     if and eq b_c 92 lt add b_i 1 b_end
       b_e = ulong get bf_src add b_i 1
@@ -5604,12 +5652,17 @@ end
 
 note Register decoded bytes in bf_tmp[0..b_n) into literal table; returns literal index K (for br_lits[K])
 fn bf_intern_lit b_n ulong to ulong
+  note Packed literals have a 16-bit length. br_lits has 2048 entries.
+  if gt b_n 65535
+    bf_fail 0 bf_t_err_oom
+    ret 0
+  end
   b_cnt = get bf_nlit 0
   for b_i ulong b_cnt bound 2048
     if eq get bf_lit_len b_i b_n
       b_off = get bf_lit_off b_i
       b_eq = true
-      for b_j ulong b_n bound 4096
+      for b_j ulong b_n bound 65535
         if ne get bf_lit_buf add b_off b_j get bf_tmp b_j
           b_eq = false
           break
@@ -5620,12 +5673,16 @@ fn bf_intern_lit b_n ulong to ulong
       end
     end
   end
+  if ge b_cnt 2048
+    bf_fail 0 bf_t_err_oom
+    ret 0
+  end
   b_boff = get bf_lit_blen 0
   if not bf_ens_lit add b_cnt 1 add b_boff b_n
     ret 0
   end
   b_need_hex = ulong 0
-  for b_k ulong b_n bound 4096
+  for b_k ulong b_n bound 65535
     b_c = ulong get bf_tmp b_k
     put bf_lit_buf add b_boff b_k uchar b_c
     if or and lt b_c 32 and ne b_c 10 ne b_c 9 ge b_c 127
@@ -5713,6 +5770,10 @@ fn bf_lz_pb b_c uchar to void
 end
 
 fn bf_lz_pu16 b_v ulong to void
+  if gt b_v 65535
+    bf_fail 0 bf_t_err_oom
+    ret
+  end
   bf_lz_pb uchar and b_v 255
   bf_lz_pb uchar and shr b_v 8 255
 end
@@ -5924,7 +5985,7 @@ fn bf_emit_lit_decls to void
     b_off = get bf_lit_off b_i
     b_ln = get bf_lit_len b_i
     bf_lz_pu16 b_ln
-    for b_j ulong b_ln bound 4096
+    for b_j ulong b_ln bound 65535
       bf_lz_pb get bf_lit_buf add b_off b_j
     end
   end
@@ -5948,10 +6009,15 @@ note ==== PART 6: Pure-OM-2 Code Generator =====================================
 note Prologue buffer helpers (bf_pro) for inserting exact scalar/fp decls at function start
 fn bf_p_b b_c uchar to void
   b_p = get bf_pro_len 0
-  if lt b_p 32768
-    put bf_pro b_p b_c
-    put bf_pro_len 0 add b_p 1
+  if ge b_p len bf_pro
+    b_r = enlarge bf_pro add 256 mul b_p 2
+    if lt b_r 0
+      bf_fail 0 bf_t_err_oom
+      ret
+    end
   end
+  put bf_pro b_p b_c
+  put bf_pro_len 0 add b_p 1
 end
 
 fn bf_p_t b_s view uchar * to void
@@ -6018,7 +6084,7 @@ fn bf_insert_pro b_body_pos ulong b_smax ulong b_skip_s ulong b_mcnt ulong b_nee
     end
   end
   b_k = b_skip_s
-  while lt b_k b_smax bound 1024
+  while lt b_k b_smax bound 9223372036854775807
     bf_p_b 32
     bf_p_b 32
     bf_p_b 115
@@ -6036,7 +6102,7 @@ fn bf_insert_pro b_body_pos ulong b_smax ulong b_skip_s ulong b_mcnt ulong b_nee
     b_i = sub b_i 1
     put bf_out add add b_body_pos b_plen b_i get bf_out add b_body_pos b_i
   end
-  for b_j ulong b_plen bound 32768
+  for b_j ulong b_plen bound 9223372036854775807
     put bf_out add b_body_pos b_j get bf_pro b_j
   end
   put bf_olen 0 add b_bend b_plen
@@ -6180,7 +6246,7 @@ fn bf_emit_defers b_min_depth ulong to void
   bf_o_b 10
   bf_o_t bf_t_clr_err
   b_i = b_dc
-  while gt b_i 0 bound 32
+  while gt b_i 0 bound 9223372036854775807
     b_i = sub b_i 1
     if lt get bf_defer_dep b_i b_min_depth
       break
@@ -6461,7 +6527,26 @@ fn bf_emit_float_lit b_ti ulong b_is_f32 bool b_dst ulong to void
   bf_o_b 10
 end
 
-note Emit mask/truncation for unsigned narrow type (u8/u16/u32) directly on b_dst
+note Restore canonical signed bits after narrow loads or arithmetic.
+fn bf_emit_sext b_ty ulong b_dst ulong to void
+  if or eq b_dst BF_SLOT_VOID or lt b_ty BF_T_I8 gt b_ty BF_T_I32
+    ret
+  end
+  bf_emit_wr_pfx b_dst
+  if eq b_ty BF_T_I8
+    bf_o_t bf_t_br_sx8
+  end
+  if eq b_ty BF_T_I16
+    bf_o_t bf_t_br_sx16
+  end
+  if eq b_ty BF_T_I32
+    bf_o_t bf_t_br_sx32
+  end
+  bf_o_slot b_dst
+  bf_o_b 10
+end
+
+note Emit mask/truncation for a narrow type directly on b_dst
 fn bf_emit_mask_ty b_ty ulong b_dst ulong to void
   if eq b_dst BF_SLOT_VOID
     ret
@@ -6493,6 +6578,7 @@ fn bf_emit_mask_ty b_ty ulong b_dst ulong to void
     bf_o_b 10
     ret
   end
+  bf_emit_sext b_ty b_dst
 end
 
 fn bf_small_int_imm b_nd ulong to ulong
@@ -6588,6 +6674,89 @@ fn bf_emit_or_set1 b_nd ulong b_dst ulong to void
 end
 
 note Emit binary arithmetic / bitwise / comparison op into b_dst
+note Use the same operator selection for an expression and every lvalue form.
+fn bf_emit_int_word b_op ulong b_ty ulong to void
+  if or eq b_op BF_TK_PLUS eq b_op BF_TK_PLUSEQ
+    bf_o_t bf_t_add
+  end
+  if or eq b_op BF_TK_MINUS eq b_op BF_TK_MINUSEQ
+    bf_o_t bf_t_sub
+  end
+  if or eq b_op BF_TK_STAR eq b_op BF_TK_STAREQ
+    bf_o_t bf_t_mul
+  end
+  if or eq b_op BF_TK_SLASH eq b_op BF_TK_SLASHEQ
+    if bf_is_signed_ty b_ty
+      bf_o_t bf_t_sdiv
+    else
+      bf_o_t bf_t_div
+    end
+  end
+  if or eq b_op BF_TK_PERCENT eq b_op BF_TK_PERCENTEQ
+    if bf_is_signed_ty b_ty
+      bf_o_t bf_t_irem
+    else
+      bf_o_t bf_t_rem
+    end
+  end
+  if or eq b_op BF_TK_AMP eq b_op BF_TK_AMPEQ
+    bf_o_t bf_t_and
+  end
+  if or eq b_op BF_TK_PIPE eq b_op BF_TK_PIPEEQ
+    bf_o_t bf_t_or
+  end
+  if or eq b_op BF_TK_CARET eq b_op BF_TK_CARETEQ
+    bf_o_t bf_t_xor
+  end
+  if or eq b_op BF_TK_SHL eq b_op BF_TK_SHLEQ
+    bf_o_t bf_t_shl
+  end
+  if or eq b_op BF_TK_SHR eq b_op BF_TK_SHREQ
+    if bf_is_signed_ty b_ty
+      bf_o_t bf_t_sshr
+    else
+      bf_o_t bf_t_shr
+    end
+  end
+end
+
+note MIN / -1 and MIN % -1 both trap in Blood, even when the slot is wider.
+fn bf_emit_int_end b_op ulong b_ty ulong to void
+  if bf_is_signed_ty b_ty
+    if or or eq b_op BF_TK_SLASH eq b_op BF_TK_SLASHEQ or eq b_op BF_TK_PERCENT eq b_op BF_TK_PERCENTEQ
+      b_bits = mul 8 bf_elem_stride b_ty
+      bf_o_b 32
+      bf_o_u shl 18446744073709551615 sub b_bits 1
+    end
+  end
+  bf_o_b 10
+end
+
+note The generated shift operates on a ulong slot. Check the narrower source
+note width too, leaving known-valid immediates and 64-bit shifts unchanged.
+fn bf_check_shift b_op ulong b_ty ulong b_ri ulong b_rs ulong to void
+  if not or or eq b_op BF_TK_SHL eq b_op BF_TK_SHR or eq b_op BF_TK_SHLEQ eq b_op BF_TK_SHREQ
+    ret
+  end
+  b_bits = mul 8 bf_elem_stride b_ty
+  if or eq b_bits 64 and ne b_ri 0 le b_ri b_bits
+    ret
+  end
+  bf_o_t bf_t_if
+  bf_o_t bf_t_ge
+  if eq b_ri 0
+    bf_o_slot b_rs
+  else
+    bf_o_t bf_t_ulong
+    bf_o_u sub b_ri 1
+  end
+  bf_o_b 32
+  bf_o_u b_bits
+  bf_o_b 10
+  bf_o_t bf_t_trap
+  bf_o_t bf_t_end
+end
+
 fn bf_emit_binop b_op ulong b_lnd ulong b_rnd ulong b_exp ulong b_dst ulong to void
   note Short-circuit && and ||
   if eq b_op BF_TK_ANDAND
@@ -6640,20 +6809,7 @@ fn bf_emit_binop b_op ulong b_lnd ulong b_rnd ulong b_exp ulong b_dst ulong to v
     put bf_st 12 b_om
     ret
   end
-  b_lt = bf_infer_ty b_lnd BF_T_UNK
-  b_rt = bf_infer_ty b_rnd BF_T_UNK
-  b_ot = b_lt
-  if or eq b_ot BF_T_UNK and eq ulong get bf_nk b_lnd BF_N_INT eq get bf_nb b_lnd BF_T_UNK
-    if ne b_rt BF_T_UNK
-      b_ot = b_rt
-    else
-      if ne b_exp BF_T_UNK
-        b_ot = b_exp
-      else
-        b_ot = BF_T_U64
-      end
-    end
-  end
+  b_ot = bf_binary_ty b_lnd b_rnd b_exp
   note String / bytes equality (read-only string literals skip br_ls clone)
   if and or eq b_op BF_TK_EQ eq b_op BF_TK_NE or eq b_ot BF_T_STR eq b_ot BF_T_BYTES
     b_bm = get bf_st 12
@@ -6846,50 +7002,16 @@ fn bf_emit_binop b_op ulong b_lnd ulong b_rnd ulong b_exp ulong b_dst ulong to v
     bf_emit_rd_t 0 b_ls
     bf_emit_rd_t 1 b_rs
     bf_emit_wr_pfx b_dst
-    bf_o_b 114
-    bf_o_b 101
-    bf_o_b 109
-    bf_o_b 32
+    bf_emit_int_word b_op b_ot
     bf_o_t bf_t_t0_t1
-    bf_o_b 10
+    bf_emit_int_end b_op b_ot
     bf_emit_mask_ty b_ot b_dst
     put bf_st 12 b_bm
     ret
   end
+  bf_check_shift b_op b_ot b_ri_imm b_rs
   bf_emit_wr_pfx b_dst
-  if eq b_op BF_TK_PLUS
-    bf_o_t bf_t_add
-  end
-  if eq b_op BF_TK_MINUS
-    bf_o_t bf_t_sub
-  end
-  if eq b_op BF_TK_STAR
-    bf_o_t bf_t_mul
-  end
-  if eq b_op BF_TK_SLASH
-    bf_o_t bf_t_div
-  end
-  if eq b_op BF_TK_PERCENT
-    bf_o_b 114
-    bf_o_b 101
-    bf_o_b 109
-    bf_o_b 32
-  end
-  if eq b_op BF_TK_AMP
-    bf_o_t bf_t_and
-  end
-  if eq b_op BF_TK_PIPE
-    bf_o_t bf_t_or
-  end
-  if eq b_op BF_TK_CARET
-    bf_o_t bf_t_xor
-  end
-  if eq b_op BF_TK_SHL
-    bf_o_t bf_t_shl
-  end
-  if eq b_op BF_TK_SHR
-    bf_o_t bf_t_shr
-  end
+  bf_emit_int_word b_op b_ot
   bf_o_slot b_ls
   bf_o_b 32
   if gt b_ri_imm 0
@@ -6897,7 +7019,7 @@ fn bf_emit_binop b_op ulong b_lnd ulong b_rnd ulong b_exp ulong b_dst ulong to v
   else
     bf_o_slot b_rs
   end
-  bf_o_b 10
+  bf_emit_int_end b_op b_ot
   if and ne b_op BF_TK_AMP and ne b_op BF_TK_PIPE and ne b_op BF_TK_CARET and ne b_op BF_TK_SHR and ne b_op BF_TK_SLASH ne b_op BF_TK_PERCENT
     bf_emit_mask_ty b_ot b_dst
   end
@@ -7212,6 +7334,10 @@ note Evaluate arguments for user function b_fid (with optional receiver AST node
 fn bf_emit_call_fn b_fid ulong b_recv_nd ulong b_a0 ulong b_ac ulong b_dst ulong to void
   b_aslots = new ulong 32 0
   b_alits = new ulong 32 0
+  if or gt b_ac len b_aslots and gt b_recv_nd 0 eq b_ac len b_aslots
+    bf_fail 0 bf_t_err_oom
+    ret
+  end
   b_cm = get bf_st 12
   b_p0 = get bf_fn_p0 b_fid
   b_pc = get bf_fn_pc b_fid
@@ -7279,11 +7405,14 @@ fn bf_emit_call_fn b_fid ulong b_recv_nd ulong b_a0 ulong b_ac ulong b_dst ulong
         end
       end
     end
-    if lt b_ai 32
-      put b_aslots b_ai b_sl
-      put b_alits b_ai b_lka
-    end
+    put b_aslots b_ai b_sl
+    put b_alits b_ai b_lka
     b_ai = add b_ai 1
+  end
+  if ne b_ai b_pc
+    bf_fail_tok get bf_fn_t0 b_fid bf_t_err_ty
+    put bf_st 12 b_cm
+    ret
   end
   bf_emit_user_call b_fid b_aslots b_alits b_pc b_dst
   put bf_st 12 b_cm
@@ -7818,6 +7947,34 @@ fn bf_emit_builtin_method b_base ulong b_rt ulong b_mt ulong b_a0 ulong b_ac ulo
     bf_emit_expr b_base b_rt b_dst
     ret true
   end
+  if and eq b_rt BF_T_F64 or bf_tok_eq b_mt bf_m_to_bits bf_tok_eq b_mt bf_m_to_f64
+    bf_emit_expr b_base b_rt b_dst
+    ret true
+  end
+  if and eq b_rt BF_T_F32 bf_tok_eq b_mt bf_m_to_f32
+    bf_emit_expr b_base b_rt b_dst
+    ret true
+  end
+  if and bf_tok_eq b_mt bf_m_to_f32 or bf_is_signed_ty b_rt eq b_rt BF_T_U64
+    b_rs = bf_eval_to_slot b_base b_rt
+    bf_emit_wr_pfx b_dst
+    if bf_is_signed_ty b_rt
+      bf_o_t bf_t_s2f32
+    else
+      bf_o_t bf_t_u2f32
+    end
+    bf_o_slot b_rs
+    bf_o_b 10
+    ret true
+  end
+  if and bf_tok_eq b_mt bf_m_to_f64 bf_is_signed_ty b_rt
+    b_rs = bf_eval_to_slot b_base b_rt
+    bf_emit_wr_pfx b_dst
+    bf_o_t bf_t_s2f64
+    bf_o_slot b_rs
+    bf_o_b 10
+    ret true
+  end
   if bf_tok_eq b_mt bf_m_to_f32
     b_rs = bf_eval_to_slot b_base b_rt
     bf_emit_rd_t 0 b_rs
@@ -8269,6 +8426,10 @@ note Emit GpuSys.bc_* call (read-only string literal args skip br_ls clone)
 fn bf_emit_ext_call b_efid ulong b_mt ulong b_a0 ulong b_ac ulong b_dst ulong to void
   b_aslots = new ulong 16 0
   b_alits = new ulong 16 0
+  if gt b_ac len b_aslots
+    bf_fail_tok b_mt bf_t_err_oom
+    ret
+  end
   b_p0 = get bf_fn_p0 b_efid
   b_pc = get bf_fn_pc b_efid
   b_em = get bf_st 12
@@ -8786,7 +8947,7 @@ fn bf_try_emit_packed_match b_a0 ulong b_ac ulong b_sty ulong b_scrs ulong b_exp
   b_maxk = ulong 0
   b_maxv = ulong 0
   b_nlit = ulong 0
-  for b_i ulong b_ac bound 64
+  for b_i ulong b_ac bound 9223372036854775807
     b_arm = get bf_ch add b_a0 b_i
     b_p0 = get bf_na b_arm
     b_pc = get bf_nb b_arm
@@ -8802,7 +8963,7 @@ fn bf_try_emit_packed_match b_a0 ulong b_ac ulong b_sty ulong b_scrs ulong b_exp
     if gt b_bv b_maxv
       b_maxv = b_bv
     end
-    for b_j ulong b_pc bound 32
+    for b_j ulong b_pc bound 9223372036854775807
       b_pat = get bf_ch add b_p0 b_j
       b_pk = ulong get bf_nk b_pat
       if eq b_pk BF_N_INT
@@ -8937,7 +9098,7 @@ fn bf_emit_match b_nd ulong b_exp ulong b_dst ulong to void
     ret
   end
   b_all_single = true
-  for b_ci ulong b_ac bound 64
+  for b_ci ulong b_ac bound 9223372036854775807
     b_carm = get bf_ch add b_a0 b_ci
     if ne get bf_nb b_carm 1
       b_all_single = false
@@ -8956,7 +9117,7 @@ fn bf_emit_match b_nd ulong b_exp ulong b_dst ulong to void
   b_mm = get bf_st 12
   if b_all_single
     b_open = ulong 0
-    for b_i ulong b_ac bound 64
+    for b_i ulong b_ac bound 9223372036854775807
       put bf_st 12 b_mm
       b_arm = get bf_ch add b_a0 b_i
       b_pat = get bf_ch get bf_na b_arm
@@ -8987,7 +9148,7 @@ fn bf_emit_match b_nd ulong b_exp ulong b_dst ulong to void
         break
       end
     end
-    for b_e ulong b_open bound 64
+    for b_e ulong b_open bound 9223372036854775807
       bf_o_t bf_t_end
     end
     put bf_st 12 b_m0
@@ -8996,7 +9157,7 @@ fn bf_emit_match b_nd ulong b_exp ulong b_dst ulong to void
   b_ms = bf_alloc_slot
   bf_emit_wr_imm b_ms 0
   b_mm = get bf_st 12
-  for b_i ulong b_ac bound 64
+  for b_i ulong b_ac bound 9223372036854775807
     put bf_st 12 b_mm
     b_arm = get bf_ch add b_a0 b_i
     b_p0 = get bf_na b_arm
@@ -9013,7 +9174,7 @@ fn bf_emit_match b_nd ulong b_exp ulong b_dst ulong to void
     bf_o_b 10
     put b_btok 0 0
     put b_bty 0 BF_T_UNK
-    for b_j ulong b_pc bound 16
+    for b_j ulong b_pc bound 9223372036854775807
       bf_emit_pat_chk get bf_ch add b_p0 b_j b_scrs b_sty b_btok b_bty
     end
     bf_o_t bf_t_if_t0
@@ -9064,7 +9225,7 @@ fn bf_emit_trycatch b_nd ulong b_exp ulong b_dst ulong to void
   bf_emit_wr_imm b_ms 0
   b_btok = new ulong 1 0
   b_bty = new ulong 1 0
-  for b_i ulong b_ac bound 32
+  for b_i ulong b_ac bound 9223372036854775807
     b_arm = get bf_ch add b_a0 b_i
     b_p0 = get bf_na b_arm
     b_pc = get bf_nb b_arm
@@ -9076,7 +9237,7 @@ fn bf_emit_trycatch b_nd ulong b_exp ulong b_dst ulong to void
     bf_o_b 10
     put b_btok 0 0
     put b_bty 0 BF_T_UNK
-    for b_j ulong b_pc bound 16
+    for b_j ulong b_pc bound 9223372036854775807
       bf_emit_pat_chk get bf_ch add b_p0 b_j b_ets BF_T_U64 b_btok b_bty
     end
     bf_o_t bf_t_if_t0
@@ -9192,7 +9353,7 @@ fn bf_emit_struct_lit b_nd ulong b_dst ulong to void
     end
   end
   note Initialize explicitly provided fields
-  for b_i ulong b_cc bound 64
+  for b_i ulong b_cc bound 9223372036854775807
     put bf_st 12 b_fm
     b_in = get bf_ch add b_c0 b_i
     b_ft = get bf_na b_in
@@ -9292,7 +9453,7 @@ fn bf_ast_writes_param b_nd ulong b_poff ulong b_plen ulong to bool
   if or eq b_k BF_N_BLOCK or eq b_k BF_N_ARRAY eq b_k BF_N_INTERP
     b_c02 = get bf_na b_nd
     b_cc2 = get bf_nb b_nd
-    for b_i2 ulong b_cc2 bound 1024
+    for b_i2 ulong b_cc2 bound 9223372036854775807
       if bf_ast_writes_param get bf_ch add b_c02 b_i2 b_poff b_plen
         ret true
       end
@@ -9305,7 +9466,7 @@ fn bf_ast_writes_param b_nd ulong b_poff ulong b_plen ulong to bool
     end
     b_c03 = get bf_nb b_nd
     b_cc3 = get bf_nc b_nd
-    for b_i3 ulong b_cc3 bound 128
+    for b_i3 ulong b_cc3 bound 9223372036854775807
       if bf_ast_writes_param get bf_ch add b_c03 b_i3 b_poff b_plen
         ret true
       end
@@ -9439,7 +9600,7 @@ fn bf_for_ast_w_safe b_nd ulong b_onlv ulong to bool
   if or eq b_k BF_N_BLOCK or eq b_k BF_N_ARRAY eq b_k BF_N_INTERP
     b_c02 = get bf_na b_nd
     b_cc2 = get bf_nb b_nd
-    for b_i2 ulong b_cc2 bound 1024
+    for b_i2 ulong b_cc2 bound 9223372036854775807
       if not bf_for_ast_w_safe get bf_ch add b_c02 b_i2 b_onlv
         ret false
       end
@@ -9449,7 +9610,7 @@ fn bf_for_ast_w_safe b_nd ulong b_onlv ulong to bool
   if eq b_k BF_N_STRLIT
     b_c0s = get bf_nb b_nd
     b_ccs = get bf_nc b_nd
-    for b_is ulong b_ccs bound 128
+    for b_is ulong b_ccs bound 9223372036854775807
       if not bf_for_ast_w_safe get bf_ch add b_c0s b_is b_onlv
         ret false
       end
@@ -9481,7 +9642,7 @@ fn bf_for_ast_w_safe b_nd ulong b_onlv ulong to bool
     end
     b_c03 = get bf_nb b_nd
     b_cc3 = get bf_nc b_nd
-    for b_i3 ulong b_cc3 bound 128
+    for b_i3 ulong b_cc3 bound 9223372036854775807
       if not bf_for_ast_w_safe get bf_ch add b_c03 b_i3 b_onlv
         ret false
       end
@@ -9590,7 +9751,7 @@ fn bf_ast_has_cont b_nd ulong to bool
   if eq b_k BF_N_BLOCK
     b_c0 = get bf_na b_nd
     b_cc = get bf_nb b_nd
-    for b_i ulong b_cc bound 256
+    for b_i ulong b_cc bound 9223372036854775807
       if bf_ast_has_cont get bf_ch add b_c0 b_i
         ret true
       end
@@ -9609,7 +9770,7 @@ fn bf_ast_has_cont b_nd ulong to bool
   if eq b_k BF_N_MATCH
     b_a0 = get bf_nb b_nd
     b_ac = get bf_nc b_nd
-    for b_mi ulong b_ac bound 64
+    for b_mi ulong b_ac bound 9223372036854775807
       if bf_ast_has_cont get bf_nc get bf_ch add b_a0 b_mi
         ret true
       end
@@ -9622,7 +9783,7 @@ fn bf_ast_has_cont b_nd ulong to bool
     end
     b_ca0 = get bf_nb b_nd
     b_cac = get bf_nc b_nd
-    for b_ci ulong b_cac bound 32
+    for b_ci ulong b_cac bound 9223372036854775807
       if bf_ast_has_cont get bf_nc get bf_ch add b_ca0 b_ci
         ret true
       end
@@ -10019,28 +10180,9 @@ fn bf_emit_assign b_nd ulong to void
           if eq b_ri 0
             b_vs = bf_eval_to_slot b_rhs b_lt
           end
+          bf_check_shift b_op b_lt b_ri b_vs
           bf_emit_wr_pfx b_sl
-          if eq b_op BF_TK_PLUSEQ
-            bf_o_t bf_t_add
-          end
-          if eq b_op BF_TK_MINUSEQ
-            bf_o_t bf_t_sub
-          end
-          if eq b_op BF_TK_STAREQ
-            bf_o_t bf_t_mul
-          end
-          if eq b_op BF_TK_SLASHEQ
-            bf_o_t bf_t_div
-          end
-          if eq b_op BF_TK_AMPEQ
-            bf_o_t bf_t_and
-          end
-          if eq b_op BF_TK_PIPEEQ
-            bf_o_t bf_t_or
-          end
-          if eq b_op BF_TK_CARETEQ
-            bf_o_t bf_t_xor
-          end
+          bf_emit_int_word b_op b_lt
           bf_o_slot b_sl
           bf_o_b 32
           if gt b_ri 0
@@ -10048,7 +10190,7 @@ fn bf_emit_assign b_nd ulong to void
           else
             bf_o_slot b_vs
           end
-          bf_o_b 10
+          bf_emit_int_end b_op b_lt
           if and ne b_op BF_TK_AMPEQ and ne b_op BF_TK_PIPEEQ and ne b_op BF_TK_CARETEQ ne b_op BF_TK_SLASHEQ
             bf_emit_mask_ty b_lt b_sl
           end
@@ -10092,6 +10234,7 @@ fn bf_emit_assign b_nd ulong to void
     bf_o_b 32
     bf_o_u b_esz
     bf_o_b 10
+    bf_emit_sext b_lt b_os
     bf_emit_rd_t 0 b_os
     bf_emit_rd_t 1 b_vs
     if or eq b_lt BF_T_F32 eq b_lt BF_T_F64
@@ -10116,30 +10259,11 @@ fn bf_emit_assign b_nd ulong to void
       bf_o_u b_fop
       bf_o_b 10
     else
+      bf_check_shift b_op b_lt 0 b_vs
       bf_emit_wr_pfx b_vs
-      if eq b_op BF_TK_PLUSEQ
-        bf_o_t bf_t_add
-      end
-      if eq b_op BF_TK_MINUSEQ
-        bf_o_t bf_t_sub
-      end
-      if eq b_op BF_TK_STAREQ
-        bf_o_t bf_t_mul
-      end
-      if eq b_op BF_TK_SLASHEQ
-        bf_o_t bf_t_div
-      end
-      if eq b_op BF_TK_AMPEQ
-        bf_o_t bf_t_and
-      end
-      if eq b_op BF_TK_PIPEEQ
-        bf_o_t bf_t_or
-      end
-      if eq b_op BF_TK_CARETEQ
-        bf_o_t bf_t_xor
-      end
+      bf_emit_int_word b_op b_lt
       bf_o_t bf_t_t0_t1
-      bf_o_b 10
+      bf_emit_int_end b_op b_lt
       bf_emit_mask_ty b_lt b_vs
     end
     bf_o_t bf_t_br_sset
@@ -10192,6 +10316,7 @@ fn bf_emit_assign b_nd ulong to void
     bf_o_u b_esz
     bf_o_b 10
   end
+  bf_emit_sext b_lt b_os
   bf_emit_rd_t 0 b_os
   bf_emit_rd_t 1 b_vs
   if or eq b_lt BF_T_F32 eq b_lt BF_T_F64
@@ -10216,30 +10341,11 @@ fn bf_emit_assign b_nd ulong to void
     bf_o_u b_fop
     bf_o_b 10
   else
+    bf_check_shift b_op b_lt 0 b_vs
     bf_emit_wr_pfx b_vs
-    if eq b_op BF_TK_PLUSEQ
-      bf_o_t bf_t_add
-    end
-    if eq b_op BF_TK_MINUSEQ
-      bf_o_t bf_t_sub
-    end
-    if eq b_op BF_TK_STAREQ
-      bf_o_t bf_t_mul
-    end
-    if eq b_op BF_TK_SLASHEQ
-      bf_o_t bf_t_div
-    end
-    if eq b_op BF_TK_AMPEQ
-      bf_o_t bf_t_and
-    end
-    if eq b_op BF_TK_PIPEEQ
-      bf_o_t bf_t_or
-    end
-    if eq b_op BF_TK_CARETEQ
-      bf_o_t bf_t_xor
-    end
+    bf_emit_int_word b_op b_lt
     bf_o_t bf_t_t0_t1
-    bf_o_b 10
+    bf_emit_int_end b_op b_lt
     bf_emit_mask_ty b_lt b_vs
   end
   if eq b_esz 8
@@ -10271,16 +10377,7 @@ fn bf_emit_cond_if b_cond ulong b_neg bool to void
     if and ge b_op BF_TK_EQ le b_op BF_TK_GE
       b_lnd = get bf_nb b_cond
       b_rnd = get bf_nc b_cond
-      b_lt = bf_infer_ty b_lnd BF_T_UNK
-      b_rt = bf_infer_ty b_rnd BF_T_UNK
-      b_ot = b_lt
-      if or eq b_ot BF_T_UNK and eq ulong get bf_nk b_lnd BF_N_INT eq get bf_nb b_lnd BF_T_UNK
-        if ne b_rt BF_T_UNK
-          b_ot = b_rt
-        else
-          b_ot = BF_T_U64
-        end
-      end
+      b_ot = bf_binary_ty b_lnd b_rnd BF_T_UNK
       if or bf_is_int_ty b_ot or eq b_ot BF_T_BOOL eq bf_ty_kind b_ot BF_TKIND_ENUM
         b_cm = get bf_st 12
         b_ls = bf_eval_to_slot b_lnd b_ot
@@ -10455,7 +10552,7 @@ fn bf_emit_expr b_nd ulong b_exp ulong b_dst ulong to void
     bf_o_u 1
     bf_o_b 10
     b_im = get bf_st 12
-    for b_i ulong b_cc bound 64
+    for b_i ulong b_cc bound 9223372036854775807
       put bf_st 12 b_im
       b_p = get bf_ch add b_c0 b_i
       b_lk = bf_str_lit_idx b_p
@@ -10846,6 +10943,7 @@ fn bf_emit_expr b_nd ulong b_exp ulong b_dst ulong to void
       bf_o_u b_esz
       bf_o_b 10
     end
+    bf_emit_sext bf_seq_elem_ty b_bt b_dst
     put bf_st 12 b_im
     ret
   end
@@ -10895,7 +10993,7 @@ fn bf_emit_expr b_nd ulong b_exp ulong b_dst ulong to void
     bf_o_u b_esz
     bf_o_b 10
     b_am = get bf_st 12
-    for b_i ulong b_cc bound 1024
+    for b_i ulong b_cc bound 9223372036854775807
       put bf_st 12 b_am
       b_vs = bf_alloc_slot
       bf_emit_expr get bf_ch add b_c0 b_i b_et b_vs
@@ -11058,7 +11156,7 @@ fn bf_emit_expr b_nd ulong b_exp ulong b_dst ulong to void
     b_d0 = get bf_st 14
     b_c0 = get bf_na b_nd
     b_cc = get bf_nb b_nd
-    for b_i ulong b_cc bound 256
+    for b_i ulong b_cc bound 9223372036854775807
       b_st = get bf_ch add b_c0 b_i
       if eq add b_i 1 b_cc
         bf_emit_expr b_st b_exp b_dst
@@ -11427,11 +11525,18 @@ fn bf_emit_expr b_nd ulong b_exp ulong b_dst ulong to void
   end
   if eq b_k BF_N_DEFER
     b_dc = get bf_st 14
-    if lt b_dc 32
-      put bf_defers b_dc get bf_na b_nd
-      put bf_defer_dep b_dc get bf_scope_depth 0
-      put bf_st 14 add b_dc 1
+    if or ge b_dc len bf_defers ge b_dc len bf_defer_dep
+      b_nc = add 32 mul b_dc 2
+      b_r0 = enlarge bf_defers b_nc
+      b_r1 = enlarge bf_defer_dep b_nc
+      if or lt b_r0 0 lt b_r1 0
+        bf_fail_tok get bf_ntok_i b_nd bf_t_err_oom
+        ret
+      end
     end
+    put bf_defers b_dc get bf_na b_nd
+    put bf_defer_dep b_dc get bf_scope_depth 0
+    put bf_st 14 add b_dc 1
     bf_emit_wr_imm b_dst 0
     ret
   end
@@ -11540,7 +11645,7 @@ fn bf_emit_init_consts to void
       b_cc = get bf_nb b_ast
       b_mono = ulong 1
       b_prev = ulong 0
-      for b_j ulong b_cc bound 1024
+      for b_j ulong b_cc bound 9223372036854775807
         b_pair = get bf_ch add b_c0 b_j
         b_p0 = get bf_na b_pair
         b_v0 = get bf_na get bf_ch b_p0
@@ -11554,7 +11659,7 @@ fn bf_emit_init_consts to void
       bf_lz_pb uchar b_mono
       bf_lz_pu16 b_cc
       b_prev = ulong 0
-      for b_j2 ulong b_cc bound 1024
+      for b_j2 ulong b_cc bound 9223372036854775807
         b_pair2 = get bf_ch add b_c0 b_j2
         b_p02 = get bf_na b_pair2
         b_v02 = get bf_na get bf_ch b_p02
@@ -13303,8 +13408,24 @@ fn bf_has_cold_io b_ost ulong b_oen ulong to bool
   ret gt bf_vm_has_substr b_ost b_oen bf_v_bc_dsk 0
 end
 
+note Both scans finish their stack walk before starting another scan.
+fn bf_scan_push b_dep ulong b_loop bool to bool
+  if ge b_dep len bf_scan_stack
+    b_r = enlarge bf_scan_stack add 64 mul b_dep 2
+    if lt b_r 0
+      bf_fail 0 bf_t_err_oom
+      ret false
+    end
+  end
+  if b_loop
+    put bf_scan_stack b_dep 1
+  else
+    put bf_scan_stack b_dep 0
+  end
+  ret true
+end
+
 fn bf_vm_max_ldep b_ost ulong b_oen ulong to ulong
-  b_stk = new uchar 64 0
   b_dep = ulong 0
   b_ldep = ulong 0
   b_max = ulong 0
@@ -13329,30 +13450,28 @@ fn bf_vm_max_ldep b_ost ulong b_oen ulong to ulong
       b_s = add b_s 1
     end
     if and lt add b_s 2 b_le and eq get bf_out b_s 105 and eq get bf_out add b_s 1 102 eq get bf_out add b_s 2 32
-      if lt b_dep 64
-        put b_stk b_dep 0
-        b_dep = add b_dep 1
+      if not bf_scan_push b_dep false
+        ret 0
       end
+      b_dep = add b_dep 1
     else
       if and lt add b_s 5 b_le and eq get bf_out b_s 119 and eq get bf_out add b_s 1 104 and eq get bf_out add b_s 2 105 and eq get bf_out add b_s 3 108 eq get bf_out add b_s 4 101
         b_is9 = gt bf_vm_has_substr b_s b_le bf_v_wh9 0
-        if lt b_dep 64
-          if b_is9
-            put b_stk b_dep 1
-            b_ldep = add b_ldep 1
-            if gt b_ldep b_max
-              b_max = b_ldep
-            end
-          else
-            put b_stk b_dep 0
-          end
-          b_dep = add b_dep 1
+        if not bf_scan_push b_dep b_is9
+          ret 0
         end
+        if b_is9
+          b_ldep = add b_ldep 1
+          if gt b_ldep b_max
+            b_max = b_ldep
+          end
+        end
+        b_dep = add b_dep 1
       else
         if and eq sub b_le b_s 3 and eq get bf_out b_s 101 and eq get bf_out add b_s 1 110 eq get bf_out add b_s 2 100
           if gt b_dep 0
             b_dep = sub b_dep 1
-            if ne get b_stk b_dep 0
+            if ne get bf_scan_stack b_dep 0
               b_ldep = sub b_ldep 1
             end
           end
@@ -13438,7 +13557,6 @@ fn bf_fn_calls_tier b_ost ulong b_oen ulong b_tgt ulong to bool
 end
 
 fn bf_promote_hot_callees b_self ulong b_ost ulong b_oen ulong b_req_loop bool b_max_sz ulong to void
-  b_stk = new uchar 64 0
   b_dep = ulong 0
   b_ldep = ulong 0
   b_srec = false
@@ -13463,27 +13581,25 @@ fn bf_promote_hot_callees b_self ulong b_ost ulong b_oen ulong b_req_loop bool b
       b_s = add b_s 1
     end
     if and lt add b_s 2 b_le and eq get bf_out b_s 105 and eq get bf_out add b_s 1 102 eq get bf_out add b_s 2 32
-      if lt b_dep 64
-        put b_stk b_dep 0
-        b_dep = add b_dep 1
+      if not bf_scan_push b_dep false
+        ret
       end
+      b_dep = add b_dep 1
     else
       if and lt add b_s 5 b_le and eq get bf_out b_s 119 and eq get bf_out add b_s 1 104 and eq get bf_out add b_s 2 105 and eq get bf_out add b_s 3 108 eq get bf_out add b_s 4 101
         b_is9 = gt bf_vm_has_substr b_s b_le bf_v_wh9 0
-        if lt b_dep 64
-          if b_is9
-            put b_stk b_dep 1
-            b_ldep = add b_ldep 1
-          else
-            put b_stk b_dep 0
-          end
-          b_dep = add b_dep 1
+        if not bf_scan_push b_dep b_is9
+          ret
         end
+        if b_is9
+          b_ldep = add b_ldep 1
+        end
+        b_dep = add b_dep 1
       else
         if and eq sub b_le b_s 3 and eq get bf_out b_s 101 and eq get bf_out add b_s 1 110 eq get bf_out add b_s 2 100
           if gt b_dep 0
             b_dep = sub b_dep 1
-            if ne get b_stk b_dep 0
+            if ne get bf_scan_stack b_dep 0
               b_ldep = sub b_ldep 1
             end
           end
@@ -14066,31 +14182,57 @@ fn bf_rt_is_idch b_c ulong to bool
   ret or and ge b_c 97 le b_c 122 or and ge b_c 48 le b_c 57 eq b_c 95
 end
 
+fn bf_ens_rtf b_k ulong to bool
+  if lt b_k len bf_rtf_st
+    ret true
+  end
+  b_nc = add 64 mul b_k 2
+  b_r1 = enlarge bf_rtf_en b_nc
+  b_r2 = enlarge bf_rtf_ns b_nc
+  b_r3 = enlarge bf_rtf_nl b_nc
+  b_r4 = enlarge bf_rtf_grp b_nc
+  b_r5 = enlarge bf_rtf_live b_nc
+  if or lt b_r1 0 or lt b_r2 0 or lt b_r3 0 or lt b_r4 0 lt b_r5 0
+    bf_fail 0 bf_t_err_oom
+    ret false
+  end
+  b_r0 = enlarge bf_rtf_st b_nc
+  if lt b_r0 0
+    bf_fail 0 bf_t_err_oom
+    ret false
+  end
+  ret true
+end
+
 fn bf_rt_add_txt b_s view uchar * b_grp ulong to void
   b_n = len b_s
   b_p = get bf_rt_len 0
-  if gt add b_p b_n 131072
-    ret
+  if gt add b_p b_n len bf_rt_buf
+    b_r = enlarge bf_rt_buf add mul b_p 2 b_n
+    if lt b_r 0
+      bf_fail 0 bf_t_err_oom
+      ret
+    end
   end
-  for b_i ulong b_n bound 131072
+  for b_i ulong b_n bound 9223372036854775807
     put bf_rt_buf add b_p b_i get b_s b_i
   end
   b_end = add b_p b_n
   put bf_rt_len 0 b_end
   b_q = b_p
-  while lt b_q b_end bound 131072
+  while lt b_q b_end bound 9223372036854775807
     if le add b_q 6 b_end
       if and eq get bf_rt_buf b_q 102 and eq get bf_rt_buf add b_q 1 110 and eq get bf_rt_buf add b_q 2 32 and eq get bf_rt_buf add b_q 3 98 and eq get bf_rt_buf add b_q 4 114 eq get bf_rt_buf add b_q 5 95
         b_ns = add b_q 3
         b_ne = add b_q 6
-        while lt b_ne b_end bound 64
+        while lt b_ne b_end bound 9223372036854775807
           if not bf_rt_is_idch ulong get bf_rt_buf b_ne
             break
           end
           b_ne = add b_ne 1
         end
         b_fe = b_ne
-        while lt b_fe b_end bound 65536
+        while lt b_fe b_end bound 9223372036854775807
           if le add b_fe 5 b_end
             if and eq get bf_rt_buf b_fe 10 and eq get bf_rt_buf add b_fe 1 101 and eq get bf_rt_buf add b_fe 2 110 and eq get bf_rt_buf add b_fe 3 100 eq get bf_rt_buf add b_fe 4 10
               b_fe = add b_fe 5
@@ -14100,15 +14242,16 @@ fn bf_rt_add_txt b_s view uchar * b_grp ulong to void
           b_fe = add b_fe 1
         end
         b_k = get bf_nrtf 0
-        if lt b_k 256
-          put bf_rtf_st b_k b_q
-          put bf_rtf_en b_k b_fe
-          put bf_rtf_ns b_k b_ns
-          put bf_rtf_nl b_k sub b_ne b_ns
-          put bf_rtf_grp b_k uchar b_grp
-          put bf_rtf_live b_k 0
-          put bf_nrtf 0 add b_k 1
+        if not bf_ens_rtf b_k
+          ret
         end
+        put bf_rtf_st b_k b_q
+        put bf_rtf_en b_k b_fe
+        put bf_rtf_ns b_k b_ns
+        put bf_rtf_nl b_k sub b_ne b_ns
+        put bf_rtf_grp b_k uchar b_grp
+        put bf_rtf_live b_k 0
+        put bf_nrtf 0 add b_k 1
         b_q = b_fe
         continue
       end
@@ -14120,11 +14263,11 @@ end
 fn bf_rt_mark_buf b_src ulong b_s ulong b_ln ulong to void
   note b_src: 0=bf_out, 1=bf_rt_buf
   b_cnt = get bf_nrtf 0
-  for b_k ulong b_cnt bound 256
+  for b_k ulong b_cnt bound 9223372036854775807
     if eq get bf_rtf_nl b_k b_ln
       b_ns = get bf_rtf_ns b_k
       b_eq = true
-      for b_j ulong b_ln bound 64
+      for b_j ulong b_ln bound 9223372036854775807
         b_c = uchar 0
         if eq b_src 0
           b_c = get bf_out add b_s b_j
@@ -14148,11 +14291,11 @@ end
 
 fn bf_rt_mark_txt b_s view uchar * b_off ulong b_ln ulong to void
   b_cnt = get bf_nrtf 0
-  for b_k ulong b_cnt bound 256
+  for b_k ulong b_cnt bound 9223372036854775807
     if eq get bf_rtf_nl b_k b_ln
       b_ns = get bf_rtf_ns b_k
       b_eq = true
-      for b_j ulong b_ln bound 64
+      for b_j ulong b_ln bound 9223372036854775807
         if ne get b_s add b_off b_j get bf_rt_buf add b_ns b_j
           b_eq = false
           break
@@ -14170,10 +14313,10 @@ end
 
 fn bf_rt_scan_out b_s ulong b_e ulong to void
   b_i = b_s
-  while lt add b_i 3 b_e bound 16777216
+  while lt add b_i 3 b_e bound 9223372036854775807
     if and eq get bf_out b_i 98 and eq get bf_out add b_i 1 114 eq get bf_out add b_i 2 95
       b_j = add b_i 3
-      while lt b_j b_e bound 64
+      while lt b_j b_e bound 9223372036854775807
         if not bf_rt_is_idch ulong get bf_out b_j
           break
         end
@@ -14189,10 +14332,10 @@ end
 
 fn bf_rt_scan_rtbuf b_s ulong b_e ulong to void
   b_i = b_s
-  while lt add b_i 3 b_e bound 131072
+  while lt add b_i 3 b_e bound 9223372036854775807
     if and eq get bf_rt_buf b_i 98 and eq get bf_rt_buf add b_i 1 114 eq get bf_rt_buf add b_i 2 95
       b_j = add b_i 3
-      while lt b_j b_e bound 64
+      while lt b_j b_e bound 9223372036854775807
         if not bf_rt_is_idch ulong get bf_rt_buf b_j
           break
         end
@@ -14209,10 +14352,10 @@ end
 fn bf_rt_scan_txt b_s view uchar * to void
   b_n = len b_s
   b_i = ulong 0
-  while lt add b_i 3 b_n bound 131072
+  while lt add b_i 3 b_n bound 9223372036854775807
     if and eq get b_s b_i 98 and eq get b_s add b_i 1 114 eq get b_s add b_i 2 95
       b_j = add b_i 3
-      while lt b_j b_n bound 64
+      while lt b_j b_n bound 9223372036854775807
         if not bf_rt_is_idch ulong get b_s b_j
           break
         end
@@ -14245,12 +14388,14 @@ fn bf_rt_mark_vm_used to void
     b_nl = sub b_i b_s
     b_i = add b_i 4
     if ne get bf_vm_rt_used b_id 0
-      if lt add b_nl 3 64
-        for b_k ulong b_nl bound 64
-          put b_nm add 3 b_k get bf_rt_tab add b_s b_k
-        end
-        bf_rt_mark_txt part b_nm 0 add b_nl 3 0 add b_nl 3
+      if gt add b_nl 3 len b_nm
+        bf_fail 0 bf_t_err_oom
+        ret
       end
+      for b_k ulong b_nl bound 64
+        put b_nm add 3 b_k get bf_rt_tab add b_s b_k
+      end
+      bf_rt_mark_txt part b_nm 0 add b_nl 3 0 add b_nl 3
     end
     b_id = add b_id 1
   end
@@ -14258,9 +14403,10 @@ end
 
 fn bf_rt_close_live to void
   b_cnt = get bf_nrtf 0
-  for b_pass ulong 16 bound 16
+  note Each productive pass consumes at least one previously unvisited helper.
+  for b_pass ulong b_cnt bound 9223372036854775807
     b_chg = false
-    for b_k ulong b_cnt bound 256
+    for b_k ulong b_cnt bound 9223372036854775807
       if eq get bf_rtf_live b_k 1
         put bf_rtf_live b_k 2
         b_chg = true
@@ -14275,13 +14421,13 @@ end
 
 fn bf_rt_emit_grp b_grp ulong to void
   b_cnt = get bf_nrtf 0
-  for b_k ulong b_cnt bound 256
+  for b_k ulong b_cnt bound 9223372036854775807
     if and eq ulong get bf_rtf_grp b_k b_grp ne get bf_rtf_live b_k 0
       b_s = get bf_rtf_st b_k
       b_ln = sub get bf_rtf_en b_k b_s
       b_hp = get bf_hlen 0
       if bf_ens_hdr add b_hp b_ln
-        for b_j ulong b_ln bound 65536
+        for b_j ulong b_ln bound 9223372036854775807
           put bf_hdr add b_hp b_j get bf_rt_buf add b_s b_j
         end
         put bf_hlen 0 add b_hp b_ln
@@ -14479,6 +14625,8 @@ fn bf_compile_loaded b_mac bool b_metal view uchar * to ulong
   bf_rt_add_txt bf_cg_rt5 0
   bf_rt_add_txt bf_cg_rt6 0
   bf_rt_add_txt bf_cg_rt7 0
+  bf_rt_add_txt bf_cg_div 0
+  bf_rt_add_txt bf_cg_num 0
   if b_mac
     bf_rt_add_txt bf_cg_tty_mac 0
   else
@@ -14567,5 +14715,5 @@ fn bf_compile_loaded b_mac bool b_metal view uchar * to ulong
   bf_h_t bf_t_blf
   bf_h_u b_ef
   bf_h_t bf_t_main_ftr
-  ret BF_OK
+  ret get bf_st 0
 end

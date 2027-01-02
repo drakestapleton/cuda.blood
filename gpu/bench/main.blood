@@ -108,9 +108,12 @@ pub fn main() fails { std.gpu.Error, std.sys.IoError, std.Malformed, std.Overflo
         let n = number(2)?
         let steps = number(3)?
         let batches = number(4)?
+        if n < 3 || n > 512 || steps == 0 || batches == 0 {
+            fail std.gpu.Error.InvalidArg { reason: "expected N in 3..512 and positive steps and batches" }
+        }
         let count = n * n * n
         let raw = std.sys.Fs.read(args[1])?
-        if n < 3 || raw.len() != 16 * count {
+        if raw.len() != 16 * count {
             fail std.gpu.Error.InvalidArg { reason: "field length does not match N" }
         }
         let x = field(raw.view_of(), 0, count)

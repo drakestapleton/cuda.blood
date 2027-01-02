@@ -15,8 +15,8 @@ fn set_mslot_str slot ulong s view uchar * to void
 end
 
 fn set_mslot_buf slot ulong pos ulong n ulong to void
-  if gt n 126
-    n = 126
+  if or eq n 0 or gt n 126 ne get m_slen slot 0
+    exit 11
   end
   base = mul slot 128
   i = ulong 0
@@ -33,14 +33,21 @@ fn parse_m_dec100 pos ulong n ulong to ulong
   fdig = ulong 0
   dot = false
   i = pos
-  while lt i n bound 64
+  while lt i n bound 126
     c = get m_in i
     if eq c 46
+      if or dot or eq i pos eq add i 1 n
+        exit 11
+      end
       dot = true
     else
       if and ge c 48 le c 57
         d = ulong sub c 48
         if not dot
+          note Leave room for hundredths, ratio times ten and rounding.
+          if gt val 922337203685476
+            exit 11
+          end
           val = add mul val 10 d
         else
           if lt fdig 2
@@ -49,9 +56,7 @@ fn parse_m_dec100 pos ulong n ulong to ulong
           end
         end
       else
-        if ne c 44
-          break
-        end
+        exit 11
       end
     end
     i = add i 1
@@ -77,13 +82,11 @@ fn m_key_eq pos ulong klen ulong k view uchar * to bool
 end
 
 fn ratio10_of num ulong den ulong to ulong
-  if eq den 0
-    ret ulong 10
+  note These scenes explicitly claim SMALLER or FASTER.
+  if or eq den 0 le num den
+    exit 11
   end
   r = div add mul num 10 div den 2 den
-  if lt r 10
-    r = 10
-  end
   ret r
 end
 
@@ -101,7 +104,7 @@ fn init_default_metrics to void
   set_mslot_str 10 view def_chip
   set_mslot_str 11 view def_repo
   set_mslot_str 12 view def_ver
-  put m_slen 13 ulong 0
+  set_mslot_str 13 view preview_defaults
 
   put m_num 0 ulong 65100
   put m_num 1 ulong 15800
@@ -116,9 +119,9 @@ fn init_default_metrics to void
 end
 
 fn load_metrics_file to void
-  init_default_metrics
   plen = get path_lens 0
   if eq plen 0
+    init_default_metrics
     put m_num 10 ratio10_of get m_num 0 get m_num 1
     put m_num 11 ratio10_of get m_num 2 get m_num 3
     put m_num 12 ratio10_of get m_num 4 get m_num 5
@@ -130,14 +133,20 @@ fn load_metrics_file to void
     exit 11
   end
   tot = ulong 0
-  while lt tot 32768 bound 512
-    k = read int fd m_in tot sub 32768 tot
-    if le k 0
+  while lt tot len m_in bound 32769
+    k = read int fd m_in tot sub len m_in tot
+    if lt k 0
+      exit 11
+    end
+    if eq k 0
       break
     end
     tot = add tot ulong k
   end
   cl = fclose int fd
+  if or ne cl 0 gt tot 32768
+    exit 11
+  end
 
   pos = ulong 0
   while lt pos tot bound 32768
@@ -152,18 +161,23 @@ fn load_metrics_file to void
     if lt pos tot
       pos = add pos 1
     end
-    if and gt le_p ls eq get m_in sub le_p 1 13
+    if eq le_p ls
+      continue
+    end
+    if eq get m_in sub le_p 1 13
       le_p = sub le_p 1
     end
     if and lt ls le_p ne get m_in ls 35
       tab = ls
-      while lt tab le_p bound 512
+      while lt tab le_p bound 32768
         if eq get m_in tab 9
           break
         end
         tab = add tab 1
       end
-      if lt tab le_p
+      if or eq tab le_p eq tab ls
+        exit 11
+      else
         klen = sub tab ls
         vs = add tab 1
         vlen = sub le_p vs
@@ -183,11 +197,11 @@ fn load_metrics_file to void
           set_mslot_buf 3 vs vlen
           put m_num 3 parse_m_dec100 vs le_p
         end
-        if or m_key_eq ls klen view mk_comp_b m_key_eq ls klen view mk_ttft_b
+        if m_key_eq ls klen view mk_comp_b
           set_mslot_buf 4 vs vlen
           put m_num 4 parse_m_dec100 vs le_p
         end
-        if or m_key_eq ls klen view mk_comp_o m_key_eq ls klen view mk_ttft_o
+        if m_key_eq ls klen view mk_comp_o
           set_mslot_buf 5 vs vlen
           put m_num 5 parse_m_dec100 vs le_p
         end
@@ -223,10 +237,30 @@ fn load_metrics_file to void
     end
   end
 
+  for slot ulong 13
+    if eq get m_slen slot 0
+      exit 11
+    end
+    if and lt slot 10 eq get m_num slot 0
+      exit 11
+    end
+  end
   put m_num 10 ratio10_of get m_num 0 get m_num 1
   put m_num 11 ratio10_of get m_num 2 get m_num 3
   put m_num 12 ratio10_of get m_num 4 get m_num 5
   put m_num 13 ratio10_of get m_num 7 get m_num 6
+end
+
+fn demo_header ls ulong stop ulong to bool
+  if ne sub stop ls len demo_pattern
+    ret false
+  end
+  for i ulong len demo_pattern
+    if and ne i 10 ne get d_raw add ls i get demo_pattern i
+      ret false
+    end
+  end
+  ret true
 end
 
 note Parse demo_capture.txt with "--- agent K ---" sections into d_txt[K*8192..]
@@ -245,16 +279,22 @@ fn load_demo_file to void
     exit 12
   end
   tot = ulong 0
-  while lt tot 65536 bound 512
-    k = read int fd d_raw tot sub 65536 tot
-    if le k 0
+  while lt tot len d_raw bound 65537
+    k = read int fd d_raw tot sub len d_raw tot
+    if lt k 0
+      exit 12
+    end
+    if eq k 0
       break
     end
     tot = add tot ulong k
   end
   cl = fclose int fd
+  if or ne cl 0 gt tot 65536
+    exit 12
+  end
 
-  cur_ag = ulong 0
+  cur_ag = ulong 8
   pos = ulong 0
   while lt pos tot bound 65536
     ls = pos
@@ -268,36 +308,47 @@ fn load_demo_file to void
     if lt pos tot
       pos = add pos 1
     end
-    note Detect header line: "--- agent K ---" (length >= 11, starts with "--- agent ")
-    is_hdr = false
-    if ge sub le_p ls 11
-      if and eq get d_raw ls 45 and eq get d_raw add ls 1 45 eq get d_raw add ls 2 45
-        if and eq get d_raw add ls 4 97 eq get d_raw add ls 5 103
-          dch = get d_raw add ls 10
-          if and ge dch 48 le dch 55
-            cur_ag = ulong sub dch 48
-            is_hdr = true
-          end
-        end
+    if gt le_p ls
+      if eq get d_raw sub le_p 1 13
+        le_p = sub le_p 1
       end
     end
-    if not is_hdr
+    if demo_header ls le_p
+      dch = get d_raw add ls 10
+      if or lt dch 48 gt dch 55
+        exit 12
+      end
+      cur_ag = ulong sub dch 48
+      continue
+    end
+    if lt cur_ag 8
       base = mul cur_ag 8192
       dn = get d_len cur_ag
       p = ls
-      while lt p le_p bound 4096
+      while lt p le_p bound 65536
         c = get d_raw p
-        if and lt dn 8188 or eq c 10 and ge c 32 le c 126
+        if and ge c 32 le c 126
+          if ge dn 8188
+            exit 12
+          end
           put d_txt add base dn c
           dn = add dn 1
         end
         p = add p 1
       end
-      if lt dn 8188
+      if ge dn 8188
+        exit 12
+      end
+      if or gt dn 0 gt le_p ls
         put d_txt add base dn uchar 10
         dn = add dn 1
       end
       put d_len cur_ag dn
+    end
+  end
+  for ag ulong 8
+    if le get d_len ag 1
+      exit 12
     end
   end
 end
@@ -316,19 +367,26 @@ fn arg_eq n ulong s view uchar * to bool
   ret true
 end
 
-fn arg_u64 n ulong to ulong
+fn arg_number idx ulong to long
+  n = argread idx arg_tmp 0 512
+  if le n 0
+    exit 2
+  end
   v = ulong 0
   i = ulong 0
-  while lt i n bound 32
+  while lt i ulong n bound 512
     c = get arg_tmp i
     if and ge c 48 le c 57
       v = add mul v 10 ulong sub c 48
+      if gt v TOTAL_FRAMES
+        exit 2
+      end
     else
-      break
+      exit 2
     end
     i = add i 1
   end
-  ret v
+  ret long v
 end
 
 fn parse_cli to void
@@ -347,74 +405,56 @@ fn parse_cli to void
   end
   ac = ulong ac_l
   i = ulong 1
-  while lt i ac bound 64
+  while lt i ac bound 9223372036854775807
     n = argread i arg_tmp 0 512
-    if gt n 0
-      nu = ulong n
-      if and arg_eq nu view tx_cli_frame lt add i 1 ac
-        i = add i 1
-        vn = argread i arg_tmp 0 512
-        if gt vn 0
-          put cli_cfg 0 long arg_u64 ulong vn
-        end
-      else
-        if and arg_eq nu view tx_cli_workers lt add i 1 ac
-          i = add i 1
-          vn = argread i arg_tmp 0 512
-          if gt vn 0
-            nw = long arg_u64 ulong vn
-            if lt nw 1
-              nw = 1
-            end
-            if gt nw 20
-              nw = 20
-            end
-            put cli_cfg 1 nw
-          end
-        else
-          if and arg_eq nu view tx_cli_start lt add i 1 ac
-            i = add i 1
-            vn = argread i arg_tmp 0 512
-            if gt vn 0
-              put cli_cfg 2 long arg_u64 ulong vn
-            end
-          else
-            if and arg_eq nu view tx_cli_end lt add i 1 ac
-              i = add i 1
-              vn = argread i arg_tmp 0 512
-              if gt vn 0
-                put cli_cfg 3 long arg_u64 ulong vn
-              end
-            else
-              if and arg_eq nu view tx_cli_metrics lt add i 1 ac
-                i = add i 1
-                vn = argread i path_metrics 0 512
-                if gt vn 0
-                  put path_lens 0 ulong vn
-                end
-              else
-                if and arg_eq nu view tx_cli_demo lt add i 1 ac
-                  i = add i 1
-                  vn = argread i path_demo 0 512
-                  if gt vn 0
-                    put path_lens 1 ulong vn
-                  end
-                else
-                  if and arg_eq nu view tx_cli_ppm lt add i 1 ac
-                    i = add i 1
-                    vn = argread i path_ppm 0 512
-                    if gt vn 0
-                      put path_lens 2 ulong vn
-                    end
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
+    idx = add i 1
+    if or le n 0 ge idx ac
+      exit 2
     end
-    i = add i 1
+    i = add i 2
+    nu = ulong n
+    if arg_eq nu view tx_cli_frame
+      put cli_cfg 0 arg_number idx
+      continue
+    end
+    if arg_eq nu view tx_cli_workers
+      put cli_cfg 1 arg_number idx
+      continue
+    end
+    if arg_eq nu view tx_cli_start
+      put cli_cfg 2 arg_number idx
+      continue
+    end
+    if arg_eq nu view tx_cli_end
+      put cli_cfg 3 arg_number idx
+      continue
+    end
+    slot = ulong 0
+    vn = long -1
+    if arg_eq nu view tx_cli_metrics
+      vn = argread idx path_metrics 0 512
+    end
+    if arg_eq nu view tx_cli_demo
+      slot = 1
+      vn = argread idx path_demo 0 512
+    end
+    if arg_eq nu view tx_cli_ppm
+      slot = 2
+      vn = argread idx path_ppm 0 512
+    end
+    if le vn 0
+      exit 2
+    end
+    put path_lens slot ulong vn
+  end
+  if or lt get cli_cfg 1 1 gt get cli_cfg 1 20
+    exit 2
+  end
+  if or ge get cli_cfg 0 long TOTAL_FRAMES ge get cli_cfg 2 get cli_cfg 3
+    exit 2
+  end
+  if and gt get path_lens 2 0 lt get cli_cfg 0 0
+    exit 2
   end
 end
 
@@ -461,6 +501,9 @@ fn write_ppm_file to void
   end
   write_fb_all int fd
   cl = fclose int fd
+  if ne cl 0
+    exit 14
+  end
 end
 
 fn u32_le_pfd off ulong to int
@@ -535,6 +578,9 @@ fn stream_parallel nw ulong f_start ulong f_end ulong to void
   while lt w nw bound 24
     cl4 = fclose get wrk_rd w
     wp = waitpid get wrk_pid w wstat 0 4 0
+    if or ne wp long get wrk_pid w or ne get wstat 0 0 ne get wstat 1 0
+      exit 22
+    end
     w = add w 1
   end
 end
@@ -555,9 +601,6 @@ fn main to int
   nw = ulong get cli_cfg 1
   f0 = ulong get cli_cfg 2
   f1 = ulong get cli_cfg 3
-  if gt f1 TOTAL_FRAMES
-    f1 = TOTAL_FRAMES
-  end
   stream_parallel nw f0 f1
   ret 0
 end

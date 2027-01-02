@@ -22,7 +22,7 @@ priv fn parse(raw: [u8]) -> Input fails { std.gpu.Error } {
     if raw.len() < 24 { invalid("missing array header")? }
     let n = std.bytes.load_u32_le(raw, 0).to_u64()
     let bins = std.bytes.load_u32_le(raw, 4).to_u64()
-    if n == 0 || bins == 0 || raw.len() != 24 + 16 * n {
+    if n == 0 || n > bloodgpu.MAX_LEN || bins == 0 || raw.len() != 24 + 16 * n {
         invalid("invalid array length or bin count")?
     }
     let lo = std.f64.from_bits(std.bytes.load_u64_le(raw, 8))
@@ -161,6 +161,8 @@ priv fn refusals(d: std.gpu.Device) needs { std.sys.Stdio } fails { std.gpu.Erro
     refused(try bloodgpu.histogram(d, mut ws, empty, 0.0, 1.0, counts), "histogram of nothing", mut n)?
     refused(try bloodgpu.reduce_sum(d, mut ws, long), "a length over MAX_LEN", mut n)?
     refused(try bloodgpu.reduce_sum(d, mut ws, null), "a null buffer", mut n)?
+    let short = std.gpu.Buf<f64> { ptr: x.ptr, len: 8, bytes: 56 }
+    refused(try bloodgpu.reduce_sum(d, mut ws, short), "inconsistent input byte count", mut n)?
     refused(try bloodgpu.dot_product(d, mut ws, x, front(other, 4)), "dot_product lengths 8 and 4", mut n)?
     refused(try bloodgpu.inclusive_scan(d, mut ws, x, front(other, 4)), "inclusive_scan into a short output", mut n)?
     refused(try bloodgpu.exclusive_scan(d, mut ws, front(x, 4), other), "exclusive_scan into a long output", mut n)?

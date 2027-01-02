@@ -11,18 +11,20 @@
 #   ./repro.sh --bench --download-model
 #
 # Options:
-#   --omc PATH         Explicit Omega 2.1 compiler binary (a64macos on macOS, a64linux on Linux)
+#   --omc PATH         Explicitly trust this compiler even if it differs from Omega 2.1
 #   --blood-dir PATH   Use an existing Heman10x-NGU/blood.cpp checkout (must match commit b725c792)
 #   --out PATH         Where to write omega_blood (default: <work>/omega_blood)
-#   --work DIR         Working directory (default: temporary directory, kept if --keep-work)
+#   --work DIR         Keep a fresh run subdirectory under DIR (created if missing)
 #   --keep-work        Do not delete temporary working directory on exit
-#   --bench            On Apple Silicon macOS, run Llama-3.2-3B Q4_0 parity & throughput checks
+#   --bench            Apple Silicon throughput (requires python3), parity if blood is installed
 #   --model PATH       Path to Llama-3.2-3B-Instruct-Q4_0.gguf (for --bench)
-#   --download-model   Download Llama-3.2-3B-Instruct-Q4_0.gguf (~1.83 GiB) if --model is missing
+#   --download-model   Download the pinned Q4_0 model (~1.79 GiB) if not found locally
 #   --agents-n N       Decode tokens per agent in --bench (default: 64)
 #   --help             Show this help text
 
 set -eu
+export LC_ALL=C
+unset CDPATH
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT="$SCRIPT_DIR"
@@ -31,17 +33,24 @@ UPSTREAM_REPO="https://github.com/Heman10x-NGU/blood.cpp.git"
 UPSTREAM_COMMIT="b725c792a00561ce2406c39f865bef27572a77e1"
 GGUF_DIR="$SCRIPT_DIR/upstream_gguf"
 MANIFEST="$SCRIPT_DIR/UPSTREAM_SHA256.txt"
+EXPECTED_MANIFEST_SHA=0ae5dec5f6a6d508fb96e04ea57db76c2d223b4fbc0ef0c50d7e6abe8955b1a4
+EXPECTED_MODEL_SHA=4d491003bf6b470e4d04233824c5c939b76d6c81974ba17a3ff207343e1d8e85
 
 EXPECTED_OMC_MACOS_SHA="45650adbf0f81c2b1c3b28a7130e57d1db5382ba46a2acaf2d15e698e6bdf364"
 EXPECTED_OMC_LINUX_SHA="17410cfee6b1e65bfea3e255132af1c236488a3875a52ae4d4b528e1211170ef"
+EXPECTED_SEED_OMC_MACOS_SHA="949ac58c18e09f97d6b92ad684146c409ccc06b0ceb8e32d0318145479877040"
+EXPECTED_SEED_OMC_LINUX_SHA="3ad487a632775d95db1a1fea7b5147c08c792b46378dc75bec0dfec64f916857"
 EXPECTED_OMEGA_BLOOD_BYTES="330432"
 EXPECTED_OMEGA_BLOOD_SHA="62267f746e3a47a4a5b4a85faae059cc26faa99472dcc36723748225a68aeb93"
 
-GH_REL_BASE="${OMEGA_BLOOD_RELEASE_BASE:-https://github.com/drakestapleton/omega.blood/releases/download/v2.1.0}"
-HF_BASE="${BIGCHONGUS_HF_BASE:-https://huggingface.co/datasets/drakestapleton/bigchongus-billion-lines/resolve/main}"
-MODEL_URL="https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_0.gguf"
+GH_REL_BASE="${OMEGA_BLOOD_RELEASE_BASE:-https://github.com/drakestapleton/cuda.blood/releases/download/v2.1.0}"
+HF_BASE="${BIGCHONGUS_HF_BASE:-https://huggingface.co/datasets/drakestapleton/bigchongus-billion-lines/resolve/93c8ee7417ef253a2903ebe244369336d16a995d}"
+MODEL_URL="https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/5ab33fa94d1d04e903623ae72c95d1696f09f9e8/Llama-3.2-3B-Instruct-Q4_0.gguf"
 
 OMC_BIN="${OMC:-}"
+CUSTOM_OMC=0
+CUSTOM_MODEL=0
+PARITY=NOT_RUN
 BLOOD_DIR="${BLOOD_CPP_DIR:-}"
 OUT_BIN=""
 WORK_DIR=""
@@ -50,36 +59,45 @@ DO_BENCH=0
 MODEL_PATH="${MODEL_PATH:-}"
 DOWNLOAD_MODEL=0
 AGENTS_N=64
+BENCH_OPTION=""
 
 usage() {
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23s/^# \{0,1\}//p' "$0"
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --omc|--blood-dir|--out|--work|--model|--agents-n)
+            case "${2:-}" in
+                ""|--*) echo "FAIL: $1 requires a value" >&2; exit 2 ;;
+            esac ;;
+    esac
+    case "$1" in
         --omc)
-            [ $# -ge 2 ] || { echo "FAIL: --omc requires a path" >&2; exit 2; }
+            CUSTOM_OMC=1
             OMC_BIN="$2"; shift 2 ;;
         --blood-dir)
-            [ $# -ge 2 ] || { echo "FAIL: --blood-dir requires a path" >&2; exit 2; }
             BLOOD_DIR="$2"; shift 2 ;;
         --out)
-            [ $# -ge 2 ] || { echo "FAIL: --out requires a path" >&2; exit 2; }
             OUT_BIN="$2"; shift 2 ;;
         --work)
-            [ $# -ge 2 ] || { echo "FAIL: --work requires a directory" >&2; exit 2; }
             WORK_DIR="$2"; KEEP_WORK=1; shift 2 ;;
         --keep-work)
             KEEP_WORK=1; shift ;;
         --bench)
             DO_BENCH=1; shift ;;
         --model)
-            [ $# -ge 2 ] || { echo "FAIL: --model requires a path" >&2; exit 2; }
+            CUSTOM_MODEL=1
+            BENCH_OPTION=$1
             MODEL_PATH="$2"; shift 2 ;;
         --download-model)
+            BENCH_OPTION=$1
             DOWNLOAD_MODEL=1; shift ;;
         --agents-n)
-            [ $# -ge 2 ] || { echo "FAIL: --agents-n requires an integer" >&2; exit 2; }
+            BENCH_OPTION=$1
+            case "$2" in
+                0*|*[!0-9]*) echo "FAIL: --agents-n requires a positive decimal without leading zeros" >&2; exit 2 ;;
+            esac
             AGENTS_N="$2"; shift 2 ;;
         -h|--help)
             usage; exit 0 ;;
@@ -90,24 +108,34 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ -n "$BENCH_OPTION" ] && [ "$DO_BENCH" -eq 0 ]; then
+    echo "FAIL: $BENCH_OPTION requires --bench" >&2
+    exit 2
+fi
+case "$OMC_BIN" in ""|/*) ;; *) OMC_BIN="$PWD/$OMC_BIN" ;; esac
+case "$BLOOD_DIR" in ""|/*) ;; *) BLOOD_DIR="$PWD/$BLOOD_DIR" ;; esac
+case "$WORK_DIR" in ""|/*) ;; *) WORK_DIR="$PWD/$WORK_DIR" ;; esac
+case "$OUT_BIN" in ""|/*) ;; *) OUT_BIN="$PWD/$OUT_BIN" ;; esac
+if [ -n "$BLOOD_DIR" ] && [ ! -d "$BLOOD_DIR" ]; then
+    echo "FAIL: not a directory: $BLOOD_DIR" >&2
+    exit 2
+fi
+
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
+        digest=$(sha256sum < "$1") || exit 1
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
+        digest=$(shasum -a 256 < "$1") || exit 1
     else
         echo "FAIL: neither sha256sum nor shasum found" >&2
         exit 1
     fi
-}
-
-file_size_bytes() {
-    wc -c < "$1" | tr -d '[:space:]'
+    printf '%s\n' "${digest%% *}"
 }
 
 run_timed_ms() {
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$@" <<'PY'
+        python3 -I - "$@" <<'PY'
 import subprocess, sys, time
 t0 = time.perf_counter()
 rc = subprocess.run(sys.argv[1:]).returncode
@@ -118,7 +146,7 @@ print(elapsed_ms)
 PY
     else
         _t0=$(date +%s)
-        "$@"
+        "$@" || return $?
         _t1=$(date +%s)
         echo $(( (_t1 - _t0) * 1000 ))
     fi
@@ -131,6 +159,7 @@ case "$HOST_OS:$HOST_ARCH" in
     Darwin:arm64)
         HOST_KIND="a64macos"
         EXPECTED_OMC_SHA="$EXPECTED_OMC_MACOS_SHA"
+        EXPECTED_SEED_OMC_SHA="$EXPECTED_SEED_OMC_MACOS_SHA"
         GH_OMC_URL="$GH_REL_BASE/omc-macos"
         HF_OMC_URL="$HF_BASE/tools/omega-2.1-blood/a64macos/omc-macos"
         CACHE_OMC_PATH="$REPO_ROOT/tools/omega-2.1-blood/a64macos/omc-macos"
@@ -138,6 +167,7 @@ case "$HOST_OS:$HOST_ARCH" in
     Linux:aarch64|Linux:arm64)
         HOST_KIND="a64linux"
         EXPECTED_OMC_SHA="$EXPECTED_OMC_LINUX_SHA"
+        EXPECTED_SEED_OMC_SHA="$EXPECTED_SEED_OMC_LINUX_SHA"
         GH_OMC_URL="$GH_REL_BASE/omc-linux-aarch64"
         HF_OMC_URL="$HF_BASE/tools/omega-2.1-blood/a64linux/omc"
         CACHE_OMC_PATH="$REPO_ROOT/tools/omega-2.1-blood/a64linux/omc"
@@ -147,75 +177,88 @@ case "$HOST_OS:$HOST_ARCH" in
         exit 1 ;;
 esac
 
+if [ "$DO_BENCH" -eq 1 ]; then
+    [ "$HOST_KIND" = a64macos ] || { echo "FAIL: --bench requires Apple Silicon macOS (Metal)" >&2; exit 1; }
+    command -v python3 >/dev/null || { echo "FAIL: --bench requires python3 for JSON checks" >&2; exit 1; }
+    if [ -n "$MODEL_PATH" ] && [ ! -f "$MODEL_PATH" ]; then
+        echo "FAIL: model not found: $MODEL_PATH" >&2
+        exit 2
+    fi
+fi
 if [ -z "$WORK_DIR" ]; then
     WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/omega-blood-repro.XXXXXX")
+    case "$WORK_DIR" in /*) ;; *) WORK_DIR="$PWD/$WORK_DIR" ;; esac
 else
-    mkdir -p "$WORK_DIR"
+    mkdir -p -m 700 "$WORK_DIR"
+    WORK_DIR=$(mktemp -d "$WORK_DIR/omega-blood-repro.XXXXXX")
 fi
 
 cleanup() {
+    if [ -n "$model_part" ]; then rm -f "$model_part"; fi
+    if [ -n "$unverified" ]; then rm -f "$unverified"; fi
+    if [ -n "${tmp_omc:-}" ]; then rm -f "$tmp_omc"; fi
+    if [ -n "${tmp_export:-}" ]; then rm -f "$tmp_export"; fi
     if [ "$KEEP_WORK" -eq 0 ] && [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
         rm -rf "$WORK_DIR"
     fi
 }
-trap cleanup EXIT
+tmp_omc=""
+tmp_export=""
+model_part=""
+unverified=""
+trap cleanup 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-if [ -z "$OUT_BIN" ]; then
-    OUT_BIN="$WORK_DIR/omega_blood"
-fi
+if [ "$KEEP_WORK" -eq 1 ]; then echo "Keeping work directory: $WORK_DIR"; fi
+EXPORT_BIN=$OUT_BIN
+OUT_BIN="$WORK_DIR/omega_blood"
 
 echo "=== omega.blood One-Command Reproducer ($HOST_OS $HOST_ARCH) ==="
 
 # 1. Resolve or fetch SHA-256 verified Omega 2.1 (--mode blood) compiler
+local_pin_matches() {
+    [ "$1" = "$EXPECTED_OMC_SHA" ] || [ "$1" = "$EXPECTED_SEED_OMC_SHA" ]
+}
+
+required_sha=""
 resolve_omc() {
     if [ -n "$OMC_BIN" ]; then
         [ -x "$OMC_BIN" ] || { echo "FAIL: --omc not executable: $OMC_BIN" >&2; exit 1; }
         return 0
     fi
 
-    if [ "$HOST_KIND" = "a64macos" ]; then
-        for cand in \
-            "$REPO_ROOT/seed/out/omc-macos" \
-            "$CACHE_OMC_PATH" \
-            "$REPO_ROOT/../omega-mv/seed/out/omc-macos"
-        do
-            if [ -x "$cand" ]; then
-                got=$(sha256_file "$cand")
-                if [ "$got" = "$EXPECTED_OMC_SHA" ]; then
-                    OMC_BIN="$cand"
-                    return 0
-                fi
-            fi
-        done
-    else
-        for cand in \
-            "$REPO_ROOT/seed/out/omc" \
-            "$CACHE_OMC_PATH" \
-            "$REPO_ROOT/../omega-mv/seed/out/omc"
-        do
-            if [ -x "$cand" ]; then
-                got=$(sha256_file "$cand")
-                if [ "$got" = "$EXPECTED_OMC_SHA" ]; then
-                    OMC_BIN="$cand"
-                    return 0
-                fi
-            fi
-        done
-        if [ -f "$REPO_ROOT/seed/omega-from-seed.sh" ]; then
-            echo "[1/5] Cold-bootstrapping Omega 2.1 from 408-byte seed..."
-            (cd "$REPO_ROOT" && sh seed/omega-from-seed.sh)
-            if [ -x "$REPO_ROOT/seed/out/omc" ]; then
-                OMC_BIN="$REPO_ROOT/seed/out/omc"
-                return 0
-            fi
+    for cand in "$REPO_ROOT/seed/out/${CACHE_OMC_PATH##*/}" "$CACHE_OMC_PATH"; do
+        [ -f "$cand" ] || continue
+        got=$(sha256_file "$cand")
+        if ! local_pin_matches "$got"; then
+            echo "NOTE: skipping stale compiler $cand (got $got, expected $EXPECTED_OMC_SHA or $EXPECTED_SEED_OMC_SHA)" >&2
+        elif [ -x "$cand" ]; then
+            OMC_BIN="$cand"
+            return 0
         fi
+    done
+    if [ "$HOST_KIND" = "a64linux" ] && [ -f "$REPO_ROOT/seed/omega-from-seed.sh" ]; then
+        echo "[1/5] Cold-bootstrapping Omega 2.1 from 408-byte seed..."
+        grep '  seed/' "$REPO_ROOT/SHA256SUMS.txt" > "$WORK_DIR/seed.sha256"
+        if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$REPO_ROOT" && sha256sum -c "$WORK_DIR/seed.sha256" >/dev/null)
+        else
+            (cd "$REPO_ROOT" && shasum -a 256 -c "$WORK_DIR/seed.sha256" >/dev/null)
+        fi
+        (cd "$REPO_ROOT" && sh seed/omega-from-seed.sh)
+        OMC_BIN="$REPO_ROOT/seed/out/omc"
+        [ -x "$OMC_BIN" ] || { echo "FAIL: missing bootstrap compiler" >&2; exit 1; }
+        required_sha=$EXPECTED_SEED_OMC_SHA
+        return 0
     fi
 
     echo "[1/5] Fetching verified Omega 2.1 ($HOST_KIND) compiler..."
     mkdir -p "$(dirname "$CACHE_OMC_PATH")"
-    tmp_omc="$CACHE_OMC_PATH.tmp.$$"
-    if ! curl -fsSL -o "$tmp_omc" "$HF_OMC_URL" 2>/dev/null; then
-        if ! curl -fsSL -o "$tmp_omc" "$GH_OMC_URL"; then
+    tmp_omc=$(mktemp "$CACHE_OMC_PATH.tmp.XXXXXX")
+    if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$tmp_omc" "$HF_OMC_URL"; then
+        if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$tmp_omc" "$GH_OMC_URL"; then
             rm -f "$tmp_omc"
             echo "FAIL: could not download compiler from $HF_OMC_URL or $GH_OMC_URL" >&2
             exit 1
@@ -224,19 +267,29 @@ resolve_omc() {
     got=$(sha256_file "$tmp_omc")
     if [ "$got" != "$EXPECTED_OMC_SHA" ]; then
         rm -f "$tmp_omc"
-        echo "FAIL: downloaded compiler SHA-256 mismatch (got $got, expected $EXPECTED_OMC_SHA)" >&2
+        echo "FAIL: compiler SHA-256 mismatch (got $got, expected $EXPECTED_OMC_SHA)" >&2
         exit 1
     fi
     chmod +x "$tmp_omc"
     mv -f "$tmp_omc" "$CACHE_OMC_PATH"
+    tmp_omc=""
     OMC_BIN="$CACHE_OMC_PATH"
+    required_sha=$EXPECTED_OMC_SHA
 }
 
 resolve_omc
 OMC_ACTUAL_SHA=$(sha256_file "$OMC_BIN")
 echo "[1/5] Compiler: $OMC_BIN (sha256=$OMC_ACTUAL_SHA)"
-if [ "$OMC_ACTUAL_SHA" != "$EXPECTED_OMC_SHA" ]; then
-    echo "NOTE: custom --omc digest differs from pinned $EXPECTED_OMC_SHA (continuing)"
+if [ -n "$required_sha" ] && [ "$OMC_ACTUAL_SHA" != "$required_sha" ]; then
+    echo "FAIL: compiler SHA-256 mismatch (got $OMC_ACTUAL_SHA, expected $required_sha)" >&2
+    exit 1
+fi
+if ! local_pin_matches "$OMC_ACTUAL_SHA"; then
+    if [ "$CUSTOM_OMC" -ne 1 ]; then
+        echo "FAIL: compiler SHA-256 mismatch (got $OMC_ACTUAL_SHA, expected $EXPECTED_OMC_SHA or $EXPECTED_SEED_OMC_SHA)" >&2
+        exit 1
+    fi
+    echo "NOTE: explicitly trusted --omc differs from both pinned compilers" >&2
 fi
 
 # 2. Fetch or verify upstream Heman10x-NGU/blood.cpp at pinned commit b725c792
@@ -251,6 +304,10 @@ fi
 
 # 3. Verify all 22 upstream .blood files against UPSTREAM_SHA256.txt
 echo "[3/5] Verifying all 22 upstream .blood files (0 edits allowed)..."
+manifest_sha=$(sha256_file "$MANIFEST")
+[ "$manifest_sha" = "$EXPECTED_MANIFEST_SHA" ] || {
+    echo "FAIL: SHA-256 mismatch on UPSTREAM_SHA256.txt (got $manifest_sha, expected $EXPECTED_MANIFEST_SHA)" >&2; exit 1
+}
 checked=0
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -285,9 +342,14 @@ if [ "$checked" -ne 22 ]; then
     exit 1
 fi
 echo "      UPSTREAM_SHA256: 22/22 OK (unmodified Heman10x-NGU/blood.cpp + pkg/gguf)"
+if [ "$(git -C "$BLOOD_DIR" rev-parse HEAD)" != "$UPSTREAM_COMMIT" ]; then
+    echo "FAIL: expected blood.cpp commit $UPSTREAM_COMMIT" >&2
+    exit 1
+fi
 
 # 4. Compile unmodified blood.cpp CLI sources into native arm64 Mach-O via Omega 2.1
 echo "[4/5] Compiling 17 src/*.blood + package.blood + pkg/gguf/*.blood -> $OUT_BIN..."
+unverified="$WORK_DIR/omega_blood.unverified"
 compile_ms=$(run_timed_ms "$OMC_BIN" --mode blood --target a64macos \
     --blood-pkg "$BLOOD_DIR/src/package.blood" \
     "$BLOOD_DIR/src/chat.blood" \
@@ -309,11 +371,11 @@ compile_ms=$(run_timed_ms "$OMC_BIN" --mode blood --target a64macos \
     "$BLOOD_DIR/src/unicode_tables.blood" \
     "$GGUF_DIR/gguf.blood" \
     "$GGUF_DIR/gguf_kv.blood" \
-    --out "$OUT_BIN")
-chmod +x "$OUT_BIN"
+    --out "$unverified")
 
-got_bytes=$(file_size_bytes "$OUT_BIN")
-got_sha=$(sha256_file "$OUT_BIN")
+got_bytes=$(wc -c < "$unverified")
+got_bytes=$(printf '%s' "$got_bytes" | tr -d '[:space:]')
+got_sha=$(sha256_file "$unverified")
 echo "      Built in ${compile_ms} ms: $got_bytes bytes (sha256=$got_sha)"
 
 if [ "$got_bytes" -ne "$EXPECTED_OMEGA_BLOOD_BYTES" ]; then
@@ -324,40 +386,42 @@ if [ "$got_sha" != "$EXPECTED_OMEGA_BLOOD_SHA" ]; then
     echo "FAIL: binary SHA-256 $got_sha != expected $EXPECTED_OMEGA_BLOOD_SHA" >&2
     exit 1
 fi
+chmod +x "$unverified"
+mv "$unverified" "$OUT_BIN"
+unverified=""
 echo "      BIT_EXACT_MATCH: PASS ($got_bytes B, matches Spark cross-compile & M2 native SHA-256)"
 
 # 5. Binary seal + live Metal selfcheck on Apple Silicon macOS
 if [ "$HOST_KIND" = "a64macos" ]; then
     echo "[5/5] Verifying Mach-O seal (otool -L, nm -u) and live Apple Metal selfcheck..."
-    dylibs=$(otool -L "$OUT_BIN" | tail -n +2 | awk '{print $1}')
-    dylib_count=$(printf '%s\n' "$dylibs" | grep -c . || true)
-    if [ "$dylib_count" -ne 1 ] || [ "$dylibs" != "/usr/lib/libSystem.B.dylib" ]; then
+    links=$(otool -L "$OUT_BIN")
+    dylibs=$(printf '%s\n' "$links" | awk 'NR > 1 {print $1}')
+    if [ "$dylibs" != "/usr/lib/libSystem.B.dylib" ]; then
         echo "FAIL: unexpected linked dylibs: $dylibs" >&2
         exit 1
     fi
-    nm_syms=$(nm -u "$OUT_BIN" 2>/dev/null | grep -c . || true)
-    if [ "$nm_syms" -ne 0 ]; then
-        echo "FAIL: expected 0 undefined symbols (0 network symbols), got $nm_syms" >&2
+    nm_syms=$(nm -u "$OUT_BIN") || { echo "FAIL: nm failed" >&2; exit 1; }
+    if [ -n "$nm_syms" ]; then
+        echo "FAIL: unexpected undefined symbols: $nm_syms" >&2
         exit 1
     fi
     echo "      SEAL: PASS (1 dylib: /usr/lib/libSystem.B.dylib only; 0 nm -u symbols; 0 network symbols)"
-    sc_out=$("$OUT_BIN" selfcheck 2>&1)
+    sc_out=$("$OUT_BIN" selfcheck 2>&1) || { echo "FAIL: selfcheck: $sc_out" >&2; exit 1; }
     echo "      SELFCHECK: $sc_out"
+    case "$sc_out" in
+        *"shaders ok, max buffer "*"page size "*) ;;
+        *) echo "FAIL: missing shader selfcheck confirmation" >&2; exit 1 ;;
+    esac
 else
     echo "[5/5] Linux aarch64 cross-compile verified (Mach-O execution requires Apple Silicon macOS)."
 fi
 
 # Optional --bench on Apple Silicon macOS
 if [ "$DO_BENCH" -eq 1 ]; then
-    if [ "$HOST_KIND" != "a64macos" ]; then
-        echo "FAIL: --bench requires Apple Silicon macOS (Metal)" >&2
-        exit 1
-    fi
     if [ -z "$MODEL_PATH" ]; then
         for mcand in \
             "$REPO_ROOT/models/l32-3b-q4_0.gguf" \
-            "$BLOOD_DIR/models/l32-3b-q4_0.gguf" \
-            "$HOME/work/blood-challenge/models/l32-3b-q4_0.gguf"
+            "$BLOOD_DIR/models/l32-3b-q4_0.gguf"
         do
             if [ -f "$mcand" ]; then
                 MODEL_PATH="$mcand"
@@ -368,18 +432,28 @@ if [ "$DO_BENCH" -eq 1 ]; then
     if [ -z "$MODEL_PATH" ] || [ ! -f "$MODEL_PATH" ]; then
         if [ "$DOWNLOAD_MODEL" -eq 1 ]; then
             MODEL_PATH="$WORK_DIR/l32-3b-q4_0.gguf"
-            echo "[bench] Downloading Llama-3.2-3B-Instruct-Q4_0.gguf (~1.83 GiB)..."
-            curl -fSL -o "$MODEL_PATH.part" "$MODEL_URL"
-            mv -f "$MODEL_PATH.part" "$MODEL_PATH"
+            echo "[bench] Downloading Llama-3.2-3B-Instruct-Q4_0.gguf (~1.79 GiB)..."
+            model_part="$MODEL_PATH.part"
+            curl -q -fSL --proto '=https' --proto-redir '=https' --connect-timeout 15 -o "$model_part" "$MODEL_URL"
+            [ "$(sha256_file "$model_part")" = "$EXPECTED_MODEL_SHA" ] || {
+                echo "FAIL: model SHA-256 mismatch" >&2; exit 1
+            }
+            mv "$model_part" "$MODEL_PATH"
+            model_part=""
         else
             echo "FAIL: --bench requires --model /path/to/l32-3b-q4_0.gguf (or pass --download-model)" >&2
             exit 1
         fi
+    else
+        model_sha=$(sha256_file "$MODEL_PATH")
+        if [ "$model_sha" != "$EXPECTED_MODEL_SHA" ]; then
+            [ "$CUSTOM_MODEL" -eq 1 ] || { echo "FAIL: model SHA-256 mismatch" >&2; exit 1; }
+            echo "NOTE: --model differs from the study; results are not directly comparable" >&2
+        fi
     fi
-
     echo "=== Apple Silicon Metal Benchmark ($MODEL_PATH) ==="
     echo "[bench] Running greedy generate -n $AGENTS_N..."
-    "$OUT_BIN" generate "$MODEL_PATH" --prompt "The capital of France is" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/omega_gen.jsonl"
+    "$OUT_BIN" generate "$MODEL_PATH" --prompt "The capital of France is" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/omega_gen.jsonl"
 
     PREFIX_TXT="$BLOOD_DIR/tests/prompts/shared_3072.txt"
     SUF_8="$WORK_DIR/suffixes_8.json"
@@ -388,13 +462,12 @@ if [ "$DO_BENCH" -eq 1 ]; then
     printf '[" A"," B"," C"," D"," E"," F"," G"," H"," I"," J"," K"," L"," M"," N"," O"," P"]\n' > "$SUF_16"
 
     echo "[bench] Running 8 concurrent agents (3,072 shared KV, -n $AGENTS_N)..."
-    "$OUT_BIN" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_8" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/omega_ag8.jsonl"
+    "$OUT_BIN" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_8" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/omega_ag8.jsonl"
 
     echo "[bench] Running 16 concurrent agents (3,072 shared KV, -n $AGENTS_N)..."
-    "$OUT_BIN" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_16" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/omega_ag16.jsonl"
+    "$OUT_BIN" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_16" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/omega_ag16.jsonl"
 
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$WORK_DIR" <<'PY'
+    python3 -I - "$WORK_DIR" "$AGENTS_N" <<'PY'
 import json, sys, os
 w = sys.argv[1]
 def load_row(path):
@@ -405,41 +478,41 @@ def load_row(path):
 for label, fname, n_agents in (("GEN", "omega_gen.jsonl", 1), ("AG8", "omega_ag8.jsonl", 8), ("AG16", "omega_ag16.jsonl", 16)):
     r = load_row(os.path.join(w, fname))
     toks = r.get("tokens")
-    if not toks:
-        sys.exit(f"FAIL: missing tokens in {fname}")
-    dec_ms = float(r.get("decode_ms", 0.0))
+    agents = [toks] if n_agents == 1 else toks
+    if not isinstance(agents, list) or len(agents) != n_agents or any(
+        not isinstance(a, list) or len(a) != int(sys.argv[2]) for a in agents
+    ):
+        sys.exit(f"FAIL: unexpected token count in {fname}")
+    dec_ms = float(r["decode_ms"])
     if n_agents == 1:
         total_tok = len(toks)
         tps = (total_tok * 1000.0 / dec_ms) if dec_ms > 0 else 0.0
         print(f"      OMEGA_{label}: {total_tok} tok, prefill={r.get('prefill_ms',0):.1f} ms, decode={dec_ms:.1f} ms ({tps:.1f} tok/s)")
     else:
-        steps = int(r.get("steps", len(toks[0]) if toks else 0))
-        total_tok = len(toks) * steps
+        steps = len(toks[0])
+        total_tok = sum(len(a) for a in toks)
         tps = (total_tok * 1000.0 / dec_ms) if dec_ms > 0 else 0.0
         print(f"      OMEGA_{label}: {len(toks)}x{steps}={total_tok} tok, step={r.get('step_ms',0):.2f} ms, decode={dec_ms:.1f} ms ({tps:.1f} tok/s)")
 PY
-    fi
 
-    if [ ! -x "$BLOOD_DIR/blood_cpp" ]; then
-        BLOOD_CLI=""
-        if command -v blood >/dev/null 2>&1; then
-            BLOOD_CLI=$(command -v blood)
-        elif [ -x "$HOME/.blood/bin/blood" ]; then
-            BLOOD_CLI="$HOME/.blood/bin/blood"
-        fi
-        if [ -n "$BLOOD_CLI" ]; then
-            echo "[bench] Found blood compiler ($BLOOD_CLI); building reference blood_cpp side-by-side..."
-            (cd "$BLOOD_DIR" && "$BLOOD_CLI" build bcpp.main --release -o blood_cpp >/dev/null 2>&1) || true
-        fi
+    BLOOD_CLI=""
+    if command -v blood >/dev/null 2>&1; then
+        BLOOD_CLI=$(command -v blood)
+    elif [ -n "${HOME:-}" ] && [ -x "$HOME/.blood/bin/blood" ]; then
+        BLOOD_CLI="$HOME/.blood/bin/blood"
     fi
-
-    if [ -x "$BLOOD_DIR/blood_cpp" ]; then
-        echo "[bench] Found $BLOOD_DIR/blood_cpp -> running side-by-side parity check..."
-        "$BLOOD_DIR/blood_cpp" generate "$MODEL_PATH" --prompt "The capital of France is" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/blood_gen.jsonl"
-        "$BLOOD_DIR/blood_cpp" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_8" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/blood_ag8.jsonl"
-        "$BLOOD_DIR/blood_cpp" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_16" -n "$AGENTS_N" --temp 0 --seed 1 --json > "$WORK_DIR/blood_ag16.jsonl"
-        if command -v python3 >/dev/null 2>&1; then
-            python3 - "$WORK_DIR" <<'PY'
+    if [ -n "$BLOOD_CLI" ]; then
+        case "$BLOOD_CLI" in /*) ;; *) BLOOD_CLI="$PWD/$BLOOD_CLI" ;; esac
+        echo "[bench] Found blood compiler ($BLOOD_CLI); building reference blood_cpp side-by-side..."
+        (cd "$BLOOD_DIR" && "$BLOOD_CLI" build bcpp.main --release -o "$WORK_DIR/blood_cpp") || {
+            echo "FAIL: reference build failed" >&2; exit 1
+        }
+        [ -x "$WORK_DIR/blood_cpp" ] || { echo "FAIL: reference build produced no executable" >&2; exit 1; }
+        echo "[bench] Running side-by-side parity check..."
+        "$WORK_DIR/blood_cpp" generate "$MODEL_PATH" --prompt "The capital of France is" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/blood_gen.jsonl"
+        "$WORK_DIR/blood_cpp" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_8" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/blood_ag8.jsonl"
+        "$WORK_DIR/blood_cpp" agents "$MODEL_PATH" --prefix "$PREFIX_TXT" --suffixes "$SUF_16" -n "$AGENTS_N" --ignore-eos --json > "$WORK_DIR/blood_ag16.jsonl"
+        python3 -I - "$WORK_DIR" <<'PY'
 import json, sys, os
 w = sys.argv[1]
 def load_tokens(path):
@@ -463,10 +536,18 @@ for name, n_agents in (("gen", 1), ("ag8", 8), ("ag16", 16)):
     b_tps = (tot * 1000.0 / b_dec) if b_dec > 0 else 0.0
     print(f"      PARITY_{name.upper()}: EXACT ({tot}/{tot} tokens; omega {o_tps:.1f} vs blood_cpp {b_tps:.1f} tok/s)")
 PY
-        fi
+        PARITY=EXACT
     else
-        echo "[bench] Note: $BLOOD_DIR/blood_cpp not built; skipping blood_cpp side-by-side diff."
+        echo "[bench] PARITY: NOT_RUN (blood compiler not installed)"
     fi
 fi
 
-echo "OMEGA_BLOOD_REPRO PASS (bytes=$got_bytes sha256=$got_sha compile_ms=$compile_ms)"
+if [ -n "$EXPORT_BIN" ] && [ "$EXPORT_BIN" != "$OUT_BIN" ]; then
+    [ ! -d "$EXPORT_BIN" ] || { echo "FAIL: --out expects a file" >&2; exit 2; }
+    tmp_export=$(mktemp "$EXPORT_BIN.tmp.XXXXXX")
+    cp "$OUT_BIN" "$tmp_export"
+    chmod +x "$tmp_export"
+    mv -f "$tmp_export" "$EXPORT_BIN"
+    tmp_export=""
+fi
+echo "OMEGA_BLOOD_REPRO PASS (bytes=$got_bytes sha256=$got_sha compile_ms=$compile_ms) PARITY: $PARITY"

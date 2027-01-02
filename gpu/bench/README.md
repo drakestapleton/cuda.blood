@@ -15,11 +15,11 @@ make -C gpu bench-sanitize BLOOD="$BLOOD" OMC="$OMC"
 make -C gpu bench          BLOOD="$BLOOD" OMC="$OMC"
 ```
 
-Each command writes to a new directory under `gpu/build/`. `bench-check` takes no timing. `bench` runs the check first, then writes `samples.txt`, `results.txt`, `facts.txt` and `state.log`.
+Each command writes to a new directory under `gpu/build/`. `bench-check` takes no timing. `bench` runs the check first, then writes `samples.txt`, `results.txt`, `facts.txt` and `state.log`. Use `BENCH_N` from 3 through 512 (default 256). An unreadable kernel journal or a new Xid fails the run, including faults from other jobs.
 
 ## Method
 
-* **Correctness first.** At 256 cubed, the Blood and the non-fused CUDA heat outputs must be byte-identical to the Omega reference. The three reductions must be byte-identical to an Omega reference that adds in the same tree order. The default (fused) CUDA build rounds differently, so it must stay within 1e-12 relative.
+* **Correctness first.** At 256 cubed, the Blood and the non-fused CUDA heat outputs must be byte-identical to the Omega reference. The three reductions must be byte-identical to an Omega reference that adds in the same tree order. The default (fused) CUDA build rounds differently. Both values must be finite and the absolute error must not exceed `1e-12 * max(1, abs(reference))`.
 * **Controls.** A twin built with one changed coefficient must be rejected by the byte comparison. `stats.om` must reject a sample file with a missing sample, a zero or a negative value.
 * **Timing.** One sample is the host clock around a batch of steps, with a device synchronization before and after, divided by the number of steps. A step is one heat update, or one whole call of a [bloodgpu](../bloodgpu) reduction with all its passes and the read of the result.
 * **Warm-up.** Each timed process runs one extra first batch, which is not counted.

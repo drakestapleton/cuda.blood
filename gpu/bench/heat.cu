@@ -2,6 +2,8 @@
 // CUDA C++ twin of heat_step in ../grid/kernels.blood. Same order of arithmetic,
 // index widths and launch shape. It is a measuring instrument only.
 #include <chrono>
+#include <charconv>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,8 +43,18 @@ static uint64_t now_ns() {
 // FIELD starts with N^3 little-endian doubles. Prints "batch steps nanoseconds".
 int main(int argc, char** argv) {
     if (argc != 6) { fprintf(stderr, "usage: heat FIELD N STEPS BATCHES OUT|-\n"); return 2; }
-    uint32_t n = strtoul(argv[2], nullptr, 10);
-    uint64_t steps = strtoull(argv[3], nullptr, 10), batches = strtoull(argv[4], nullptr, 10);
+    uint32_t n;
+    uint64_t steps, batches;
+    auto positive = [](const char* s, auto& v) {
+        const char* end = s + strlen(s);
+        auto result = std::from_chars(s, end, v);
+        return result.ec == std::errc{} && result.ptr == end && v > 0;
+    };
+    if (!positive(argv[2], n) || n < 3 || n > 512 ||
+        !positive(argv[3], steps) || !positive(argv[4], batches)) {
+        fprintf(stderr, "expected N in 3..512 and positive steps and batches\n");
+        return 2;
+    }
     uint64_t count = (uint64_t)n * n * n;
     std::vector<double> host(count);
     FILE* f = fopen(argv[1], "rb");
@@ -67,11 +79,12 @@ int main(int argc, char** argv) {
         printf("%llu %llu %llu\n", (unsigned long long)b, (unsigned long long)steps,
                (unsigned long long)(stop - start));
     }
-    if (argv[5][0] != '-') {
+    if (strcmp(argv[5], "-") != 0) {
         CK(cudaMemcpy(host.data(), src, count * 8, cudaMemcpyDeviceToHost));
         FILE* o = fopen(argv[5], "wb");
         if (!o || fwrite(host.data(), 8, count, o) != count || fclose(o)) { fprintf(stderr, "cannot write output\n"); return 1; }
     }
     CK(cudaFree(src));
     CK(cudaFree(dst));
+    return fflush(stdout) || ferror(stdout) ? 1 : 0;
 }

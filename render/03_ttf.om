@@ -25,21 +25,33 @@ fn be_u32 off ulong to ulong
   ret or or shl b0 24 shl b1 16 or shl b2 8 b3
 end
 
+fn ttf_table slot ulong off ulong size ulong to void
+  if ne get ttf_tbl slot 0
+    exit 15
+  end
+  put ttf_tbl slot off
+  put ttf_size slot size
+end
+
 fn ttf_load_file path view uchar * to bool
   fd = fopen path 0 len path O_RDONLY 0
   if lt fd 0
     ret false
   end
   tot = ulong 0
-  while lt tot 1048576 bound 2048
-    k = read int fd ttf_buf tot sub 1048576 tot
-    if le k 0
+  while lt tot len ttf_buf bound 1048577
+    k = read int fd ttf_buf tot sub len ttf_buf tot
+    if lt k 0
+      failed_close = fclose int fd
+      ret false
+    end
+    if eq k 0
       break
     end
     tot = add tot ulong k
   end
   cl = fclose int fd
-  if lt tot 64
+  if or ne cl 0 or lt tot 64 gt tot 1048576
     ret false
   end
   put ttf_tbl 11 tot
@@ -50,56 +62,100 @@ fn ttf_load_file path view uchar * to bool
   end
 
   ntab = be_u16 4
+  directory_end = add 12 mul ntab 16
+  if gt directory_end tot
+    ret false
+  end
   i = ulong 0
-  while lt i ntab bound 64
+  while lt i ntab bound 65535
     eo = add 12 mul i 16
-    if ge add eo 16 tot
-      break
-    end
     tag = be_u32 eo
     toff = be_u32 add eo 8
+    size = be_u32 add eo 12
+    if or lt toff directory_end gt add toff size tot
+      ret false
+    end
     if eq tag 0x68656164
-      put ttf_tbl 0 toff
+      ttf_table 0 toff size
     end
     if eq tag 0x6d617870
-      put ttf_tbl 1 toff
+      ttf_table 1 toff size
     end
     if eq tag 0x6c6f6361
-      put ttf_tbl 2 toff
+      ttf_table 2 toff size
     end
     if eq tag 0x676c7966
-      put ttf_tbl 3 toff
+      ttf_table 3 toff size
     end
     if eq tag 0x636d6170
-      put ttf_tbl 4 toff
+      ttf_table 4 toff size
     end
     if eq tag 0x68686561
-      put ttf_tbl 5 toff
+      ttf_table 5 toff size
     end
     if eq tag 0x686d7478
-      put ttf_tbl 6 toff
+      ttf_table 6 toff size
     end
     i = add i 1
   end
 
-  h_off = get ttf_tbl 0
-  hh_off = get ttf_tbl 5
-  cm_off = get ttf_tbl 4
-  if or eq h_off 0 eq get ttf_tbl 3 0
+  ret ttf_check_tables
+end
+
+fn ttf_check_tables to bool
+  for slot ulong 7
+    if eq get ttf_tbl slot 0
+      ret false
+    end
+  end
+  if or lt get ttf_size 0 54 lt get ttf_size 1 6
     ret false
   end
+  if or lt get ttf_size 4 4 lt get ttf_size 5 36
+    ret false
+  end
+  h_off = get ttf_tbl 0
+  hh_off = get ttf_tbl 5
   put ttf_tbl 7 be_u16 add h_off 18
   put ttf_tbl 8 be_u16 add h_off 50
   put ttf_tbl 9 be_u16 add hh_off 34
+  ng = be_u16 add get ttf_tbl 1 4
+  put ttf_tbl 12 ng
+  nh = get ttf_tbl 9
+  if or eq nh 0 gt nh ng
+    ret false
+  end
+  if or lt get ttf_tbl 7 16 gt get ttf_tbl 7 16384
+    ret false
+  end
+  if gt get ttf_tbl 8 1
+    ret false
+  end
+  stride = shl ulong 2 get ttf_tbl 8
+  if lt get ttf_size 2 mul add ng 1 stride
+    ret false
+  end
+  if lt get ttf_size 6 mul add ng nh 2
+    ret false
+  end
+  ret ttf_check_cmap get ttf_tbl 4
+end
 
+fn ttf_check_cmap cm_off ulong to bool
   nsub = be_u16 add cm_off 2
+  if gt add 4 mul nsub 8 get ttf_size 4
+    ret false
+  end
+  cm_end = add cm_off get ttf_size 4
   best = ulong 0
-  i = ulong 0
-  while lt i nsub bound 32
+  for i ulong nsub bound 65535
     ro = add add cm_off 4 mul i 8
     pid = be_u16 ro
     eid = be_u16 add ro 2
     sub_off = add cm_off be_u32 add ro 4
+    if gt add sub_off 2 cm_end
+      ret false
+    end
     if eq be_u16 sub_off 4
       if and eq pid 3 eq eid 1
         best = sub_off
@@ -109,10 +165,21 @@ fn ttf_load_file path view uchar * to bool
         best = sub_off
       end
     end
-    i = add i 1
+  end
+  if or eq best 0 gt add best 16 cm_end
+    ret false
+  end
+  size = be_u16 add best 2
+  segments2 = be_u16 add best 6
+  if or eq segments2 0 ne rem segments2 2 0
+    ret false
+  end
+  if or gt add best size cm_end lt size add 16 mul segments2 4
+    ret false
   end
   put ttf_tbl 10 best
-  ret ne best 0
+  put ttf_tbl 13 add best size
+  ret true
 end
 
 fn ttf_gid cp ulong to ulong
@@ -128,7 +195,7 @@ fn ttf_gid cp ulong to ulong
   ro_b = add dl_b seg_x2
 
   i = ulong 0
-  while lt i seg_n bound 1024
+  while lt i seg_n bound 8192
     i2 = shl i 1
     if le cp be_u16 add end_b i2
       sc = be_u16 add st_b i2
@@ -139,7 +206,11 @@ fn ttf_gid cp ulong to ulong
       if eq ro 0
         ret and add cp be_u16 add dl_b i2 65535
       end
-      gid = be_u16 add add add ro_b i2 ro shl sub cp sc 1
+      addr = add add add ro_b i2 ro shl sub cp sc 1
+      if gt add addr 2 get ttf_tbl 13
+        exit 15
+      end
+      gid = be_u16 addr
       if eq gid 0
         ret ulong 0
       end
@@ -151,6 +222,9 @@ fn ttf_gid cp ulong to ulong
 end
 
 fn ttf_advance gid ulong to ulong
+  if ge gid get ttf_tbl 12
+    exit 15
+  end
   nh = get ttf_tbl 9
   hm = get ttf_tbl 6
   if lt gid nh
@@ -160,6 +234,9 @@ fn ttf_advance gid ulong to ulong
 end
 
 fn ttf_glyf_span gid ulong to ulong
+  if ge gid get ttf_tbl 12
+    exit 15
+  end
   loca = get ttf_tbl 2
   o0 = ulong 0
   o1 = ulong 0
@@ -170,10 +247,38 @@ fn ttf_glyf_span gid ulong to ulong
     o0 = be_u32 add loca mul gid 4
     o1 = be_u32 add loca mul add gid 1 4
   end
+  if or gt o0 o1 gt o1 get ttf_size 3
+    exit 15
+  end
   if eq o0 o1
     ret ulong 0
   end
+  if lt sub o1 o0 10
+    exit 15
+  end
+  put ttf_tbl 14 add get ttf_tbl 3 o1
   ret add get ttf_tbl 3 o0
+end
+
+fn glyph_byte p ulong to uchar
+  if ge p get ttf_tbl 14
+    exit 15
+  end
+  ret get ttf_buf p
+end
+
+fn glyph_word p ulong to ulong
+  if gt add p 2 get ttf_tbl 14
+    exit 15
+  end
+  ret be_u16 p
+end
+
+fn glyph_signed p ulong to long
+  if gt add p 2 get ttf_tbl 14
+    exit 15
+  end
+  ret be_i16 p
 end
 
 fn push_edge x0 f64 y0 f64 x1 f64 y1 f64 to void
@@ -300,7 +405,12 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
   p = add g_off 10
   ci = ulong 0
   while lt ci ncu bound 256
-    put c_end ci be_u16 p
+    put c_end ci glyph_word p
+    if gt ci 0
+      if le get c_end ci get c_end sub ci 1
+        exit 15
+      end
+    end
     p = add p 2
     ci = add ci 1
   end
@@ -308,17 +418,20 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
   if gt npts 2000
     ret
   end
-  p = add add p 2 be_u16 p
+  p = add add p 2 glyph_word p
 
   note Flags
   pi = ulong 0
   while lt pi npts bound 2048
-    fl = get ttf_buf p
+    fl = glyph_byte p
     p = add p 1
     put pt_on pi fl
     pi = add pi 1
     if ne and ulong fl 8 0
-      rep = ulong get ttf_buf p
+      rep = ulong glyph_byte p
+      if gt add pi rep npts
+        exit 15
+      end
       p = add p 1
       ri = ulong 0
       while and lt ri rep lt pi npts bound 256
@@ -335,7 +448,7 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
   while lt pi npts bound 2048
     fl = ulong get pt_on pi
     if ne and fl 2 0
-      dx = long get ttf_buf p
+      dx = long glyph_byte p
       p = add p 1
       if eq and fl 16 0
         dx = neg dx
@@ -343,7 +456,7 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
       cx_i = add cx_i dx
     else
       if eq and fl 16 0
-        cx_i = add cx_i be_i16 p
+        cx_i = add cx_i glyph_signed p
         p = add p 2
       end
     end
@@ -357,7 +470,7 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
   while lt pi npts bound 2048
     fl = ulong get pt_on pi
     if ne and fl 4 0
-      dy = long get ttf_buf p
+      dy = long glyph_byte p
       p = add p 1
       if eq and fl 32 0
         dy = neg dy
@@ -365,7 +478,7 @@ fn decode_simple g_off ulong sx f64 sy f64 ox f64 oy f64 to void
       cy_i = add cy_i dy
     else
       if eq and fl 32 0
-        cy_i = add cy_i be_i16 p
+        cy_i = add cy_i glyph_signed p
         p = add p 2
       end
     end
@@ -389,31 +502,33 @@ fn decode_glyph gid ulong sx f64 sy f64 to void
   if eq g_off 0
     ret
   end
-  if gt be_i16 g_off 0
+  if ge be_i16 g_off 0
     decode_simple g_off sx sy 0.0 0.0
     ret
   end
   p = add g_off 10
+  parent_end = get ttf_tbl 14
   more = true
-  while more bound 32
-    flags = be_u16 p
-    sub_gid = be_u16 add p 2
+  note Each component consumes at least six bytes of this glyph.
+  while more bound 1048576
+    flags = glyph_word p
+    sub_gid = glyph_word add p 2
     p = add p 4
     dx = f64 0.0
     dy = f64 0.0
     if ne and flags 1 0
       if ne and flags 2 0
-        dx = f64 be_i16 p
-        dy = f64 be_i16 add p 2
+        dx = f64 glyph_signed p
+        dy = f64 glyph_signed add p 2
       end
       p = add p 4
     else
       if ne and flags 2 0
-        b0 = long get ttf_buf p
+        b0 = long glyph_byte p
         if ge b0 128
           b0 = sub b0 256
         end
-        b1 = long get ttf_buf add p 1
+        b1 = long glyph_byte add p 1
         if ge b1 128
           b1 = sub b1 256
         end
@@ -433,10 +548,14 @@ fn decode_glyph gid ulong sx f64 sy f64 to void
         end
       end
     end
+    if gt p parent_end
+      exit 15
+    end
     sub_off = ttf_glyf_span sub_gid
     if ne sub_off 0
       decode_simple sub_off sx sy dx dy
     end
+    put ttf_tbl 14 parent_end
     more = ne and flags 32 0
   end
 end
@@ -719,6 +838,9 @@ fn init_all_fonts to void
   if ok3
     bake_style_set F_MONO_UI 24.0 1.0 0 true
     bake_style_set F_MONO_TERM 20.0 1.0 0 true
+  end
+  if not and ok and ok2 ok3
+    exit 15
   end
 end
 

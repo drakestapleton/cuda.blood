@@ -1,4 +1,8 @@
 /tools/
+/build/seed/
+*.gguf
+*.gguf.part
+blood_cpp
 models/
 seed/out/
 omega_blood

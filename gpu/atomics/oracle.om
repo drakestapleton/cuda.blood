@@ -878,8 +878,14 @@ fn main to int
   if ne argread 2 which 1 2 2
     ret 64
   end
+  for i ulong 2
+    c = get which add i 1
+    if or lt c 48 gt c 57
+      ret 64
+    end
+  end
   number = add mul 10 ulong sub get which 1 48 ulong sub get which 2 48
-  if gt number 29
+  if or gt number 29 and lt number 20 gt rem number 10 6
     ret 64
   end
   variant = setup number

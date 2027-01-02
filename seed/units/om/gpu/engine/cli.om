@@ -4,9 +4,11 @@ note om/gpu/engine/cli.om: Universal Pure Seeded-OM-2 Native `omega-engine` CLI 
 note Usage:
 note   omega-engine inspect <model-dir>
 note   omega-engine run     <model-dir> [gen_tokens]
-note   omega-engine serve   <model-dir> [--port PORT] [--self-test]
+note   omega-engine serve   <model-dir> [--port PORT] [--bind-all] [--self-test]
 
 global ecPort ulong 1
+global ecPublic ulong 1
+text ecBindAll "--bind-all"
 global ecSelfTest ulong 1
 global ecUseLong ulong 1
 global ecPromptArgIdx ulong 1
@@ -48,7 +50,7 @@ global ecShaSt ulong 4
 text ecShaHexD "0123456789abcdef"
 text ecShaKiv "1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298 1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225"
 
-text ecUsage "usage: omega-engine <inspect|run|serve> <model-dir> [gen_tokens | --port PORT | --self-test]\n"
+text ecUsage "usage: omega-engine <inspect|run|serve> <model-dir> [gen_tokens | --port PORT | --self-test] [--bind-all (unauthenticated)]\n"
 text ecBanner "=== OMEGA UNIVERSAL NATIVE GPU ENGINE (Pure Seeded-OM-2 / SM121 Blackwell) ===\n"
 text ecErrCfg "ERROR: failed to load config.json from model directory\n"
 text ecErrSt "ERROR: failed to index safetensors weights\n"
@@ -113,16 +115,17 @@ text ecRunArb " arboris_hit_pct_x10="
 text ecRunTxt "Output: "
 text ecTokOk "Loaded tokenizer.json\n"
 text ecTokFail "ERROR: failed to load tokenizer.json\n"
-text ecListenA "Listening on 0.0.0.0:"
+text ecListenA "Listening on 127.0.0.1:"
+text ecListenPublic "WARNING: unauthenticated listener on 0.0.0.0:"
 text ecListenB " (GET /health, GET /v1/models, POST /v1/chat/completions)\n"
-text ecHdrOk "HTTP/1.1 200 OK\nContent-Type: application/json\nAccess-Control-Allow-Origin: *\nConnection: close\nContent-Length: "
+text ecHdrOk "HTTP/1.1 200 OK\nContent-Type: application/json\nConnection: close\nContent-Length: "
 text ecHdrEnd "\n\n"
 text ecMtpStat1 "MTP_SPEC_STATS: steps="
 text ecMtpStat2 " accepted_toks="
 text ecMtpStat3 " avg_acc_x100="
 text ecLongPrompt "Explain how GPU warp schedulers hide memory latency in Transformer inference, comparing occupancy, warp switching, and memory-level parallelism."
-text ecHdrOpt "HTTP/1.1 204 No Content\nAccess-Control-Allow-Origin: *\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\nAccess-Control-Allow-Headers: Content-Type, Authorization\nConnection: close\n\n"
-text ecHdrSse "HTTP/1.1 200 OK\nContent-Type: text/event-stream\nCache-Control: no-cache\nAccess-Control-Allow-Origin: *\nConnection: close\n\n"
+text ecHdrOpt "HTTP/1.1 204 No Content\nConnection: close\n\n"
+text ecHdrSse "HTTP/1.1 200 OK\nContent-Type: text/event-stream\nCache-Control: no-cache\nConnection: close\n\n"
 text ecSseA "data: {\"id\":\"cmpl-omega\",\"object\":\"chat.completion.chunk\",\"model\":\""
 text ecSseB "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
 text ecSseC "\"},\"finish_reason\":null}]}\n\n"
@@ -1794,6 +1797,9 @@ for it ulong 256
 if ge tot 524280
 break
 end
+if le waitio fd int 1 long 2000000000 0
+ret
+end
 got = read fd ecReqBuf tot sub 524280 tot
 if le got 0
 break
@@ -1907,6 +1913,10 @@ one = new uchar 4 0
 put addr 0 2
 put addr 2 uchar shr port 8
 put addr 3 uchar and port 255
+if eq get ecPublic 0 0
+put addr 4 127
+put addr 7 1
+end
 put one 0 1
 fd = socknew 2 524289 0
 if lt fd 0
@@ -3026,6 +3036,10 @@ ret false
 end
 tot = ulong 0
 for it ulong 16
+if le waitio int cfd int 1 long 2000000000 0
+closed = fclose int cfd
+ret false
+end
 got = read int cfd ecReqBuf tot sub 262144 tot
 if le got 0
 break
@@ -3274,6 +3288,7 @@ end
 fn ecParseFlags to void
 put ecGenN 0 24
 put ecPort 0 18095
+put ecPublic 0 0
 put ecSelfTest 0 0
 put ecUseLong 0 0
 put ecPromptArgIdx 0 0
@@ -3293,6 +3308,17 @@ if and ge al 1 and ge c0 48 le c0 57
 put ecGenN 0 ecParseU ai
 end
 if eq c0 45
+if eq al long len ecBindAll
+matched = true
+for bi ulong len ecBindAll
+if ne get a bi get ecBindAll bi
+matched = false
+end
+end
+if matched
+put ecPublic 0 1
+end
+end
 if and ge al 6 eq c2 112
 if eq get a 3 114
 if lt add ai 1 ulong argcnt
@@ -3343,7 +3369,11 @@ q4ApuStop
 rc = nvstop
 ret 40
 end
+if eq get ecPublic 0 0
 engPrint ecListenA
+else
+engPrint ecListenPublic
+end
 engPrintU port
 engPrint ecListenB
 if eq get q4B8Ready 0 1

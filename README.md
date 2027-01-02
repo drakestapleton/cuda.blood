@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (c) 2026 Drake Stapleton <drake@aienos.com> -->
 <p align="center">
   <img src="media/brand/banner.webp" alt="CUDA.blood: an electrified blood drop with a blue Omega core. LLMs served on NVIDIA GPUs, compiled by Omega." width="100%">
 </p>
@@ -17,6 +19,8 @@ Follow Drake on [X](https://x.com/drakestapleton).
 
 One compiler, `omc`, builds the server from Omegese source: the OpenAI-style HTTP endpoint, the tokenizer and the GPU kernels. On DGX Spark they ship as a single static binary that drives the GPU through NVIDIA's open kernel driver.
 
+The serving example below uses Omega 2.1.7 from `omega-mv`. This repository's `./repro.sh` runs a separate [Apple Silicon study](docs/apple-silicon.md) pinned to Omega 2.1. It does not build the NVIDIA server.
+
 **Writing GPU kernels in Blood?** The separate [Blood GPU guide](gpu/README.md) uses `@kernel`, `@device` and `std.gpu` for double-precision work on NVIDIA GPUs: a small array library, atomics and a 3D gas flow solver. Start with [kernels.blood](gpu/grid/kernels.blood). It needs no model or server.
 
 <p align="center">
@@ -31,14 +35,14 @@ Qwen 4 35B-A3B on a DGX Spark. You need the Hugging Face `hf` tool, about 83 GB 
 
 ```sh
 git clone https://github.com/drakestapleton/omega-mv && cd omega-mv
-git checkout ded69d01   # Omega 2.1.7, the newest compiler on 2026-12-31
+git checkout ded69d01e56a919eb21bc9f11da165d6b136d594   # Omega 2.1.7
 hf download Qwen/Qwen4-35B-A3B-FP8 --revision 96ea0a8503cae69ab63ba4710bce595e50d2998e \
   --local-dir ~/models/qwen4-35b-a3b-fp8
 sh om/gpu/engine/build_qwen4_nvrm.sh build/q4
 build/q4/qwen4-35b-nvrm serve ~/models/qwen4-35b-a3b-fp8 --nvfp4 --port 18091
 ```
 
-Then ask it something:
+From another terminal on the same host, ask it something:
 
 ```sh
 curl http://127.0.0.1:18091/v1/chat/completions -H 'Content-Type: application/json' \
@@ -48,11 +52,13 @@ curl http://127.0.0.1:18091/v1/chat/completions -H 'Content-Type: application/js
 `--nvfp4` packs the weights to NVFP4. The first start saves the packed copy, so later starts load it directly. Up to 8 requests share the GPU.
 
 > [!CAUTION]
-> Run it on a trusted network: anyone who can reach port 18091 can use it.
+> This version listens only on `127.0.0.1` and has no login. It sends `Access-Control-Allow-Origin: *`, so web pages open in a browser on this machine may also be able to use it. Do not forward or proxy port 18091 to an untrusted network.
 
 <img src="media/brand/header-scoreboard.png" alt="" width="100%">
 
 ## The scoreboard
+
+The NVIDIA results below come from the linked `omega-mv` reports. The [local receipts](receipts/) cover only the Apple M2 study.
 
 ### DGX Spark GB10: Qwen 3.6 35B-A3B FP8
 

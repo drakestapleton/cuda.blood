@@ -1,0 +1,68 @@
+note SPDX-License-Identifier: MIT
+note Host-only fault injection for examples/uncol/vecadd_u32.cu. Not a
+note production unit. In a test copy, insert this unit before uni_uncol.om
+note and call uu_fault immediately before "if not uu_sm_schedule u_nb".
+note Name the test compiler with a final digit 0 (unchanged) or 1..9.
+note Require 0/512 bytes for control, 61/empty for faults. Never launch.
+fn uu_flip u_pc ulong u_byte ulong u_old uchar u_new uchar to void
+  u_off = add mul u_pc 16 u_byte
+  if ne get tm_code u_off u_old
+    trap 9
+  end
+  put tm_code u_off u_new
+end
+
+fn uu_fault to void
+  u_buf = new uchar 1024 0
+  u_sz = argread 0 u_buf 0 1024
+  if or lt u_sz 1 ne get tm_ninst 0 23
+    trap 9
+  end
+  u_f = sub ulong get u_buf sub ulong u_sz 1 48
+  if gt u_f 9
+    trap 9
+  end
+  if eq u_f 1
+    note Remove the final B0 wait, preserving the NOP.
+    uu_flip 16 14 0x1f 0x0f
+  end
+  if eq u_f 2
+    note Short IADD3 -> store.
+    uu_flip 18 13 0xcc 0xca
+  end
+  if eq u_f 3
+    note Move the output IMAD before the wait, controls intact.
+    for u_j ulong 16
+      u_a = add 256 u_j
+      u_b = add 272 u_j
+      u_tmp = get tm_code u_a
+      put tm_code u_a get tm_code u_b
+      put tm_code u_b u_tmp
+    end
+  end
+  if eq u_f 4
+    note Count has no write barrier.
+    uu_flip 4 13 0x28 0xe8
+    uu_flip 4 14 0x0e 0x0f
+  end
+  if eq u_f 5
+    note Short predicate -> predicated EXIT.
+    uu_flip 6 13 0xdc 0xda
+  end
+  if eq u_f 6
+    note Missing store read wait.
+    uu_flip 20 14 0x2f 0x0f
+  end
+  if eq u_f 7
+    note Narrow output pointer load leaves R7 undefined.
+    uu_flip 15 9 10 8
+  end
+  if eq u_f 8
+    note Drop S2R/width wait on the index.
+    uu_flip 5 14 0x1f 0x0f
+  end
+  if eq u_f 9
+    note One-cycle LDC.64 -> wait, as in the old stream.
+    uu_flip 9 13 0x28 0x22
+  end
+end

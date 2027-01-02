@@ -86,6 +86,9 @@ fn argument index ulong to ulong
     if or lt c 48 gt c 57
       exit 64
     end
+    if or gt v 1844674407370955161 and eq v 1844674407370955161 gt c 53
+      exit 64
+    end
     v = add mul v 10 ulong sub c 48
   end
   ret v
@@ -214,6 +217,9 @@ fn primitive which ulong to ulong
   first = n
   for i ulong n bound 4294967296
     rho = stateAt which i
+    if not and gt rho 0.0 finite rho
+      ret i
+    end
     mx = stateAt which add n i
     my = stateAt which add mul 2 n i
     mz = stateAt which add mul 3 n i
@@ -467,6 +473,16 @@ fn room count ulong to void
 end
 
 note Load one solver output file at byte offset off. Returns its cell count.
+fn cells nx ulong ny ulong nz ulong to ulong
+  if or eq nx 0 or eq ny 0 eq nz 0
+    ret 0
+  end
+  if gt nx div div ulong 4294967040 ny nz
+    ret 0
+  end
+  ret mul mul nx ny nz
+end
+
 fn load fd int off ulong to ulong
   room add off 40
   readAll fd off 40
@@ -476,8 +492,12 @@ fn load fd int off ulong to ulong
   nx = ulong get uint bytes add off 8
   ny = ulong get uint bytes add off 12
   nz = ulong get uint bytes add off 16
-  n = mul mul nx ny nz
-  if eq n 0
+  n = cells nx ny nz
+  dt = bitcast f64 get ulong bytes add off 32
+  if or eq n 0 gt get uint bytes add off 20 5
+    exit 65
+  end
+  if not and gt dt 0.0 finite dt
     exit 65
   end
   put dim 0 nx
@@ -508,13 +528,16 @@ fn reference to int
   dtn = argument 6
   dtd = argument 7
   steps = argument 8
-  if or gt scen 5 eq dtd 0
+  if or gt scen 5 or eq dtd 0 eq dtn 0
     ret 64
   end
   put dim 0 nx
   put dim 1 ny
   put dim 2 nz
-  n = mul mul nx ny nz
+  n = cells nx ny nz
+  if or eq n 0 gt steps 4294967296
+    ret 64
+  end
   put total 0 n
   widest = nx
   if gt ny widest
@@ -674,6 +697,12 @@ fn convergence to int
     dt = bitcast f64 get ulong bytes 32
     t = mul f64 steps dt
     nx = get dim 0
+    if or ne n nx or ne nx shl ulong 64 file ne get uint bytes 20 0
+      ret 65
+    end
+    if or ne steps nx ne t 0.2
+      ret 65
+    end
     sum = 0.0f64
     for i ulong n bound 4294967296
       x = div f64 add mul 2 rem i nx 1 mul 2.0 f64 nx
@@ -681,6 +710,9 @@ fn convergence to int
       sum = add sum absolute sub fetch 0 i exactDensity s ps us
     end
     error = div sum f64 n
+    if not and gt error 0.0 finite error
+      ret 4
+    end
     w = write 1 msgCells 0 len msgCells
     say nx 1
     w = write 1 msgErr 0 len msgErr
@@ -710,10 +742,10 @@ fn selfcheck to int
   space 1
   say ulong mul us 1000000000.0 1
   newline 1
-  if or lt ps 0.30313 gt ps 0.30314
+  if not and ge ps 0.30313 le ps 0.30314
     ret 5
   end
-  if or lt us 0.92745 gt us 0.92746
+  if not and ge us 0.92745 le us 0.92746
     ret 5
   end
   ret 0
@@ -723,6 +755,12 @@ fn validate to int
   n = load 0 0
   for i ulong n bound 4294967296
     rho = fetch 0 i
+    if not and gt rho 0.0 finite rho
+      w = write 2 msgValid 0 len msgValid
+      say i 2
+      newline 2
+      ret 3
+    end
     mx = fetch 0 add n i
     my = fetch 0 add mul 2 n i
     mz = fetch 0 add mul 3 n i
@@ -790,6 +828,9 @@ fn permutation to int
   p0 = get other 0
   p1 = get other 1
   p2 = get other 2
+  if or eq p0 p1 or eq p0 p2 eq p1 p2
+    ret 64
+  end
   n = load 0 0
   ax = get dim 0
   ay = get dim 1

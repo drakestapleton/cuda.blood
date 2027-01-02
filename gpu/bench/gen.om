@@ -104,7 +104,10 @@ fn copyBack count ulong to void
 end
 
 fn makeHeat n ulong steps ulong to int
-  count = mul mul n n n
+  count = cube n
+  if or eq steps 0 gt steps 1000000000
+    ret 64
+  end
   bytes = mul count 8
   rc = enlarge cur bytes
   if lt rc 0
@@ -171,7 +174,7 @@ fn reduceField count ulong maximum bool dot bool to f64
 end
 
 fn makeReduce n ulong to int
-  count = mul mul n n n
+  count = cube n
   rc = enlarge partial count
   if lt rc 0
     ret 2
@@ -201,6 +204,9 @@ fn load index ulong second_file bool to ulong
     exit 7
   end
   z = fseek fd 0 0
+  if ne z 0
+    exit 7
+  end
   total = ulong size
   if second_file
     rc = enlarge other total
@@ -228,6 +234,9 @@ fn load index ulong second_file bool to ulong
     done = add done ulong got
   end
   z = long fclose fd
+  if ne z 0
+    exit 7
+  end
   ret total
 end
 
@@ -241,6 +250,9 @@ fn near to int
     o = mul i 8
     a = bitcast f64 get ulong cur o
     b = bitcast f64 get ulong other o
+    if or ne sub a a 0.0 ne sub b b 0.0
+      ret 1
+    end
     size = fmax 1.0f64 fabs a
     if not le fabs sub a b mul 1.0e-12f64 size
       ret 1
