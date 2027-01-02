@@ -133,3 +133,5 @@ CUDA.blood kernels/*.metal include code from blood.cpp (llama.blood), Copyright 
 upstream_gguf/ comes from anomalyco/blood pkg/gguf v0.0.22, Copyright (c) 2026 Anomaly, MIT License. Full text: upstream_gguf/LICENSE.
 droplets/seats/ is adapted from omega-seats (omega-mv research/omega-seats at 9c495688), Copyright (c) 2026 Drake Stapleton, MIT License.
 droplets/web/art/ holds the .blood droplet characters, Copyright (c) 2027 Drake Stapleton, MIT License.
+droplets/bar/mac/noca_ffi.om and noca_mac.om are copied from Omega-NOCA (omega-mv apps/omega-noca at e4e15ba24), Copyright (c) 2026 Drake Stapleton, MIT License.
+droplets/bar/voice/ holds the speech reader from omega-mv apps/omega-diffusion/voice at e4e15ba24. listen-core.om and listen-data.om keep their Apache-2.0 WITH LLVM-exception terms; see droplets/bar/voice/LICENSE and NOTICE.

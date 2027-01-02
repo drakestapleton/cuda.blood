@@ -7,6 +7,8 @@ Say what you want done, and a droplet does it on a screen of its own. It looks a
 
 ![The Droplets window](shot.webp)
 
+For a floating voice assistant on a Mac, see [the bar](bar/README.md).
+
 ## Start it
 
 You need Linux on 64-bit Arm, `Xvfb`, Chrome or Chromium, the Omega compiler, and a model that can read pictures served on this machine. [Serve it](../README.md#serve-it) shows how to start Qwen 4 35B-A3B.

@@ -10,7 +10,7 @@ mkdir -p out
 {
   echo om2
   for f in seats/state seats/util seats/seat_core seats/x11_wire seats/proc \
-           src/shot src/buf src/act src/net src/pilot src/web src/main; do
+           src/shot src/buf src/guard src/act src/net src/pilot src/web src/main; do
     cat "$f.om"; echo
   done
 } > out/all.om

@@ -1,0 +1,134 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Native Linux I/O for the pinned Droids speech tensor programs.
+note Weight handles use fd+1 so descriptor zero is usable. Fail closed on short reads.
+fn modelOpen path view uchar * to ulong
+  n = ulong 0
+  while lt n len path bound 2048
+    if eq get path n 0
+      fd = fopen path 0 n 2048 0
+      if lt fd 0
+        ret 0
+      end
+      ret ulong add fd 1
+    end
+    n = add n 1
+  end
+  ret 0
+end
+
+fn modelRead n ulong fp ulong to ulong
+  if gt n len g_io
+    ret 0
+  end
+  pos = ulong 0
+  while lt pos n bound 8388608
+    r = read int sub fp 1 g_io pos sub n pos
+    if le r 0
+      break
+    end
+    pos = add pos ulong r
+  end
+  ret pos
+end
+
+fn modelSeek fp ulong off ulong origin ulong to long
+  r = fseek int sub fp 1 long off int origin
+  if lt r 0
+    exit 5
+  end
+  ret 0
+end
+
+fn modelTell fp ulong to long
+  ret fseek int sub fp 1 0 1
+end
+
+fn modelClose fp ulong to void
+  r = fclose int sub fp 1
+  if ne r 0
+    exit 5
+  end
+end
+
+fn wr_lit fd ulong s view uchar * to void
+  r = write int fd s 0 len s
+  if ne r long len s
+    exit 4
+  end
+end
+
+fn modelDir to bool
+  n = argread 1 g_dir 0 len g_dir
+  if le n 0
+    ret false
+  end
+  put g_dlen 0 ulong n
+  ret true
+end
+
+note Workers have private activation buffers. Never return a partially computed row.
+fn rowPipe w ulong to long
+  r = pipefds g_fds mul w 8 8 524288
+  if ne r 0
+    exit 6
+  end
+  ret r
+end
+
+fn rowFork to long
+  pid = fork
+  if lt pid 0
+    exit 6
+  end
+  ret pid
+end
+
+fn rowClose fd int to void
+  r = fclose fd
+  if ne r 0
+    exit 6
+  end
+end
+
+fn rowWait pid ulong to void
+  r = waitpid int pid g_st 0 len g_st 0
+  if ne r long pid
+    exit 6
+  end
+  for i ulong 4
+    if ne get g_st i 0
+      exit 6
+    end
+  end
+end
+
+fn pipe_wr_io fd int n ulong to void
+  i = ulong 0
+  while lt i n bound 8388608
+    r = write fd g_io i sub n i
+    if le r 0
+      exit 6
+    end
+    i = add i ulong r
+  end
+end
+
+fn pipe_rd_io fd int n ulong to void
+  if ne modelRead n add ulong fd 1 n
+    exit 6
+  end
+end
+
+fn get_fd idx ulong to int
+  o = mul idx ulong 4
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get g_fds add o i mul uint i uint 8
+  end
+  ret bitcast int v
+end
+
+fn voiceLog10 x f64 to f64
+  ret div pt_log x PT_LN10
+end

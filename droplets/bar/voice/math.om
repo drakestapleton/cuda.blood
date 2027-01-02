@@ -1,0 +1,231 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note The angle helpers the speech reader needs, taken from omega-mv src/algebra/phase_twin.om and apps/omega-diffusion/voice/angle.om.
+const PT_PI f64 3.141592653589793
+const PT_TWO_PI f64 6.283185307179586
+const PT_HALF_PI f64 1.5707963267948966
+const PT_LN2 f64 0.6931471805599453
+const PT_INV_LN2 f64 1.4426950408889634
+const PT_LN10 f64 2.302585092994046
+
+note ---- pure f64 math primitives (no libm) ----
+
+fn pt_floor x f64 to f64
+  i = long x
+  fi = f64 i
+  if lt x fi
+    ret sub fi 1.0f64
+  end
+  ret fi
+end
+
+fn pt_ceil x f64 to f64
+  i = long x
+  fi = f64 i
+  if gt x fi
+    ret add fi 1.0f64
+  end
+  ret fi
+end
+
+fn pt_wrap_pi x f64 to f64
+  k = pt_floor add div x PT_TWO_PI 0.5f64
+  ret sub x mul k PT_TWO_PI
+end
+
+fn pt_sin_core x f64 to f64
+  x2 = mul x x
+  t = x
+  s = x
+  t = div mul t neg x2 6.0f64
+  s = add s t
+  t = div mul t neg x2 20.0f64
+  s = add s t
+  t = div mul t neg x2 42.0f64
+  s = add s t
+  t = div mul t neg x2 72.0f64
+  s = add s t
+  t = div mul t neg x2 110.0f64
+  s = add s t
+  t = div mul t neg x2 156.0f64
+  s = add s t
+  t = div mul t neg x2 210.0f64
+  s = add s t
+  t = div mul t neg x2 272.0f64
+  ret add s t
+end
+
+fn pt_cos_core x f64 to f64
+  x2 = mul x x
+  t = 1.0f64
+  s = 1.0f64
+  t = div mul t neg x2 2.0f64
+  s = add s t
+  t = div mul t neg x2 12.0f64
+  s = add s t
+  t = div mul t neg x2 30.0f64
+  s = add s t
+  t = div mul t neg x2 56.0f64
+  s = add s t
+  t = div mul t neg x2 90.0f64
+  s = add s t
+  t = div mul t neg x2 132.0f64
+  s = add s t
+  t = div mul t neg x2 182.0f64
+  s = add s t
+  t = div mul t neg x2 240.0f64
+  ret add s t
+end
+
+fn pt_sin x f64 to f64
+  r = pt_wrap_pi x
+  if gt r PT_HALF_PI
+    ret pt_sin_core sub PT_PI r
+  end
+  if lt r neg PT_HALF_PI
+    ret pt_sin_core sub neg PT_PI r
+  end
+  ret pt_sin_core r
+end
+
+fn pt_cos x f64 to f64
+  r = pt_wrap_pi x
+  if gt r PT_HALF_PI
+    ret neg pt_cos_core sub PT_PI r
+  end
+  if lt r neg PT_HALF_PI
+    ret neg pt_cos_core sub neg PT_PI r
+  end
+  ret pt_cos_core r
+end
+
+fn pt_atan_poly x f64 to f64
+  x2 = mul x x
+  t = x
+  s = x
+  t = mul t neg x2
+  s = add s div t 3.0f64
+  t = mul t neg x2
+  s = add s div t 5.0f64
+  t = mul t neg x2
+  s = add s div t 7.0f64
+  t = mul t neg x2
+  s = add s div t 9.0f64
+  t = mul t neg x2
+  s = add s div t 11.0f64
+  t = mul t neg x2
+  s = add s div t 13.0f64
+  t = mul t neg x2
+  ret add s div t 15.0f64
+end
+
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Same range reductions as phase_twin.om. A reciprocal enters [0,1] in one step.
+note Keeping that step outside pt_atan_unit avoids a recursive call in seeded speech units.
+fn pt_atan_unit x f64 to f64
+  if gt x 0.2679491924311227f64
+    s3 = 1.7320508075688772f64
+    num = sub mul s3 x 1.0f64
+    den = add s3 x
+    ret add 0.5235987755982988f64 pt_atan_poly div num den
+  end
+  ret pt_atan_poly x
+end
+
+fn pt_atan_pos x f64 to f64
+  if gt x 1.0f64
+    ret sub PT_HALF_PI pt_atan_unit div 1.0f64 x
+  end
+  ret pt_atan_unit x
+end
+fn pt_atan2 y f64 x f64 to f64
+  if gt x 0.0f64
+    if ge y 0.0f64
+      ret pt_atan_pos div y x
+    end
+    ret neg pt_atan_pos div neg y x
+  end
+  if lt x 0.0f64
+    if ge y 0.0f64
+      ret sub PT_PI pt_atan_pos div y neg x
+    end
+    ret sub pt_atan_pos div neg y neg x PT_PI
+  end
+  if gt y 0.0f64
+    ret PT_HALF_PI
+  end
+  if lt y 0.0f64
+    ret neg PT_HALF_PI
+  end
+  ret 0.0f64
+end
+
+fn pt_log x f64 to f64
+  bits = bitcast ulong x
+  exp_i = sub int and shr bits 52 0x7ff 1023
+  m_bits = or and bits 0x000fffffffffffff 0x3ff0000000000000
+  m = bitcast f64 m_bits
+  if gt m 1.4142135623730951f64
+    m = mul m 0.5f64
+    exp_i = add exp_i 1
+  end
+  t = div sub m 1.0f64 add m 1.0f64
+  t2 = mul t t
+  p = t
+  s = t
+  p = mul p t2
+  s = add s div p 3.0f64
+  p = mul p t2
+  s = add s div p 5.0f64
+  p = mul p t2
+  s = add s div p 7.0f64
+  p = mul p t2
+  s = add s div p 9.0f64
+  p = mul p t2
+  s = add s div p 11.0f64
+  p = mul p t2
+  s = add s div p 13.0f64
+  p = mul p t2
+  s = add s div p 15.0f64
+  ret add mul 2.0f64 s mul f64 exp_i PT_LN2
+end
+
+fn pt_exp x f64 to f64
+  if lt x -708.0f64
+    ret 0.0f64
+  end
+  if gt x 709.0f64
+    ret 100000000000000.0f64
+  end
+  kf = pt_floor add mul x PT_INV_LN2 0.5f64
+  k = int kf
+  r = sub x mul kf PT_LN2
+  t = 1.0f64
+  s = 1.0f64
+  t = mul t r
+  s = add s t
+  t = div mul t r 2.0f64
+  s = add s t
+  t = div mul t r 3.0f64
+  s = add s t
+  t = div mul t r 4.0f64
+  s = add s t
+  t = div mul t r 5.0f64
+  s = add s t
+  t = div mul t r 6.0f64
+  s = add s t
+  t = div mul t r 7.0f64
+  s = add s t
+  t = div mul t r 8.0f64
+  s = add s t
+  t = div mul t r 9.0f64
+  s = add s t
+  t = div mul t r 10.0f64
+  s = add s t
+  t = div mul t r 11.0f64
+  s = add s t
+  e_bits = shl ulong add k 1023 52
+  ret mul s bitcast f64 e_bits
+end
+
