@@ -8,7 +8,9 @@ Compile the **exact, byte-for-byte unmodified** 22 `.blood` source files from [`
 
 The Metal shaders in [kernels/](../kernels/) are Omega's tuned versions of upstream's (MIT, Copyright (c) 2026 Hemant), so the GPU speed rows compare the tuned shaders with the originals.
 
-- **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](../render/)):** [media/omega_vs_blood.mp4](../media/omega_vs_blood.mp4) (`7.0 MiB`)
+https://github.com/user-attachments/assets/85346ac3-1e65-48d1-91e8-436544eb6b25
+
+- **38-second 1080p60 showcase video (rendered natively by pure-Omega [render/](../render/)):** above, from `media/omega_vs_blood.mp4` (`7.0 MiB`)
 - **Full verified receipts (physical Apple M2, 8 GB RAM, macOS 26.6.2):** [receipts/run.txt](../receipts/run.txt), [receipts/results.json](../receipts/results.json), [receipts/metrics.tsv](../receipts/metrics.tsv), [receipts/baseline.json](../receipts/baseline.json), [receipts/demo_capture.txt](../receipts/demo_capture.txt)
 - **Agent runbook:** [AGENTS.md](../AGENTS.md)
 
