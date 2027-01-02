@@ -1,0 +1,301 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note One action line, carried out on a local screen.
+
+text ta_enter "enter"
+text ta_return "return"
+text ta_tab "tab"
+text ta_esc "esc"
+text ta_escape "escape"
+text ta_backspace "backspace"
+text ta_space "space"
+text ta_left "left"
+text ta_up "up"
+text ta_right "right"
+text ta_down "down"
+text ta_home "home"
+text ta_end "end"
+text ta_pageup "pageup"
+text ta_pagedown "pagedown"
+text ta_delete "delete"
+text ta_ctrl "ctrl+"
+text ta_alt "alt+"
+text ta_shift "shift+"
+text ta_click "click"
+text ta_double "double"
+text ta_type "type"
+text ta_keys "keys"
+text ta_key "key"
+text ta_scroll "scroll"
+text ta_open "open"
+text ta_wait "wait"
+
+global ln_n ulong 1
+global apps_n ulong 1
+global app_a ulong 32
+global app_m ulong 32
+global app_e ulong 32
+global app_c ulong 1
+global nums ulong 4
+global after ulong 1
+
+fn keyof slot ulong ch ulong to ulong
+ret ulong get s_x_kmap_kc add mul slot ulong 256 ch
+end
+
+fn nap ms ulong to void
+r = sleepns long mul ms ulong 1000000
+end
+
+fn xin slot ulong t ulong d ulong to void
+r = x11_fake_input slot t d ulong 0 ulong 0
+end
+
+fn tapk slot ulong ch ulong to void
+k = keyof slot ch
+if ne k ulong 0
+r = x11_seat_key slot k ne get s_x_kmap_sh add mul slot ulong 256 ch uchar 0
+end
+end
+
+fn keyname a ulong e ulong to ulong
+if eq sub e a ulong 1
+ret lower ulong get mem a
+end
+if or iseq mem a e ta_enter iseq mem a e ta_return
+ret ulong 10
+end
+if iseq mem a e ta_tab
+ret ulong 9
+end
+if or iseq mem a e ta_esc iseq mem a e ta_escape
+ret ulong 27
+end
+if iseq mem a e ta_backspace
+ret ulong 8
+end
+if iseq mem a e ta_space
+ret ulong 32
+end
+if iseq mem a e ta_left
+ret ulong 3
+end
+if iseq mem a e ta_up
+ret ulong 4
+end
+if iseq mem a e ta_right
+ret ulong 5
+end
+if iseq mem a e ta_down
+ret ulong 6
+end
+if iseq mem a e ta_home
+ret ulong 7
+end
+if iseq mem a e ta_end
+ret ulong 11
+end
+if iseq mem a e ta_pageup
+ret ulong 12
+end
+if iseq mem a e ta_pagedown
+ret ulong 14
+end
+if iseq mem a e ta_delete
+ret ulong 15
+end
+ret ulong 0
+end
+
+fn do_key slot ulong a0 ulong e ulong to bool
+a = a0
+m = ulong 0
+if haspre mem a e ta_ctrl
+m = keyof slot ulong 1
+a = add a ulong 5
+end
+if haspre mem a e ta_alt
+m = keyof slot ulong 2
+a = add a ulong 4
+end
+if haspre mem a e ta_shift
+m = get s_x_shift_kc slot
+a = add a ulong 6
+end
+ch = keyname a e
+if eq ch ulong 0
+ret false
+end
+if eq keyof slot ch ulong 0
+ret false
+end
+if ne m ulong 0
+xin slot ulong 2 m
+end
+tapk slot ch
+if ne m ulong 0
+xin slot ulong 3 m
+end
+ret true
+end
+
+note Read twonums numbers, skipping separators, into nums.
+fn twonums a0 ulong e ulong to bool
+a = a0
+for j ulong 2
+while lt a e bound 1024
+if isdig ulong get mem a
+break
+end
+a = add a ulong 1
+end
+if ge a e
+ret false
+end
+put nums j bnum mem a e
+a = skipdig mem a e
+if lt a e
+if eq get mem a uchar 46
+a = skipdig mem add a ulong 1 e
+end
+end
+end
+put after 0 a
+ret true
+end
+
+fn to_px v ulong size ulong to ulong
+if ge v ulong 1000
+ret sub size ulong 1
+end
+ret div mul v size ulong 1000
+end
+
+fn clickb slot ulong b ulong to void
+xin slot ulong 4 b
+nap ulong 30
+xin slot ulong 5 b
+nap ulong 30
+end
+
+fn app_find a ulong e ulong to ulong
+for i ulong get app_c 0
+s0 = get app_a i
+m = get app_m i
+if eq sub m s0 sub e a
+ok = true
+for j ulong sub m s0
+if ne lower ulong get mem add s0 j lower ulong get mem add a j
+ok = false
+end
+end
+if ok
+ret i
+end
+end
+end
+ret NONE
+end
+
+fn app_open slot ulong i ulong to bool
+proc_kill_seat slot
+a = add get app_m i ulong 1
+n = sub get app_e i a
+for j ulong n
+put tmp_cmd j get mem add a j
+end
+put tmp_cmd_len 0 n
+ret gt seat_launch_cmd slot long 0
+end
+
+note Apps file: one name=command per line.
+fn apps_parse to void
+n = add APPS get apps_n 0
+a = APPS
+while and lt a n lt get app_c 0 ulong 32 bound 16384
+e = bupto mem a n ulong 10
+m = bupto mem a e ulong 61
+if and and gt m a lt add m ulong 1 e lt sub e m ulong 2000
+if ne get mem a uchar 35
+i = get app_c 0
+put app_a i a
+put app_m i m
+put app_e i e
+put app_c 0 add i ulong 1
+end
+end
+a = add e ulong 1
+end
+end
+
+fn do_click slot ulong a ulong e ulong kind ulong to bool
+if not twonums a e
+ret false
+end
+r = x11_seat_move slot to_px get nums 0 SW to_px get nums 1 SH
+nap ulong 40
+if eq kind ulong 2
+clickb slot ulong 3
+ret true
+end
+clickb slot ulong 1
+if eq kind ulong 1
+clickb slot ulong 1
+end
+ret true
+end
+
+note Carry out mem[0..ln_n) on a local screen.
+fn act_local slot ulong to bool
+e = get ln_n 0
+sp = bupto mem ulong 0 e ulong 32
+a = skipsp mem sp e
+if iseq mem ulong 0 sp ta_click
+ret do_click slot a e ulong 0
+end
+if iseq mem ulong 0 sp ta_double
+ret do_click slot a e ulong 1
+end
+if iseq mem ulong 0 sp ta_right
+ret do_click slot a e ulong 2
+end
+if or iseq mem ulong 0 sp ta_type iseq mem ulong 0 sp ta_keys
+i = a
+if iseq mem ulong 0 sp ta_keys
+i = add sp ulong 1
+end
+while lt i e bound 1024
+tapk slot ulong get mem i
+nap ulong 4
+i = add i ulong 1
+end
+ret true
+end
+if iseq mem ulong 0 sp ta_key
+ret do_key slot a bupto mem a e ulong 32
+end
+if iseq mem ulong 0 sp ta_scroll
+b = ulong 5
+if haspre mem a e ta_up
+b = ulong 4
+end
+if twonums a e
+r = x11_seat_move slot to_px get nums 0 SW to_px get nums 1 SH
+end
+for i ulong 4
+clickb slot b
+end
+ret true
+end
+if iseq mem ulong 0 sp ta_open
+i = app_find a e
+if eq i NONE
+ret false
+end
+ret app_open slot i
+end
+if iseq mem ulong 0 sp ta_wait
+ret true
+end
+ret false
+end

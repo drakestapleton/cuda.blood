@@ -1,0 +1,909 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note The web server: the page, the controls, and a chat entrance for other apps.
+
+text tw_http_1_1 "HTTP/1.1 "
+text tw_content_type "Content-Type: "
+text tw_content_length "Content-Length: "
+text tw_connection_close "Connection: close"
+text tw_cache_control_no_store "Cache-Control: no-store"
+text tw_x_content_type_options "X-Content-Type-Options: nosniff"
+text tw_referrer_policy_no_ref "Referrer-Policy: no-referrer"
+text tw_content_security_polic "Content-Security-Policy: default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+text tw_200_ok "200 OK"
+text tw_application_json "application/json"
+text tw_error_message "{\"error\":{\"message\":"
+text tw_sym "}}\n"
+text tw_ok_true "{\"ok\":true}\n"
+text tw_host "host"
+text tw_origin "origin"
+text tw_http "http://"
+text tw_x_key "x-key"
+text tw_authorization "authorization"
+text tw_bearer "bearer "
+text tw_idle "idle"
+text tw_looking "looking"
+text tw_thinking "thinking"
+text tw_acting "acting"
+text tw_asking "asking"
+text tw_held "held"
+text tw_done "done"
+text tw_failed "failed"
+text tw_sym2 ",\""
+text tw_sym3 "\":"
+text tw_id "{\"id\":"
+text tw_name "name"
+text tw_state ",\"state\":\""
+text tw_remote "remote"
+text tw_seq "seq"
+text tw_care "care"
+text tw_x "x"
+text tw_y "y"
+text tw_goal "goal"
+text tw_message "message"
+text tw_log "log"
+text tw_apps ",\"apps\":\""
+text tw_sym4 "\"}"
+text tw_width "{\"width\":"
+text tw_height "height"
+text tw_model_port "model_port"
+text tw_model_up "model_up"
+text tw_last_ms "last_ms"
+text tw_model "model"
+text tw_droplets ",\"droplets\":["
+text tw_sym5 "]}\n"
+text tw_you_have_control "You have control."
+text tw_you_took_over "(you took over)"
+text tw_s "s="
+text tw_502_bad_gateway "502 Bad Gateway"
+text tw_could_not_see_this_scr "Could not see this screen."
+text tw_image_png "image/png"
+text tw_api_goal "/api/goal"
+text tw_400_bad_request "400 Bad Request"
+text tw_say_what_you_want_done "Say what you want done."
+text tw_ok_true_id "{\"ok\":true,\"id\":"
+text tw_sym6 "}\n"
+text tw_404_not_found "404 Not Found"
+text tw_no_such_droplet "No such droplet."
+text tw_api_hand "/api/hand"
+text tw_that_step_did_not_work "That step did not work."
+text tw_api_hold "/api/hold"
+text tw_api_stop "/api/stop"
+text tw_stopped "Stopped."
+text tw_api_allow "/api/allow"
+text tw_409_conflict "409 Conflict"
+text tw_nothing_is_waiting_for "Nothing is waiting for a yes."
+text tw_you_said_yes "(you said yes)"
+text tw_api_resume "/api/resume"
+text tw_there_is_no_task_to_ca "There is no task to carry on."
+text tw_carry_on_from_what_you "(carry on from what you see now)"
+text tw_api_care "/api/care"
+text tw_on "on="
+text tw_unknown_command "Unknown command."
+text tw_role_assistant_content "{\"role\":\"assistant\",\"content\":\""
+text tw_sym7 ": "
+text tw_i_need_your_yes_in_the "I need your yes in the Droplets window before this step: "
+text tw_data_id_chatcmpl_dropl "data: {\"id\":\"chatcmpl-droplets\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"droplets\",\"choices\":[{\"index\":0,\"delta\":"
+text tw_finish_reason_null_dat ",\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-droplets\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"droplets\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+text tw_text_event_stream "text/event-stream"
+text tw_id_chatcmpl_droplets_o "{\"id\":\"chatcmpl-droplets\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"droplets\",\"choices\":[{\"index\":0,\"message\":"
+text tw_finish_reason_stop ",\"finish_reason\":\"stop\"}]}\n"
+text tw_user "\"user\""
+text tw_no_user_message "No user message."
+text tw_content "\"content\""
+text tw_role "\"role\""
+text tw_no_content "No content."
+text tw_text "\"text\""
+text tw_send_the_task_as_text "Send the task as text."
+text tw_stream "\"stream\""
+text tw_true "true"
+text tw_html ".html"
+text tw_text_html_charset_utf "text/html; charset=utf-8"
+text tw_css ".css"
+text tw_text_css_charset_utf_8 "text/css; charset=utf-8"
+text tw_js ".js"
+text tw_text_javascript_charse "text/javascript; charset=utf-8"
+text tw_webp ".webp"
+text tw_image_webp "image/webp"
+text tw_txt ".txt"
+text tw_text_plain_charset_utf "text/plain; charset=utf-8"
+text tw_sym8 ".."
+text tw_not_found "Not found."
+text tw_index_html "index.html"
+text tw_get "GET /"
+text tw_post "POST /"
+text tw_405_method_not_allowed "405 Method Not Allowed"
+text tw_use_get_or_post "Use GET or POST."
+text tw_address_too_long "Address too long."
+text tw_403_forbidden "403 Forbidden"
+text tw_requests_from_other_si "Requests from other sites are refused."
+text tw_api "/api/"
+text tw_v1 "/v1/"
+text tw_401_unauthorized "401 Unauthorized"
+text tw_open_droplets_with_the "Open Droplets with the address it printed when it started."
+text tw_v1_chat_completions "/v1/chat/completions"
+text tw_d "d="
+text tw_api_state "/api/state"
+text tw_v1_models "/v1/models"
+text tw_object_list_data_id_dr "{\"object\":\"list\",\"data\":[{\"id\":\"droplets\",\"object\":\"model\",\"owned_by\":\"you\"}]}\n"
+text tw_api_frame "/api/frame"
+text tw_content_length2 "content-length"
+text tw_413_payload_too_large "413 Payload Too Large"
+text tw_request_too_large "Request too large."
+
+const NC ulong 16
+const CS ulong 262144
+const KEY ulong 25000
+const HOSTA ulong 25100
+const HOSTB ulong 25200
+const ROOT ulong 26000
+
+global rq uchar 262144
+global rq_n ulong 1
+global rq_b ulong 1
+global rq_pe ulong 1
+global rq_qe ulong 1
+global cbuf uchar 4194304
+global c_fd int 16
+global c_n ulong 16
+global c_t ulong 16
+global c_wait ulong 16
+global c_stream ulong 16
+global host_n ulong 1
+global root_n ulong 1
+global hv_a ulong 1
+global hv_e ulong 1
+global my_port ulong 1
+
+note Send headers for a body of n bytes. The header is written after whatever obuf holds.
+fn head fd int status view uchar * ctype view uchar * n ulong to bool
+hat = get on 0
+o_s tw_http_1_1
+o_s status
+o_nl
+o_s tw_content_type
+o_s ctype
+o_nl
+o_s tw_content_length
+o_n n
+o_nl
+o_s tw_connection_close
+o_nl
+o_s tw_cache_control_no_store
+o_nl
+o_s tw_x_content_type_options
+o_nl
+o_s tw_referrer_policy_no_ref
+o_nl
+o_s tw_content_security_polic
+o_nl
+o_nl
+ok = sock_send_all fd obuf hat sub get on 0 hat
+put on 0 hat
+ret ok
+end
+
+fn send_o fd int status view uchar * ctype view uchar * to void
+n = get on 0
+if head fd status ctype n
+r = sock_send_all fd obuf ulong 0 n
+end
+o_reset
+end
+
+fn send_j fd int to void
+send_o fd tw_200_ok tw_application_json
+end
+
+fn send_err fd int status view uchar * msg view uchar * to void
+o_reset
+o_s tw_error_message
+o_q msg ulong 0 len msg
+o_s tw_sym
+send_o fd status tw_application_json
+end
+
+fn send_ok fd int to void
+o_reset
+o_s tw_ok_true
+send_j fd
+end
+
+note Find a header; its value is rq[hv_a..hv_e).
+fn hget name view uchar * to bool
+e = get rq_b 0
+i = add bupto rq ulong 0 e ulong 10 ulong 1
+while lt i e bound 262144
+z = bupto rq i e ulong 10
+c = add i len name
+if and haspre rq i z name lt c z
+if eq get rq c uchar 58
+put hv_a 0 skipsp rq add c ulong 1 z
+v = z
+if gt v get hv_a 0
+if eq get rq sub v ulong 1 uchar 13
+v = sub v ulong 1
+end
+end
+put hv_e 0 v
+ret true
+end
+end
+i = add z ulong 1
+end
+ret false
+end
+
+fn same_bytes a ulong m ulong n ulong to bool
+diff = ulong 0
+for i ulong n
+diff = or diff xor ulong get rq add a i ulong get mem add m i
+end
+ret eq diff ulong 0
+end
+
+fn hv_is m ulong n ulong to bool
+if ne sub get hv_e 0 get hv_a 0 n
+ret false
+end
+ret same_bytes get hv_a 0 m n
+end
+
+fn host_ok to bool
+if not hget tw_host
+ret false
+end
+ret or hv_is HOSTA get host_n 0 hv_is HOSTB get host_n 0
+end
+
+fn origin_ok to bool
+if not hget tw_origin
+ret true
+end
+a = get hv_a 0
+if not haspre rq a get hv_e 0 tw_http
+ret false
+end
+put hv_a 0 add a ulong 7
+ret or hv_is HOSTA get host_n 0 hv_is HOSTB get host_n 0
+end
+
+fn key_ok to bool
+if hget tw_x_key
+ret hv_is KEY ulong 32
+end
+if hget tw_authorization
+a = get hv_a 0
+if haspre rq a get hv_e 0 tw_bearer
+put hv_a 0 add a ulong 7
+ret hv_is KEY ulong 32
+end
+end
+ret false
+end
+
+fn route p0 ulong t view uchar * to bool
+ret iseq rq p0 get rq_pe 0 t
+end
+
+note Number after name= in the query, or dflt.
+fn qnum t view uchar * dflt ulong to ulong
+i = get rq_pe 0
+e = get rq_qe 0
+while lt i e bound 4096
+i = add i ulong 1
+if haspre rq i e t
+ret bnum rq add i len t e
+end
+i = bupto rq i e ulong 38
+end
+ret dflt
+end
+
+fn st_name st ulong to void
+if eq st ST_IDLE
+o_s tw_idle
+end
+if eq st ST_LOOK
+o_s tw_looking
+end
+if eq st ST_THINK
+o_s tw_thinking
+end
+if eq st ST_ACT
+o_s tw_acting
+end
+if eq st ST_ASK
+o_s tw_asking
+end
+if eq st ST_HOLD
+o_s tw_held
+end
+if eq st ST_DONE
+o_s tw_done
+end
+if eq st ST_FAIL
+o_s tw_failed
+end
+end
+
+fn jn k view uchar * v ulong to void
+o_s tw_sym2
+o_s k
+o_s tw_sym3
+o_n v
+end
+
+fn js k view uchar * a ulong n ulong to void
+o_s tw_sym2
+o_s k
+o_s tw_sym3
+o_q mem a n
+end
+
+fn state_one d ulong to void
+o_s tw_id
+o_n d
+js tw_name f_name d get d_name d
+o_s tw_state
+st_name get d_st d
+o_b ulong 34
+jn tw_remote get d_port d
+jn tw_seq get d_seq d
+jn tw_care get d_care d
+jn tw_x get d_x d
+jn tw_y get d_y d
+js tw_goal f_goal d get d_goal d
+js tw_message f_msg d get d_msg d
+js tw_log f_log d get d_log d
+o_s tw_apps
+apps_list d
+o_s tw_sym4
+end
+
+fn state_all to void
+o_reset
+o_s tw_width
+o_n SW
+jn tw_height SH
+jn tw_model_port get m_port 0
+jn tw_model_up get m_up 0
+jn tw_last_ms get m_last 0
+js tw_model MNAME get m_name 0
+o_s tw_droplets
+for d ulong get d_n 0
+if gt d ulong 0
+o_b ulong 44
+end
+state_one d
+end
+o_s tw_sym5
+end
+
+fn wordc c ulong to bool
+l = lower c
+ret or and ge l ulong 97 le l ulong 122 or isdig c or eq c ulong 45 eq c ulong 95
+end
+
+note Which droplet does the text at SCR name, as a whole word? NONE when it names none.
+fn named n ulong to ulong
+for d ulong get d_n 0
+l = get d_name d
+i = SCR
+while le add i l add SCR n bound 4096
+hit = true
+if gt i SCR
+if wordc ulong get mem sub i ulong 1
+hit = false
+end
+end
+if lt add i l add SCR n
+if wordc ulong get mem add i l
+hit = false
+end
+end
+for j ulong l
+if ne lower ulong get mem add i j lower ulong get mem add f_name d j
+hit = false
+break
+end
+end
+if hit
+ret d
+end
+i = add i ulong 1
+end
+end
+ret NONE
+end
+
+fn pick dflt ulong n ulong to ulong
+d = named n
+if ne d NONE
+ret d
+end
+if lt dflt get d_n 0
+ret dflt
+end
+for i ulong get d_n 0
+if and not busy i ne get d_st i ST_ASK
+ret i
+end
+end
+ret ulong 0
+end
+
+note "red, turn it on" reaches the model as "turn it on".
+fn start_goal d ulong n ulong to void
+a = SCR
+l = get d_name d
+e = add SCR n
+if gt n add l ulong 1
+same = true
+for j ulong l
+if ne lower ulong get mem add SCR j lower ulong get mem add f_name d j
+same = false
+end
+end
+c = ulong get mem add SCR l
+if and same or eq c ulong 44 eq c ulong 58
+b = skipsp mem add SCR add l ulong 1 e
+if lt b e
+a = b
+end
+end
+end
+mcopy f_goal d a sub e a
+put d_goal d sub e a
+begin d
+end
+
+fn body_to dst ulong lim ulong to ulong
+n = atmost sub get rq_n 0 get rq_b 0 lim
+bcopy dst rq get rq_b 0 n
+ret n
+end
+
+fn hold d ulong to void
+if or busy d eq get d_st d ST_ASK
+halt d
+set_msgt d tw_you_have_control
+log_t d tw_you_took_over
+set_st d ST_HOLD
+end
+end
+
+fn api_frame fd int d ulong to void
+st = qnum tw_s ulong 1
+if not or eq st ulong 2 eq st ulong 4
+st = ulong 1
+end
+if not d_shot d st
+send_err fd tw_502_bad_gateway tw_could_not_see_this_scr
+ret
+end
+o_reset
+if head fd tw_200_ok tw_image_png get png_n 0
+r = sock_send_all fd png ulong 0 get png_n 0
+end
+end
+
+fn api_cmd fd int d ulong to void
+p = ulong 5
+if route p tw_api_goal
+n = body_to SCR ulong 2000
+if eq n ulong 0
+send_err fd tw_400_bad_request tw_say_what_you_want_done
+ret
+end
+w = pick d n
+start_goal w n
+o_reset
+o_s tw_ok_true_id
+o_n w
+o_s tw_sym6
+send_j fd
+ret
+end
+if ge d get d_n 0
+send_err fd tw_404_not_found tw_no_such_droplet
+ret
+end
+if route p tw_api_hand
+hold d
+put ln_n 0 body_to LN ulong 1000
+if d_act d
+send_ok fd
+else
+send_err fd tw_400_bad_request tw_that_step_did_not_work
+end
+ret
+end
+if route p tw_api_hold
+hold d
+send_ok fd
+ret
+end
+if route p tw_api_stop
+halt d
+finish d ST_IDLE tw_stopped
+send_ok fd
+ret
+end
+if route p tw_api_allow
+if ne get d_st d ST_ASK
+send_err fd tw_409_conflict tw_nothing_is_waiting_for
+ret
+end
+log_t d tw_you_said_yes
+put d_msg d ulong 0
+set_st d ST_ACT
+send_ok fd
+ret
+end
+if route p tw_api_resume
+if eq get d_goal d ulong 0
+send_err fd tw_409_conflict tw_there_is_no_task_to_ca
+ret
+end
+halt d
+log_t d tw_carry_on_from_what_you
+put d_msg d ulong 0
+put d_looks d ulong 0
+put d_bad d ulong 0
+if eq get d_ok d ulong 1
+put d_ok d ulong 0
+end
+set_st d ST_LOOK
+send_ok fd
+ret
+end
+if route p tw_api_care
+put d_care d atmost qnum tw_on ulong 0 ulong 1
+set_st d get d_st d
+send_ok fd
+ret
+end
+send_err fd tw_404_not_found tw_unknown_command
+end
+
+fn chat_reply fd int d ulong stream ulong to void
+o_reset
+o_s tw_role_assistant_content
+o_esc mem f_name d get d_name d
+o_s tw_sym7
+if eq get d_st d ST_ASK
+o_s tw_i_need_your_yes_in_the
+end
+o_esc mem f_msg d get d_msg d
+o_s tw_sym4
+n = get on 0
+bcopy add SCR ulong 8192 obuf ulong 0 n
+o_reset
+if eq stream ulong 1
+o_s tw_data_id_chatcmpl_dropl
+o_sl mem add SCR ulong 8192 n
+o_s tw_finish_reason_null_dat
+send_o fd tw_200_ok tw_text_event_stream
+ret
+end
+o_s tw_id_chatcmpl_droplets_o
+o_sl mem add SCR ulong 8192 n
+o_s tw_finish_reason_stop
+send_j fd
+end
+
+note Returns true when the connection stays open for the answer.
+fn chat_start c ulong to bool
+fd = get c_fd c
+b = get rq_b 0
+e = get rq_n 0
+u = brfind rq b e tw_user
+if eq u NONE
+send_err fd tw_400_bad_request tw_no_user_message
+ret false
+end
+note The content may sit before or after the role inside the same object.
+k = bfind rq u e tw_content
+k0 = brfind rq b u tw_content
+r0 = brfind rq b u tw_role
+if eq r0 NONE
+r0 = b
+end
+if ne k0 NONE
+if or gt k0 r0 eq k NONE
+k = k0
+end
+end
+if eq k NONE
+send_err fd tw_400_bad_request tw_no_content
+ret false
+end
+q = jval rq k ulong 9 e
+if eq q NONE
+z = e
+if lt k u
+z = u
+end
+q = jval rq brfind rq k z tw_text ulong 6 z
+end
+if eq q NONE
+send_err fd tw_400_bad_request tw_send_the_task_as_text
+ret false
+end
+n = jstr rq q e SCR ulong 2000
+if eq n ulong 0
+send_err fd tw_400_bad_request tw_say_what_you_want_done
+ret false
+end
+d = pick NONE n
+start_goal d n
+put c_stream c ulong 0
+s0 = bfind rq b e tw_stream
+if ne s0 NONE
+if haspre rq skipsp rq add s0 ulong 9 e e tw_true
+put c_stream c ulong 1
+end
+end
+put c_wait c add d ulong 1
+ret true
+end
+
+fn ends a ulong e ulong t view uchar * to bool
+if lt sub e a len t
+ret false
+end
+ret iseq rq sub e len t e t
+end
+
+fn file_head fd int a ulong e ulong n ulong to bool
+if ends a e tw_html
+ret head fd tw_200_ok tw_text_html_charset_utf n
+end
+if ends a e tw_css
+ret head fd tw_200_ok tw_text_css_charset_utf_8 n
+end
+if ends a e tw_js
+ret head fd tw_200_ok tw_text_javascript_charse n
+end
+if ends a e tw_webp
+ret head fd tw_200_ok tw_image_webp n
+end
+if ends a e tw_txt
+ret head fd tw_200_ok tw_text_plain_charset_utf n
+end
+ret false
+end
+
+fn serve_file fd int to void
+a = ulong 4
+e = get rq_pe 0
+if or gt sub e a ulong 100 ne bfind rq a e tw_sym8 NONE
+send_err fd tw_404_not_found tw_not_found
+ret
+end
+i = a
+while lt i e bound 200
+c = ulong get rq i
+if not or is_safe_name_char uchar c eq c ulong 47
+send_err fd tw_404_not_found tw_not_found
+ret
+end
+i = add i ulong 1
+end
+p = add ROOT ulong 2048
+mcopy p ROOT get root_n 0
+n = get root_n 0
+bcopy add p n rq a sub e a
+n = add n sub e a
+if eq sub e a ulong 1
+bcopy add p n tw_index_html ulong 0 ulong 10
+n = add n ulong 10
+end
+f = fopen mem p n int 524288 int 0
+if lt f long 0
+send_err fd tw_404_not_found tw_not_found
+ret
+end
+o_reset
+got = ulong 0
+while lt got ulong 3000000 bound 3000000
+k = read int f obuf got ulong 65536
+if le k long 0
+break
+end
+got = add got ulong k
+end
+drop_fd int f
+put on 0 got
+sent = false
+if eq sub e a ulong 1
+sent = head fd tw_200_ok tw_text_html_charset_utf got
+else
+sent = file_head fd a e got
+end
+if sent
+r = sock_send_all fd obuf ulong 0 got
+else
+send_err fd tw_404_not_found tw_not_found
+end
+o_reset
+end
+
+note Returns true when the connection stays open.
+fn dispatch c ulong to bool
+fd = get c_fd c
+isget = haspre rq ulong 0 get rq_n 0 tw_get
+ispost = haspre rq ulong 0 get rq_n 0 tw_post
+if not or isget ispost
+send_err fd tw_405_method_not_allowed tw_use_get_or_post
+ret false
+end
+p = ulong 5
+if isget
+p = ulong 4
+end
+qe = bupto rq p get rq_b 0 ulong 32
+if gt qe ulong 1000
+send_err fd tw_400_bad_request tw_address_too_long
+ret false
+end
+put rq_qe 0 qe
+put rq_pe 0 bupto rq p qe ulong 63
+if not and host_ok origin_ok
+send_err fd tw_403_forbidden tw_requests_from_other_si
+ret false
+end
+api = haspre rq p qe tw_api
+v1 = haspre rq p qe tw_v1
+if not or api v1
+if isget
+serve_file fd
+else
+send_err fd tw_404_not_found tw_not_found
+end
+ret false
+end
+if not key_ok
+send_err fd tw_401_unauthorized tw_open_droplets_with_the
+ret false
+end
+if ispost
+if route p tw_v1_chat_completions
+ret chat_start c
+end
+api_cmd fd qnum tw_d NONE
+ret false
+end
+if route p tw_api_state
+state_all
+send_j fd
+ret false
+end
+if route p tw_v1_models
+o_reset
+o_s tw_object_list_data_id_dr
+send_j fd
+ret false
+end
+d = qnum tw_d NONE
+if and route p tw_api_frame lt d get d_n 0
+api_frame fd d
+ret false
+end
+send_err fd tw_404_not_found tw_not_found
+ret false
+end
+
+fn c_close c ulong to void
+drop_fd get c_fd c
+put c_fd c int -1
+put c_wait c ulong 0
+end
+
+fn c_accept lfd int to void
+fd = accept lfd int 524288
+if lt fd long 0
+ret
+end
+for c ulong 16
+if lt get c_fd c int 0
+put c_fd c int fd
+put c_n c ulong 0
+put c_t c nowms
+put c_wait c ulong 0
+ret
+end
+end
+drop_fd int fd
+end
+
+note Is the request in rq complete? Sets rq_n and rq_b.
+fn rq_whole n ulong to ulong
+i = ulong 0
+b = ulong 0
+while lt add i ulong 3 n bound 262144
+if eq get rq i uchar 13
+if and eq get rq add i ulong 2 uchar 13 eq get rq add i ulong 3 uchar 10
+b = add i ulong 4
+break
+end
+end
+i = add i ulong 1
+end
+if eq b ulong 0
+ret ulong 0
+end
+put rq_b 0 b
+cl = ulong 0
+if hget tw_content_length2
+cl = bnum rq get hv_a 0 get hv_e 0
+end
+if ge add b cl ulong 260000
+ret ulong 2
+end
+if lt n add b cl
+ret ulong 0
+end
+put rq_n 0 add b cl
+ret ulong 1
+end
+
+fn c_read c ulong to void
+fd = get c_fd c
+base = mul c CS
+n = get c_n c
+k = recv fd cbuf add base n sub ulong 260000 n int 0
+if le k long 0
+c_close c
+ret
+end
+n = add n ulong k
+put c_n c n
+for i ulong n
+put rq i get cbuf add base i
+end
+w = rq_whole n
+if eq w ulong 0
+if ge n ulong 260000
+c_close c
+end
+ret
+end
+if eq w ulong 2
+send_err fd tw_413_payload_too_large tw_request_too_large
+c_close c
+ret
+end
+if not dispatch c
+c_close c
+end
+end
+
+fn c_tick c ulong to void
+fd = get c_fd c
+if lt fd int 0
+ret
+end
+w = get c_wait c
+ready = gt waitio fd int 1 long 0 long 0
+if gt w ulong 0
+d = sub w ulong 1
+if ready
+c_close c
+ret
+end
+if not busy d
+chat_reply fd d get c_stream c
+c_close c
+end
+ret
+end
+if ready
+c_read c
+ret
+end
+if gt sub nowms get c_t c ulong 10000
+c_close c
+end
+end

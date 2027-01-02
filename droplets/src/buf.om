@@ -1,0 +1,311 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2027 Drake Stapleton <drake@aienos.com>
+note Byte helpers over any buffer.
+
+const NONE ulong 1000000000
+
+global obuf uchar 4000000
+global on ulong 1
+
+fn o_reset to void
+put on 0 ulong 0
+end
+
+fn o_b v ulong to void
+p = get on 0
+if lt p ulong 3999000
+put obuf p uchar and v ulong 255
+put on 0 add p ulong 1
+end
+end
+
+fn o_s s view uchar * to void
+for i ulong len s
+o_b ulong get s i
+end
+end
+
+fn o_sl s view uchar * a ulong n ulong to void
+for i ulong n bound 4000000
+o_b ulong get s add a i
+end
+end
+
+fn o_n v ulong to void
+dig = new uchar 24 0
+cur = v
+k = ulong 0
+while or gt cur ulong 0 eq k ulong 0 bound 24
+put dig k uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+k = add k ulong 1
+end
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+o_b ulong get dig k
+end
+end
+
+fn o_nl to void
+o_b ulong 13
+o_b ulong 10
+end
+
+fn o_esc s view uchar * a ulong n ulong to void
+for i ulong n bound 4000000
+c = ulong get s add a i
+if or eq c ulong 34 eq c ulong 92
+o_b ulong 92
+o_b c
+continue
+end
+if eq c ulong 10
+o_b ulong 92
+o_b ulong 110
+continue
+end
+if eq c ulong 9
+o_b ulong 92
+o_b ulong 116
+continue
+end
+if ge c ulong 32
+o_b c
+end
+end
+end
+
+fn o_q s view uchar * a ulong n ulong to void
+o_b ulong 34
+o_esc s a n
+o_b ulong 34
+end
+
+note Every mutable text lives in mem, at a fixed offset.
+global mem uchar 1048576
+const LN ulong 0
+const APPS ulong 4096
+const SCR ulong 32768
+
+fn bcopy d ulong src view uchar * a ulong n ulong to void
+for i ulong n bound 4000000
+put mem add d i get src add a i
+end
+end
+
+fn mcopy d ulong a ulong n ulong to void
+for i ulong n bound 1000000
+put mem add d i get mem add a i
+end
+end
+
+fn lower c ulong to ulong
+if and ge c ulong 65 le c ulong 90
+ret add c ulong 32
+end
+ret c
+end
+
+note Does s[a..e) start with t, ignoring case?
+fn haspre s view uchar * a ulong e ulong t view uchar * to bool
+if gt add a len t e
+ret false
+end
+for i ulong len t
+if ne lower ulong get s add a i lower ulong get t i
+ret false
+end
+end
+ret true
+end
+
+fn iseq s view uchar * a ulong e ulong t view uchar * to bool
+if ne sub e a len t
+ret false
+end
+ret haspre s a e t
+end
+
+fn bfind s view uchar * a ulong e ulong t view uchar * to ulong
+i = a
+while le add i len t e bound 4000000
+if eq lower ulong get s i lower ulong get t 0
+if haspre s i e t
+ret i
+end
+end
+i = add i ulong 1
+end
+ret NONE
+end
+
+fn brfind s view uchar * a ulong e ulong t view uchar * to ulong
+r = NONE
+i = bfind s a e t
+while ne i NONE bound 100000
+r = i
+i = bfind s add i ulong 1 e t
+end
+ret r
+end
+
+fn bupto s view uchar * a ulong e ulong c ulong to ulong
+i = a
+while lt i e bound 4000000
+if eq ulong get s i c
+ret i
+end
+i = add i ulong 1
+end
+ret e
+end
+
+fn isdig c ulong to bool
+ret and ge c ulong 48 le c ulong 57
+end
+
+fn bnum s view uchar * a ulong e ulong to ulong
+v = ulong 0
+i = a
+while lt i e bound 4000000
+c = ulong get s i
+if or not isdig c gt v ulong 100000000
+break
+end
+v = add mul v ulong 10 sub c ulong 48
+i = add i ulong 1
+end
+ret v
+end
+
+fn skipdig s view uchar * a ulong e ulong to ulong
+i = a
+while lt i e bound 4000000
+if not isdig ulong get s i
+break
+end
+i = add i ulong 1
+end
+ret i
+end
+
+fn skipsp s view uchar * a ulong e ulong to ulong
+i = a
+while lt i e bound 4000000
+c = ulong get s i
+if not or eq c ulong 32 eq c ulong 9
+break
+end
+i = add i ulong 1
+end
+ret i
+end
+
+fn hexv c ulong to ulong
+if isdig c
+ret sub c ulong 48
+end
+l = lower c
+if and ge l ulong 97 le l ulong 102
+ret sub l ulong 87
+end
+ret ulong 0
+end
+
+fn hex4 s view uchar * a ulong to ulong
+v = ulong 0
+for i ulong 4
+v = or shl v ulong 4 hexv ulong get s add a i
+end
+ret v
+end
+
+note Decode a JSON string whose opening quote is at q into dst, at most cap bytes.
+fn jstr s view uchar * q ulong e ulong d ulong cap ulong to ulong
+i = add q ulong 1
+k = ulong 0
+while and lt i e lt add k ulong 4 cap bound 4000000
+c = ulong get s i
+if eq c ulong 34
+break
+end
+i = add i ulong 1
+if ne c ulong 92
+put mem add d k uchar c
+k = add k ulong 1
+continue
+end
+if ge i e
+break
+end
+x = ulong get s i
+i = add i ulong 1
+if eq x ulong 117
+if gt add i ulong 4 e
+break
+end
+u = hex4 s i
+i = add i ulong 4
+if lt u ulong 128
+put mem add d k uchar u
+k = add k ulong 1
+else
+if lt u ulong 2048
+put mem add d k uchar or ulong 192 shr u ulong 6
+put mem add add d k ulong 1 uchar or ulong 128 and u ulong 63
+k = add k ulong 2
+else
+if or lt u ulong 0xd800 gt u ulong 0xdfff
+put mem add d k uchar or ulong 224 shr u ulong 12
+put mem add add d k ulong 1 uchar or ulong 128 and shr u ulong 6 ulong 63
+put mem add add d k ulong 2 uchar or ulong 128 and u ulong 63
+k = add k ulong 3
+end
+end
+end
+continue
+end
+if eq x ulong 110
+x = ulong 10
+end
+if eq x ulong 116
+x = ulong 32
+end
+if eq x ulong 114
+continue
+end
+put mem add d k uchar x
+k = add k ulong 1
+end
+ret k
+end
+
+note Position of the opening quote of the string value after key at k.
+fn jval s view uchar * k ulong kl ulong e ulong to ulong
+if eq k NONE
+ret NONE
+end
+i = skipsp s add k kl e
+if ge i e
+ret NONE
+end
+if ne get s i uchar 58
+ret NONE
+end
+i = add i ulong 1
+while lt i e bound 100
+c = ulong get s i
+if eq c ulong 34
+ret i
+end
+if not or eq c ulong 32 or eq c ulong 10 eq c ulong 13
+ret NONE
+end
+i = add i ulong 1
+end
+ret NONE
+end
+
+fn nowms to ulong
+ret div ulong monons ulong 1000000
+end
